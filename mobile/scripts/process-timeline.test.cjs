@@ -136,7 +136,7 @@ test('native search normalizes and deduplicates public URLs while preserving ano
   const step = { ...tool('s', 1, 'web_search').step, output: JSON.stringify({ query: 'Sources', results: [
     { url: ' HTTPS://WWW.EXAMPLE.COM:443/a ' }, { url: 'https://www.example.com/a' },
     { url: 'http://public.example.com:8080/b' }, { url: 'https://docs.expo.dev./ui/' },
-    { url: 'https://8.8.8.8/' }, { url: 'https://172.32.0.1/' }, { url: 'https://xn--bcher-kva.de/' },
+    { url: 'https://8.8.8.8/' }, { url: 'https://172.32.0.1/' }, { url: 'https://b\u00fccher.de/' }, { url: 'https://xn--bcher-kva.de/' },
   ] }) };
   for (const parser of [process, nativeProcess]) {
     const data = parser.searchResults(step);
@@ -147,10 +147,24 @@ test('native search normalizes and deduplicates public URLs while preserving ano
     assert.deepEqual(plain(parser.website(data.results[1].url)), { host: 'public.example.com' });
     assert.equal(parser.website(data.results[2].url).host, 'docs.expo.dev');
     assert.equal(data.results[5].url, 'https://xn--bcher-kva.de/');
+    assert.deepEqual(plain(parser.website('https://b\u00fccher.de/')), { host: 'xn--bcher-kva.de', favicon: 'https://xn--bcher-kva.de/favicon.ico' });
   }
-  // Expo's existing minimum URL parser omits IDNA conversion; unnormalized Unicode fails closed.
-  assert.equal(nativeProcess.website('https://b\u00fccher.de/'), null);
-  assert.equal(process.website('https://b\u00fccher.de/').host, 'xn--bcher-kva.de');
+  // Keep fail-closed coverage if a runtime URL parser lacks IDNA punycode normalization.
+  const nonIdnaProcess = load('src/lib/processTimeline.ts', {}, '', {
+    URL: class NonIdnaURL {
+      constructor(raw) {
+        const parsed = new URL(raw);
+        this.protocol = parsed.protocol;
+        this.username = parsed.username;
+        this.password = parsed.password;
+        this.port = parsed.port;
+        this.origin = parsed.origin;
+        this.href = parsed.href;
+        this.hostname = raw.includes('b\u00fccher.de') ? 'b\u00fccher.de' : parsed.hostname;
+      }
+    },
+  });
+  assert.equal(nonIdnaProcess.website('https://b\u00fccher.de/'), null);
 });
 
 test('process viewport cap adapts to the real available transcript after composer/keyboard and near-bottom tolerance is bounded', () => {

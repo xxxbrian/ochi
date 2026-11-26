@@ -1,15 +1,15 @@
 import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren, type ReactNode, type RefObject } from 'react';
-import { AccessibilityInfo, Platform, StyleSheet, View, type ViewProps } from 'react-native';
+import { AccessibilityInfo, Platform, StyleSheet, View, type ViewInstance, type ViewProps } from 'react-native';
 import { BlurTargetView, BlurView } from 'expo-blur';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useTheme } from '../providers/AppProvider';
 import { themeColors, tokens } from '../lib/theme';
 
-const BlurTarget = createContext<RefObject<View | null> | undefined>(undefined);
+const BlurTarget = createContext<RefObject<ViewInstance | null> | undefined>(undefined);
 
 export function BlurScene({ children, overlay, style, blurEnabled = true }: PropsWithChildren<{ overlay?: ReactNode; style?: ViewProps['style']; blurEnabled?: boolean }>) {
-  const target = useRef<View | null>(null);
+  const target = useRef<ViewInstance>(null);
   return (
     <BlurTarget.Provider value={blurEnabled ? target : undefined}>
       <View style={[styles.scene, style]}>

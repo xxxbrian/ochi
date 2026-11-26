@@ -13,6 +13,8 @@ import {
   StyleSheet,
   useWindowDimensions,
   View,
+  type ScrollViewInstance,
+  type ViewInstance,
 } from "react-native";
 import {
   Menu,
@@ -62,8 +64,6 @@ import { ChatMessages } from "../components/ChatMessages";
 import { SessionDrawer } from "../components/SessionDrawer";
 import { brand } from "../../brand.config";
 import type { Message, PendingRun } from "../lib/types";
-
-const KeyboardArea = Platform.OS === "android" ? Reanimated.View : KeyboardAvoidingView;
 
 export function ChatScreen({
   sessionId,
@@ -130,7 +130,7 @@ export function ChatScreen({
   const instructions = chat.instructions;
   const [composerHeight, setComposerHeight] = useState(146);
   const [bodyHeight, setBodyHeight] = useState(0);
-  const composerScroll = useRef<ScrollView>(null);
+  const composerScroll = useRef<ScrollViewInstance>(null);
   const composerScrollSize = useRef({ viewport: 0, content: 0 });
   const revealComposerEnd = useCallback(() => {
     const size = composerScrollSize.current;
@@ -143,7 +143,7 @@ export function ChatScreen({
   menuGeometry.current = geometry;
   useEffect(() => { setMenu(false); }, [geometry]);
   const shift = useRef(new Animated.Value(0)).current;
-  const menuRef = useRef<View>(null);
+  const menuRef = useRef<ViewInstance>(null);
   const mountedSession = useRef("");
   const actionEpoch = useRef(0);
   const actionSession = useRef(sessionId);
@@ -534,6 +534,43 @@ export function ChatScreen({
       </ScrollView>
     </View>
   );
+  const conversation = (
+    <View style={{ flex: 1, minHeight: 0, paddingLeft: insets.left, paddingRight: insets.right }} onLayout={(event) => {
+      const height = Math.round(event.nativeEvent.layout.height);
+      setBodyHeight((current) => current === height ? current : height);
+    }}>
+      <BlurScene overlay={composer}>
+        {chat.loading ? (
+          <LoadingState />
+        ) : sessionId ? (
+          <ChatMessages
+            messages={chat.messages}
+            run={chat.run}
+            hasOlder={chat.hasOlder}
+            loadingOlder={chat.loadingOlder}
+            loadOlder={chat.loadOlder}
+            refreshing={refreshOperation === actionEpoch.current}
+            onRefresh={refreshChat}
+            resume={chat.resume}
+            onRetry={retry}
+            onEdit={setEditingMessage}
+            readAloud={speech.readAloud}
+            bottomInset={composerHeight + 20}
+          />
+        ) : (
+          <View style={[styles.home, { paddingBottom: composerHeight }]}>
+            <AppText
+              size={48}
+              weight="medium"
+              style={{ color: colors.hover, letterSpacing: -2 }}
+            >
+              {brand.displayName}
+            </AppText>
+          </View>
+        )}
+      </BlurScene>
+    </View>
+  );
   return (
     <View
       style={[styles.root, { backgroundColor: dark ? "#000000" : "#fafafa" }]}
@@ -654,46 +691,15 @@ export function ChatScreen({
                   : undefined
               }
             />
-            <KeyboardArea
-              {...(Platform.OS === "android" ? {} : { behavior: "padding" as const, automaticOffset: true })}
-              style={[{ flex: 1 }, Platform.OS === "android" && androidKeyboardPadding]}
-            >
-              <View style={{ flex: 1, minHeight: 0, paddingLeft: insets.left, paddingRight: insets.right }} onLayout={(event) => {
-                const height = Math.round(event.nativeEvent.layout.height);
-                setBodyHeight((current) => current === height ? current : height);
-              }}>
-              <BlurScene overlay={composer}>
-                {chat.loading ? (
-                  <LoadingState />
-                ) : sessionId ? (
-                  <ChatMessages
-                    messages={chat.messages}
-                    run={chat.run}
-                    hasOlder={chat.hasOlder}
-                    loadingOlder={chat.loadingOlder}
-                    loadOlder={chat.loadOlder}
-                    refreshing={refreshOperation === actionEpoch.current}
-                    onRefresh={refreshChat}
-                    resume={chat.resume}
-                    onRetry={retry}
-                    onEdit={setEditingMessage}
-                    readAloud={speech.readAloud}
-                    bottomInset={composerHeight + 20}
-                  />
-                ) : (
-                  <View style={[styles.home, { paddingBottom: composerHeight }]}>
-                    <AppText
-                      size={48}
-                      weight="medium"
-                      style={{ color: colors.hover, letterSpacing: -2 }}
-                    >
-                      {brand.displayName}
-                    </AppText>
-                  </View>
-                )}
-              </BlurScene>
-              </View>
-            </KeyboardArea>
+            {Platform.OS === "android" ? (
+              <Reanimated.View style={[{ flex: 1 }, androidKeyboardPadding]}>
+                {conversation}
+              </Reanimated.View>
+            ) : (
+              <KeyboardAvoidingView behavior="padding" automaticOffset style={{ flex: 1 }}>
+                {conversation}
+              </KeyboardAvoidingView>
+            )}
             {!keyboardVisible && insets.bottom > 0 && (
               <Animated.View
                 pointerEvents="none"

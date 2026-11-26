@@ -1,6 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
 import { useEffect, useRef } from "react";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
 import { useTheme } from "../providers/AppProvider";
 import { AppText } from "./ScreenChrome";
 
@@ -19,7 +19,7 @@ function TimeColumn({
   onChange: (value: string) => void;
 }) {
   useI18n();
-  const list = useRef<ScrollView>(null);
+  const list = useRef<ScrollViewInstance>(null);
   const center = () =>
     list.current?.scrollTo({ y: Number(value) * rowHeight, animated: false });
   useEffect(center, [value]);

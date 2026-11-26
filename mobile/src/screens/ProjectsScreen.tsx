@@ -364,7 +364,7 @@ export function ProjectScreen({ projectId }: { projectId: string }) {
           onEndReached={() => void more()}
           onEndReachedThreshold={0.4}
           ListFooterComponent={
-            paging ? <ActivityIndicator color={colors.muted} /> : null
+            paging ? <ActivityIndicator color={colors.muted} /> : undefined
           }
         />
       )}

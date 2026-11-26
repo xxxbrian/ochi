@@ -1,7 +1,7 @@
 import { errorForDisplay, errorText, type DisplayError } from "../lib/errors";
 import { t, useI18n } from "../lib/i18n";
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, useWindowDimensions, type TextInputInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated from 'react-native-reanimated';
 import { useTheme } from '../providers/AppProvider';
@@ -67,7 +67,7 @@ function TitlePrompt({ visible, title, onClose, onSave }: SessionTitleDialogProp
   const [draft, setDraft] = useState(title);
   const [error, setError] = useState<DisplayError>("");
   const [saving, setSaving] = useState(false);
-  const input = useRef<TextInput>(null);
+  const input = useRef<TextInputInstance>(null);
   const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shown = useRef(visible);
   shown.current = visible;

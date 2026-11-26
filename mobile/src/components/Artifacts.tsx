@@ -6,6 +6,7 @@ import {
   Pressable,
   StyleSheet,
   View,
+  type ViewInstance,
 } from "react-native";
 import {
   FileText,
@@ -111,7 +112,7 @@ function ImageThumbnail({ file, hidden, onPress, onRemove }: {
   file: Artifact; hidden?: boolean; onPress: (origin?: ImageOrigin) => void; onRemove?: (id: string) => void;
 }) {
   const { colors } = useTheme();
-  const view = useRef<View>(null);
+  const view = useRef<ViewInstance>(null);
   const [ratio, setRatio] = useState<number>();
   return (
     <View style={[styles.thumbnail, { backgroundColor: colors.surface }]}>
@@ -126,7 +127,7 @@ function ImageThumbnail({ file, hidden, onPress, onRemove }: {
 function ImageCard({ file, hidden, onPress }: { file: Artifact; hidden?: boolean; onPress: (origin?: ImageOrigin) => void }) {
   useI18n();
   const { colors } = useTheme();
-  const view = useRef<View>(null);
+  const view = useRef<ViewInstance>(null);
   const generation = file.generation;
   const [imageError, setImageError] = useState("");
   const [imageLoading, setImageLoading] = useState(true);

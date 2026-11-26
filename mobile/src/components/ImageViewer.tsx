@@ -1,7 +1,7 @@
 import { errorForDisplay, errorText, type DisplayError } from "../lib/errors";
 import { t, useI18n } from "../lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Image, Keyboard, Modal, Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Image, Keyboard, Modal, Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ViewInstance } from "react-native";
 import { Info, Share2, X } from "lucide-react-native";
 import { StatusBar } from "expo-status-bar";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -28,7 +28,7 @@ function visibleRect(rect: ImageRect | null | undefined, width: number, height: 
     && rect.x + rect.width > 0 && rect.y + rect.height > 0);
 }
 
-export function measureImageOrigin(view: View | null, radius: number, done: (origin?: ImageOrigin) => void, aspectRatio?: number) {
+export function measureImageOrigin(view: ViewInstance | null, radius: number, done: (origin?: ImageOrigin) => void, aspectRatio?: number) {
   if (!view) { done(); return; }
   const measure = (callback: (rect: ImageRect | null) => void) => {
     view.measureInWindow((x, y, width, height) => callback(width > 0 && height > 0 ? { x, y, width, height, radius } : null));

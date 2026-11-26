@@ -194,7 +194,7 @@ export function MemoriesScreen() {
                 icon={Brain}
                 text={query ? t("memory.noResults") : t("memory.none")}
               />
-            ) : null
+            ) : undefined
           }
         />
       </KeyboardAvoidingView>

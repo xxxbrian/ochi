@@ -11,6 +11,7 @@ import {
   Switch,
   View,
   type NativeScrollEvent,
+  type ScrollViewInstance,
 } from "react-native";
 import {
   ArrowUpRight,
@@ -520,7 +521,7 @@ export function TaskExecutionScreen({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<DisplayError>("");
   const [stopping, setStopping] = useState(false);
-  const transcript = useRef<ScrollView>(null);
+  const transcript = useRef<ScrollViewInstance>(null);
   const answerOffset = useRef(0);
   const answerFrame = useRef<number | null>(null);
   const [readingTranscript, setReadingTranscript] = useState(false);

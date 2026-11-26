@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Pressable, View, useWindowDimensions, type ViewStyle } from 'react-native';
+import { Pressable, useWindowDimensions, type ViewInstance, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnchoredMenu, type AnchorRect, type MenuItem } from './AnchoredMenu';
 import { anchorGeometryKey } from './overlayGeometry';
@@ -7,7 +7,7 @@ import { anchorGeometryKey } from './overlayGeometry';
 export type MenuTriggerProps = { items: MenuItem[]; children: ReactNode; style?: ViewStyle; label?: string };
 
 export function MenuTrigger({ items, children, style, label }: MenuTriggerProps) {
-  const trigger = useRef<View>(null);
+  const trigger = useRef<ViewInstance>(null);
   const [anchor, setAnchor] = useState<AnchorRect | null>(null);
   const { width: windowWidth } = useWindowDimensions();
   const geometry = anchorGeometryKey(windowWidth, useSafeAreaInsets());

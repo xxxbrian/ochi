@@ -26,7 +26,7 @@ function TrustedWebScreen({ title, path }: { title: string; path: string }) {
   const { locale } = useI18n();
   const { colors, dark } = useTheme();
   const insets = useSafeAreaInsets();
-  const ref = useRef<WebView>(null);
+  const ref = useRef<WebView<unknown>>(null);
   const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<DisplayError>("");

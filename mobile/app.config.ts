@@ -65,7 +65,7 @@ const config: ExpoConfig = {
     }],
     ['expo-image-picker', { cameraPermission: 'Take photos to add to a chat.', photosPermission: 'Choose photos to add to a chat.', microphonePermission }],
     ['expo-audio', { microphonePermission, enableBackgroundPlayback: false, enableBackgroundRecording: false }],
-    ['expo-build-properties', { ios: { enableSceneSupport: true }, android: { usesCleartextTraffic: true } }],
+    ['expo-build-properties', { android: { usesCleartextTraffic: true } }],
     './plugins/withLocalReleaseSigning.cjs',
   ],
   experiments: { typedRoutes: true },

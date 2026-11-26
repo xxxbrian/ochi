@@ -1,14 +1,15 @@
 # Ochi Native Client
 
-Expo SDK 57 and React Native 0.86, built locally for iOS and Android. Domain types
+Expo SDK 58 and React Native 0.88, built locally for iOS and Android. Domain types
 and conversation behavior live in `../shared`; design tokens come from Web's
 token JSON. Chat, Markdown, math, navigation and interactions are native;
 isolated HTML artifacts, Computer and administrator pages use WebView.
 
 ## Development
 
-Install Node 22+, pnpm, and the native toolchain for your platform: Xcode on
-macOS for iOS, or JDK 21 and Android SDK 36 for Android.
+Install Node 22.13+, pnpm, and the native toolchain for your platform: Xcode on
+macOS for iOS, or JDK 21, Android SDK Platform 37.0 and Build Tools 37.0.0
+for Android. The Android app targets API 36.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -42,9 +43,10 @@ The checked-in Android `app/debug.keystore` is the public template debug key,
 only for development installs. It must never sign a distributed Release build;
 the release-signing plugin enforces a separate external identity.
 
-`react-native-enriched-markdown` installs pinned, hash-verified RaTeX and
-tree-sitter assets during its approved postinstall. Missing math or code assets
-must be fixed, not silently disabled.
+`react-native-enriched-markdown` installs pinned, hash-verified iOS RaTeX and
+tree-sitter assets during its approved postinstall. Its `enableMath` setting in
+`package.json` also enables the Android RaTeX Maven dependency. Missing math or
+code assets must be fixed, not silently disabled.
 
 ## Checks
 

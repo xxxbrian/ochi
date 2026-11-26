@@ -9,6 +9,7 @@ import {
   StyleSheet,
   View,
   useWindowDimensions,
+  type ViewInstance,
 } from "react-native";
 import {
   CalendarClock,
@@ -77,7 +78,7 @@ export function SessionDrawer({
   const loadingMore = useRef(false);
   const refreshingList = useRef(false);
   const sequence = useRef(0);
-  const account = useRef<View>(null);
+  const account = useRef<ViewInstance>(null);
   const searchSelection = useRef(onSelectSession);
   useEffect(() => { setAccountMenu(false); }, [geometry]);
   useEffect(() => {
@@ -314,12 +315,12 @@ export function SessionDrawer({
         ListEmptyComponent={
           loading ? (
             <ActivityIndicator color={colors.muted} style={{ padding: 20 }} />
-          ) : null
+          ) : undefined
         }
         ListFooterComponent={
           paging ? (
             <ActivityIndicator color={colors.muted} style={{ padding: 12 }} />
-          ) : null
+          ) : undefined
         }
       />
       <View style={styles.bottom}>

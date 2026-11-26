@@ -13,6 +13,8 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type TextInputInstance,
+  type ViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -166,10 +168,10 @@ export const Composer = memo(function Composer({
   });
   const [budgetOpen, setBudgetOpen] = useState(false);
   const [budget, setBudget] = useState("2048");
-  const attachmentRef = useRef<View>(null);
-  const modelRef = useRef<View>(null);
-  const effortRef = useRef<View>(null);
-  const inputRef = useRef<TextInput>(null);
+  const attachmentRef = useRef<ViewInstance>(null);
+  const modelRef = useRef<ViewInstance>(null);
+  const effortRef = useRef<ViewInstance>(null);
+  const inputRef = useRef<TextInputInstance>(null);
   const draftVersion = useRef(0);
   const mounted = useRef(true);
   const uploadSequence = useRef(0);
@@ -286,7 +288,7 @@ export const Composer = memo(function Composer({
   }, [supplementAccepted?.id]);
   function openMenu(
     kind: NonNullable<typeof menu>,
-    ref: React.RefObject<View | null>,
+    ref: React.RefObject<ViewInstance | null>,
   ) {
     const measuredGeometry = menuGeometry.current;
     ref.current?.measureInWindow((x, y, width, height) => {

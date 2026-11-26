@@ -162,7 +162,7 @@ export function PluginsScreen() {
         onRefresh={() => void refresh()}
         contentContainerStyle={settingsStyles.content}
         ListHeaderComponent={<ErrorNotice error={view.error} retry={() => void refresh()} />}
-        ListEmptyComponent={!view.loaded && !view.error ? <LoadingState /> : !view.error ? <EmptyState icon={Puzzle} text={t("plugin.none")} /> : null}
+        ListEmptyComponent={!view.loaded && !view.error ? <LoadingState /> : !view.error ? <EmptyState icon={Puzzle} text={t("plugin.none")} /> : undefined}
         renderItem={({ item, index }) => {
           const locked = isLocked(item);
           const pending = view.pending.includes(item.id);

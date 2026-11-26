@@ -11,6 +11,7 @@ import {
   StyleSheet,
   View,
   type NativeScrollEvent,
+  type ScrollViewInstance,
   useWindowDimensions,
 } from "react-native";
 import {
@@ -332,7 +333,7 @@ const ToolGroup = memo(function ToolGroup({ row, stepExpansion, onStepExpansionC
 function ProcessViewport({ maxHeight, children, onReadingChange }: { maxHeight: number; children: ReactNode; onReadingChange?: (reading: boolean, interaction?: boolean) => void }) {
   useI18n();
   const { colors } = useTheme();
-  const scroll = useRef<ScrollView>(null);
+  const scroll = useRef<ScrollViewInstance>(null);
   const follow = useRef(true);
   const interacting = useRef(false);
   const frame = useRef<number | null>(null);

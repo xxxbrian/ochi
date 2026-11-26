@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type TextInputInstance,
 } from "react-native";
 import { Search, X } from "lucide-react-native";
 import {
@@ -71,7 +72,7 @@ export function SessionSearch({
   const loadingMore = useRef(false);
   const pageRequest = useRef<AbortController | null>(null);
   const itemProject = useRef(projectId);
-  const input = useRef<TextInput>(null);
+  const input = useRef<TextInputInstance>(null);
   const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingSelection = useRef<{ session: Session; owner: number; onSelect: (session: Session) => void } | null>(null);
   const presentation = useRef({ visible: false, projectId, owner: 0 });
@@ -322,7 +323,7 @@ export function SessionSearch({
             ListFooterComponent={
               paging ? (
                 <ActivityIndicator color={colors.muted} style={{ padding: 16 }} />
-              ) : null
+              ) : undefined
             }
           />
           <View style={styles.searchBottom}>

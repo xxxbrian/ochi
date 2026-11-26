@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, View, useWindowDimensions, type ViewInstance, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { selectionHaptic } from '../lib/haptics';
 import { AnchoredMenu, type AnchorRect, type MenuItem } from './AnchoredMenu';
@@ -17,7 +17,7 @@ export type LongPressMenuProps = {
 };
 
 export function LongPressMenu({ items, children, preview, label, onPress, style, selected }: LongPressMenuProps) {
-  const trigger = useRef<View>(null);
+  const trigger = useRef<ViewInstance>(null);
   const [anchor, setAnchor] = useState<AnchorRect | null>(null);
   const [visible, setVisible] = useState(false);
   const longPressed = useRef(false);
