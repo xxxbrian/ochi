@@ -328,6 +328,18 @@ an explicit one-off maintenance procedure and verified backup, or an explicitly
 authorized reset. Changing Compose project/volume names does not rename or move
 existing data; check target volumes before starting a changed deployment.
 
+For an existing database without session pinning, verify a backup first, then
+run the following statements in the application database during maintenance
+before starting the matching server build:
+
+```sql
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
+DROP INDEX IF EXISTS sessions_chat_cursor_idx;
+CREATE INDEX sessions_chat_cursor_idx ON sessions USING btree (
+  user_id, (pinned_at IS NOT NULL) DESC, COALESCE(pinned_at, updated_at) DESC, id DESC
+) WHERE (source = 'chat'::text);
+```
+
 Schedule explicit workspace maintenance around active work. A successful image
 build is not evidence that existing desktops were replaced or that Dokploy
 finished deploying. Retain data volumes and verify the actual deployment state.

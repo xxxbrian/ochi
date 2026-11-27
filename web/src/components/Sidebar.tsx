@@ -26,6 +26,7 @@ import { ActionMenu, MenuAction, MenuLabel, MenuSeparator } from "./ui/Menu";
 import { toast } from "./ui/Toast";
 import { isActiveStatus } from "../lib/api";
 import { statusLabel } from "../lib/router";
+import { compareSessionOrder } from "../lib/pinnedSessions";
 import { groupSessions } from "../lib/sessionGroups";
 import { exportTranscript } from "../lib/exportTranscript";
 import "./sidebar.css";
@@ -43,9 +44,8 @@ type Props = {
   expanded: boolean;
   compact: boolean;
   disabled: boolean;
-  pinned: string[];
   onToggle: () => void;
-  onPin: (id: string) => void;
+  onPin: (session: Session) => void;
   onCreate: () => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => Promise<void>;
@@ -167,7 +167,7 @@ const NAV_ORDER = ["new", "search", "projects", "computer", "tasks"] as const;
 
 export function Sidebar(props: Props) {
   const {
-    sessions, selectedId, user, expanded, compact, disabled, pinned, onToggle, onPin, onCreate, onSelect, onRename, onDelete, onLogout,
+    sessions, selectedId, user, expanded, compact, disabled, onToggle, onPin, onCreate, onSelect, onRename, onDelete, onLogout,
     onSettings, onAdmin, onComputer, newActive, computerActive, onSchedules, onProjects, projectsActive, tasksActive, moreAvailable, moreLoading, onLoadMore,
     searchOpen, onSearchOpenChange, searchCommands,
   } = props;
@@ -184,9 +184,8 @@ export function Sidebar(props: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Session | null>(null);
   const [saving, setSaving] = useState(false);
-  const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
-  const pinnedSessions = useMemo(() => pinned.map((id) => sessions.find((item) => item.id === id)).filter((item): item is Session => Boolean(item)), [pinned, sessions]);
-  const groups = useMemo(() => groupSessions(sessions.filter((item) => !pinnedSet.has(item.id))), [sessions, pinnedSet]);
+  const pinnedSessions = useMemo(() => sessions.filter((item) => item.pinned_at).sort(compareSessionOrder), [sessions]);
+  const groups = useMemo(() => groupSessions(sessions.filter((item) => !item.pinned_at).sort(compareSessionOrder)), [sessions]);
   const groupLabel = { today: t("sidebar.group.today"), yesterday: t("sidebar.group.yesterday"), week: t("sidebar.group.week"), older: t("sidebar.group.older") };
   const name = user.display_name || user.username;
 
@@ -200,12 +199,12 @@ export function Sidebar(props: Props) {
   }
   function row(session: Session) {
     const active = selectedId === session.id;
-    const isPinned = pinnedSet.has(session.id);
+    const isPinned = Boolean(session.pinned_at);
     const items = (
       <SessionMenuItems
         pinned={isPinned}
         onRename={() => setRenaming(session.id)}
-        onPin={() => { onPin(session.id); toast(isPinned ? t("sidebar.unpinned") : t("sidebar.pinnedToast"), { icon: "check" }); }}
+        onPin={() => onPin(session)}
         onExport={() => void exportSession(session)}
         onDelete={() => setDeleting(session)}
       />
@@ -264,7 +263,7 @@ export function Sidebar(props: Props) {
   function contextItems(session: Session, isPinned: boolean) {
     return <>
       <ContextMenu.Item className="menu-item" onClick={() => setRenaming(session.id)}><Pencil className="ic" />{t("common.rename")}</ContextMenu.Item>
-      <ContextMenu.Item className="menu-item" onClick={() => onPin(session.id)}>{isPinned ? <PinOff className="ic" /> : <Pin className="ic" />}{isPinned ? t("sidebar.unpin") : t("sidebar.pin")}</ContextMenu.Item>
+      <ContextMenu.Item className="menu-item" onClick={() => onPin(session)}>{isPinned ? <PinOff className="ic" /> : <Pin className="ic" />}{isPinned ? t("sidebar.unpin") : t("sidebar.pin")}</ContextMenu.Item>
       <ContextMenu.Item className="menu-item" onClick={() => void exportSession(session)}><Download className="ic" />{t("sidebar.export")}</ContextMenu.Item>
       <div className="menu-sep" role="separator" />
       <ContextMenu.Item className="menu-item danger" onClick={() => setDeleting(session)}><Trash2 className="ic" />{t("common.delete")}</ContextMenu.Item>

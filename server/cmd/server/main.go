@@ -43,7 +43,7 @@ func main() {
 	var generator agent.Generator = agent.NewDynamic(tools)
 	if os.Getenv("RUNNER") == "demo" {
 		generator = agent.DemoGenerator{}
-		log.Print("RUNNER=demo: simulated replies, no model calls or tools")
+		log.Print("RUNNER=demo: simulated model and tool updates")
 	}
 	if os.Getenv("DATABASE_URL") == "" {
 		log.Fatal("DATABASE_URL is required")

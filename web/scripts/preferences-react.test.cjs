@@ -189,7 +189,7 @@ function appFixture({ delayedWrites = false, delayedModels = false, globalMemory
         instructions: { items: [], canSend: false }, pending: [], loading: false, posting: false,
       };
     } },
-    [filename("src/lib/pinnedSessions.ts")]: { usePinnedSessions: () => ({ pinned: [], toggle() {}, forget() {} }) },
+    [filename("src/lib/pinnedSessions.ts")]: { usePinnedSessions: (_owner, sessions, selected) => ({ sessions, selected, toggle: async () => true }) },
     [filename("src/lib/artifactDock.ts")]: { closeArtifact() {}, setArtifactOwner() {}, useArtifactDock: () => ({ file: null }) },
     [filename("src/components/Sidebar.tsx")]: {
       modKey: "Ctrl",

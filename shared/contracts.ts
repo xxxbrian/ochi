@@ -383,6 +383,7 @@ export type Session = {
   project_name?: string;
   created_at: string;
   updated_at: string;
+  pinned_at?: string | null;
   model_id?: string;
   effort?: string;
   project_id?: string;
@@ -514,6 +515,7 @@ export type SessionPatch = {
   effort?: string;
   computer_enabled?: boolean;
   remember_computer_default?: boolean;
+  pinned?: boolean;
 };
 
 export type AdminRun = Pick<

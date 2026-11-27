@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import { Check, ChevronDown, ChevronRight, Download, Folder, PanelLeft, Pin, PinOff, Search, Settings, SquarePen, X } from "lucide-react";
-import { usePinnedSessions } from "./lib/pinnedSessions";
+import { compareSessionOrder, usePinnedSessions } from "./lib/pinnedSessions";
 import { exportTranscript } from "./lib/exportTranscript";
 import { ActionMenu, MenuAction } from "./components/ui/Menu";
 import { ToastHost, toast } from "./components/ui/Toast";
@@ -88,18 +88,6 @@ function storeSelection(user: User, id: string | null) {
     /* Storage is optional. */
   }
 }
-function olderSession(next: Session, current: Session) {
-  const nextTime = Date.parse(next.updated_at);
-  const currentTime = Date.parse(current.updated_at);
-  if (nextTime !== currentTime) return nextTime < currentTime;
-  // PostgreSQL timestamps include sub-millisecond precision that Date drops.
-  const fraction = (value: string) =>
-    (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0");
-  const nextFraction = fraction(next.updated_at);
-  const currentFraction = fraction(current.updated_at);
-  return nextFraction === currentFraction ? next.id < current.id : nextFraction < currentFraction;
-}
-
 export default function App() {
   useI18n();
   const [user, setUser] = useState<User | null>(null);
@@ -116,6 +104,8 @@ export default function App() {
   const [sessionsLoadingMore, setSessionsLoadingMore] = useState(false);
   const railPaged = useRef(false);
   const railGeneration = useRef(0);
+  const pinRevision = useRef(0);
+  const deletedSessions = useRef(new Set<string>());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -128,7 +118,6 @@ export default function App() {
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   }, []);
-  const pins = usePinnedSessions(user?.id ?? "");
   const [bootstrapLoading, setBootstrapLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -189,6 +178,7 @@ export default function App() {
     if (previous && previous.id !== current.id) {
       releaseMemoryOwner(previous.id);
       preferencesOwnerRef.current.deactivate();
+      deletedSessions.current.clear();
       setDraftMemoryEnabled(true);
       setProjectMemoryDrafts({});
     }
@@ -205,7 +195,7 @@ export default function App() {
         if (reset || !railPaged.current || !list.length) return list;
         const seen = new Set(list.map((item) => item.id));
         const boundary = list[list.length - 1];
-        return [...list, ...current.filter((item) => !seen.has(item.id) && olderSession(item, boundary))];
+        return [...list, ...current.filter((item) => !seen.has(item.id) && compareSessionOrder(item, boundary) > 0)];
       });
     },
     [],
@@ -223,6 +213,7 @@ export default function App() {
     setSelectedId(null);
     setUser(null);
     setSessions([]);
+    deletedSessions.current.clear();
     railGeneration.current += 1;
     railPaged.current = false;
     setSessionCursor(undefined);
@@ -240,7 +231,8 @@ export default function App() {
   }, []);
   const chat = useConversation(user?.id ?? "", selectedId ?? undefined, String(composerKey), {
     onExpired: expired,
-    onSessionChanged: (session) => setSessions((current) => current.map((item) => item.id === session.id ? session : item)),
+    onSessionChanged: (session) => setSessions((current) => current.map((item) =>
+      item.id === session.id ? session : item)),
   });
   const { controller, messages, run: snapshot, reconnecting, instructions, pending: queue,
     hasOlder: olderAvailable, loadingOlder: olderLoading } = chat;
@@ -249,6 +241,7 @@ export default function App() {
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const selected = chat.session?.id === selectedId ? chat.session : null;
+  const pins = usePinnedSessions(user?.id ?? "", sessions, selected);
   useEffect(() => {
     if (chat.error) setError(errorText(chat.error, t("error.load")));
   }, [chat.error]);
@@ -325,6 +318,7 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     railGeneration.current += 1;
+    const bootstrapPinRevision = pinRevision.current;
     let cancelled = false;
     setBootstrapLoading(true);
     Promise.all([
@@ -340,7 +334,17 @@ export default function App() {
         modelsRef.current = available ?? [];
         setModels(available ?? []);
         setProjects(allProjects ?? []);
-        replaceSessions(list, true);
+        if (bootstrapPinRevision === pinRevision.current) {
+          replaceSessions(list, true);
+        } else {
+          const freshRevision = pinRevision.current;
+          void api
+            .sessionsPage()
+            .then((fresh) => {
+              if (!cancelled && freshRevision === pinRevision.current) replaceSessions(fresh, true);
+            })
+            .catch(() => undefined);
+        }
         setDraftComputerEnabled(preferences.computer_default);
         const defaultModel = preferredChatModel(available ?? [], preferences.preferred_model_id);
         if (defaultModel && !selectedRef.current) {
@@ -368,10 +372,11 @@ export default function App() {
         }
       });
     const poll = window.setInterval(() => {
+      const revision = pinRevision.current;
       void api
         .sessionsPage()
         .then((list) => {
-          if (!cancelled) replaceSessions(list);
+          if (!cancelled && revision === pinRevision.current) replaceSessions(list);
         })
         .catch(() => undefined);
     }, 15000);
@@ -629,10 +634,29 @@ export default function App() {
   async function deleteSession(id: string) {
     try {
       await api.deleteSession(id);
+      deletedSessions.current.add(id);
       setSessions((current) => current.filter((item) => item.id !== id));
       if (selectedId === id) newConversation();
     } catch (reason) {
       setError(errorText(reason, t("error.delete")));
+    }
+  }
+  async function toggleSessionPin(session: Session) {
+    pinRevision.current += 1;
+    try {
+      const saved = await pins.toggle(session, async (updated) => {
+        pinRevision.current += 1;
+        if (deletedSessions.current.has(updated.id)) return;
+        setSessions((current) => current.some((item) => item.id === updated.id)
+          ? current.map((item) => item.id === updated.id ? { ...item, pinned_at: updated.pinned_at } : item)
+          : updated.pinned_at ? [updated, ...current] : current);
+        if (selectedRef.current === session.id) {
+          await controller.refresh(true).catch(() => undefined);
+        }
+      });
+      if (saved) toast(session.pinned_at ? t("sidebar.unpinned") : t("sidebar.pinnedToast"), { icon: "check" });
+    } catch (reason) {
+      setError(errorText(reason, t("error.save")));
     }
   }
   async function loadOlder() {
@@ -760,7 +784,7 @@ export default function App() {
     { id: "sidebar", icon: <PanelLeft className="ic" />, label: expanded ? t("sidebar.collapse") : t("sidebar.expand"), hint: `${modKey}B`, run: toggleSidebar },
     ...(user.role === "admin" ? [{ id: "admin", icon: <Check className="ic" />, label: t("sidebar.admin"), run: () => navigate("/admin/providers") }] : []),
   ];
-  const selectedPinned = Boolean(selectedId && pins.pinned.includes(selectedId));
+  const selectedPinned = Boolean(pins.selected?.pinned_at);
   async function exportSelected() {
     if (!selectedId) return;
     try { await exportTranscript(selectedId, selected?.title || t("chat.newConversation")); toast(t("sidebar.exported"), { icon: "check" }); }
@@ -770,7 +794,7 @@ export default function App() {
   return (
     <div className="app-shell" data-sb={expanded} data-rail={!compact && collapsed} data-compact={compact}>
       <Sidebar
-        sessions={sessions}
+        sessions={pins.sessions}
         moreAvailable={Boolean(sessionCursor)}
         moreLoading={sessionsLoadingMore}
         onLoadMore={() => void loadMoreSessions()}
@@ -779,15 +803,14 @@ export default function App() {
         expanded={expanded}
         compact={compact}
         disabled={posting}
-        pinned={pins.pinned}
         onToggle={toggleSidebar}
-        onPin={pins.toggle}
+        onPin={toggleSessionPin}
         onCreate={newConversation}
         onSelect={(id) => {
           if (!posting) void selectSession(id);
         }}
         onRename={renameSession}
-        onDelete={async (id) => { await deleteSession(id); pins.forget(id); }}
+        onDelete={deleteSession}
         onLogout={logout}
         onSettings={() => setSettingsOpen(true)}
         onComputer={() => { if (computerOpen) { setComputerOpen(false); return; } closeArtifact(); setComputerOpen(true); setDrawerOpen(false); }}
@@ -876,7 +899,7 @@ export default function App() {
             {!empty && (selectedId ? (
               <ActionMenu className="title-btn" align="start" label={t("chat.manage", { name: selected?.title || t("chat.newConversation") })}
                 trigger={<><h1><span>{selected?.title || t("chat.newConversation")}</span></h1><ChevronDown className="ic" /></>}>
-                <MenuAction onClick={() => { pins.toggle(selectedId); toast(selectedPinned ? t("sidebar.unpinned") : t("sidebar.pinnedToast")); }}>
+                <MenuAction onClick={() => { if (pins.selected) void toggleSessionPin(pins.selected); }}>
                   {selectedPinned ? <PinOff className="ic" /> : <Pin className="ic" />}{selectedPinned ? t("sidebar.unpin") : t("sidebar.pin")}
                 </MenuAction>
                 <MenuAction onClick={() => void exportSelected()}><Download className="ic" />{t("sidebar.export")}</MenuAction>

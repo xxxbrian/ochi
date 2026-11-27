@@ -289,6 +289,28 @@ func (s *Server) publishArtifact(ctx context.Context, userID, sessionID, runID, 
 	return s.store.SaveArtifact(ctx, v)
 }
 
+func (s *Server) publishDemoArtifact(ctx context.Context, scope agent.RunScope, name, mediaType string, data []byte) (agent.Attachment, error) {
+	path := "/data/published/demo/" + scope.RunID + "/" + name
+	key, err := storeArtifactBytes(scope.UserID, path, data)
+	if err != nil {
+		return agent.Attachment{}, err
+	}
+	file, err := s.store.SaveArtifact(ctx, storage.Artifact{
+		UserID: scope.UserID, SessionID: scope.SessionID, RunID: scope.RunID, Name: name,
+		Path: path, SourcePath: path, MIMEType: mediaType, Size: int64(len(data)), StorageKey: key,
+	})
+	if err != nil {
+		_ = os.Remove(filepath.Join(artifactsRoot(), key))
+		return agent.Attachment{}, err
+	}
+	if run, ok := s.runtime.Get(scope.RunID); ok {
+		if items, err := s.store.ListRunArtifacts(ctx, scope.UserID, scope.RunID); err == nil {
+			run.SetArtifacts(items)
+		}
+	}
+	return file.Attachment(), nil
+}
+
 func bridgeError(status int, body []byte, err error) error {
 	if err != nil {
 		return err

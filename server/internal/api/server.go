@@ -324,6 +324,7 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 		ReasoningEnabled *bool   `json:"reasoning_enabled"`
 		ComputerEnabled  *bool   `json:"computer_enabled"`
 		RememberComputer *bool   `json:"remember_computer_default"`
+		Pinned           *bool   `json:"pinned"`
 	}
 	if !decodeRequest(w, r, &req) {
 		return
@@ -414,6 +415,13 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 				writeStoreError(w, err)
 				return
 			}
+		}
+	}
+	if req.Pinned != nil {
+		item, err = s.store.SetSessionPinned(r.Context(), currentUser(r).ID, current.ID, *req.Pinned)
+		if err != nil {
+			writeStoreError(w, err)
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, item)
@@ -648,8 +656,14 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 	request.ComputerAllowed = func(ctx context.Context) (bool, error) { return s.computerAllowed(ctx, request.Scope) }
 	s.configureRunContext(&request)
 	runContext = context.WithValue(runContext, frozenRequestKey{}, request)
+	generator := s.agent
+	demo, isDemo := generator.(agent.DemoGenerator)
+	if isDemo {
+		demo.Publish = s.publishDemoArtifact
+		generator = demo
+	}
 	lastCheckpoint := time.Now()
-	err := s.agent.Generate(runContext, request, func(update agent.Update) error {
+	err := generator.Generate(runContext, request, func(update agent.Update) error {
 		if update.Text != "" || update.TextKind == "progress" {
 			phase := update.TextKind
 			if phase == "progress" {
@@ -677,7 +691,11 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 		}
 		if update.Step != nil {
 			step := update.Step
-			if err := run.UpdateStep(update.RoundID, runtime.Step{Outcome: step.Outcome, ID: step.ID, Name: step.Name, Status: step.Status, Arguments: step.Arguments, Output: step.Output, Screenshot: step.Screenshot}); err != nil {
+			if err := run.UpdateStep(update.RoundID, runtime.Step{
+				Outcome: step.Outcome, ID: step.ID, Name: step.Name, Status: step.Status,
+				Arguments: step.Arguments, Output: step.Output, Screenshot: step.Screenshot,
+				DurationMS: step.DurationMS,
+			}); err != nil {
 				return err
 			}
 		}
@@ -715,7 +733,7 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 		}
 	}
 	status := runtime.StatusCompleted
-	if err == nil {
+	if err == nil && !isDemo {
 		ctx, cancel := context.WithTimeout(runContext, 10*time.Second)
 		if _, checkErr := s.verifyCurrentTask(ctx, request.Scope); checkErr != nil {
 			request.Config.Observe(agent.Diagnostic{Kind: "task_verification_unavailable", Class: "verification", Message: "Task acceptance could not be verified; task is not certified complete."})

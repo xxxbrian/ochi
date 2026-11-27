@@ -41,6 +41,15 @@ func (s *Store) UpdateSession(ctx context.Context, userID, sessionID, title, mod
 	}
 	return s.GetSession(ctx, userID, sessionID)
 }
+
+func (s *Store) SetSessionPinned(ctx context.Context, userID, sessionID string, pinned bool) (Session, error) {
+	var session Session
+	err := scanSession(s.db.QueryRow(ctx, `UPDATE sessions
+ SET pinned_at=CASE WHEN $3 THEN COALESCE(pinned_at,now()) ELSE NULL END
+ WHERE id=$1 AND user_id=$2 RETURNING `+sessionColumns, sessionID, userID, pinned), &session)
+	return session, err
+}
+
 func (s *Store) DeleteSession(ctx context.Context, userID, sessionID string) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -70,8 +79,8 @@ func (s *Store) SearchSessions(ctx context.Context, userID, q, before string, li
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+sessionColumns+` FROM sessions
  WHERE user_id=$1 AND source='chat' AND ($2='' OR title ILIKE '%'||$2||'%' OR EXISTS(SELECT 1 FROM messages WHERE session_id=sessions.id AND NOT archived AND content ILIKE '%'||$2||'%'))
- AND ($3='' OR (updated_at,id) < (SELECT updated_at,id FROM sessions WHERE id=NULLIF($3,'')::uuid AND user_id=$1))
- AND ($5='' OR project_id=NULLIF($5,'')::uuid) ORDER BY updated_at DESC,id DESC LIMIT $4`, userID, q, before, limit, projectID)
+ AND ($3='' OR (`+sessionListKey+`) < (SELECT `+sessionListKey+` FROM sessions WHERE id=NULLIF($3,'')::uuid AND user_id=$1))
+ AND ($5='' OR project_id=NULLIF($5,'')::uuid) ORDER BY `+sessionListOrder+` LIMIT $4`, userID, q, before, limit, projectID)
 	if err != nil {
 		return nil, err
 	}

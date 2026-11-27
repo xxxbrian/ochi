@@ -29,7 +29,12 @@ type Artifact struct {
 }
 
 func (f Artifact) Attachment() agent.Attachment {
-	return agent.Attachment{ID: f.ID, Name: f.Name, Path: f.Path, MIMEType: f.MIMEType, Size: f.Size, URL: f.URL, SourcePath: f.SourcePath, Version: f.Version, Generation: f.Generation}
+	var createdAt *time.Time
+	if !f.CreatedAt.IsZero() {
+		ts := f.CreatedAt
+		createdAt = &ts
+	}
+	return agent.Attachment{ID: f.ID, Name: f.Name, Path: f.Path, MIMEType: f.MIMEType, Size: f.Size, URL: f.URL, CreatedAt: createdAt, SourcePath: f.SourcePath, Version: f.Version, Generation: f.Generation}
 }
 
 const artifactColumns = `id::text, user_id, COALESCE(session_id::text,''), COALESCE(run_id::text,''), name, path, mime_type, size, created_at,source_path,version,storage_key,generation`

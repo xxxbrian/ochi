@@ -388,6 +388,7 @@ CREATE TABLE sessions (
     title text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    pinned_at timestamp with time zone,
     user_id text NOT NULL,
     model_id uuid,
     effort text DEFAULT ''::text NOT NULL,
@@ -611,7 +612,7 @@ CREATE UNIQUE INDEX schedule_executions_run_idx ON schedule_executions USING btr
 
 CREATE INDEX schedules_due_idx ON schedules USING btree (next_run_at) WHERE enabled;
 
-CREATE INDEX sessions_chat_cursor_idx ON sessions USING btree (user_id, updated_at DESC, id DESC) WHERE (source = 'chat'::text);
+CREATE INDEX sessions_chat_cursor_idx ON sessions USING btree (user_id, (pinned_at IS NOT NULL) DESC, COALESCE(pinned_at, updated_at) DESC, id DESC) WHERE (source = 'chat'::text);
 
 CREATE INDEX sessions_title_search_idx ON sessions USING gin (title gin_trgm_ops) WHERE (source = 'chat'::text);
 

@@ -33,29 +33,53 @@ func TestProcessTimelineEncodingAlwaysUsesArray(t *testing.T) {
 	}
 }
 
-func TestStepCountIncludesOnlyCompletedExecutedActions(t *testing.T) {
+func TestStepCountMatchesLiveExecutedTools(t *testing.T) {
 	s := processTestStore(t)
-	items := []runtime.Item{}
-	for i, step := range []runtime.Step{
-		{Status: "completed", Outcome: "success"},
-		{Status: "completed"},
-		{Status: "running"},
-		{Status: "failed", Outcome: "failure"},
-		{Status: "completed", Outcome: "needs_user"},
-		{Status: "completed", Outcome: "not_executed"},
+	for _, test := range []struct {
+		name string
+		step runtime.Step
+		want int
+	}{
+		{"completed", runtime.Step{Name: "exec", Status: "completed", Outcome: "success"}, 1},
+		{"running", runtime.Step{Name: "exec", Status: "running"}, 1},
+		{"failed", runtime.Step{Name: "exec", Status: "failed", Outcome: "failure"}, 1},
+		{"needs user", runtime.Step{Name: "browser_goto", Status: "completed", Outcome: "needs_user"}, 1},
+		{"request prefix", runtime.Step{Name: "request_user_input", Status: "completed", Outcome: "success"}, 0},
+		{"computer queue", runtime.Step{Name: "computer_queue", Status: "completed", Outcome: "success"}, 0},
+		{"queue suffix", runtime.Step{Name: "computer_queue_extra", Status: "completed"}, 1},
+		{"explicitly skipped", runtime.Step{Name: "exec", Outcome: "not_executed", Output: `{"executed":true}`}, 0},
+		{"false in output", runtime.Step{Name: "exec", Output: ` {"executed":false}`}, 0},
+		{"false with Unicode escapes", runtime.Step{Name: "exec", Output: `{"executed":false,"detail":"\u0000\ud800"}`}, 0},
+		{"false with large JSON number", runtime.Step{Name: "exec", Output: `{"executed":false,"detail":1e200000}`}, 0},
+		{"last decoded key wins", runtime.Step{Name: "exec", Output: `{"executed":true,"ex\u0065cuted":false}`}, 0},
+		{"outcome overrides output", runtime.Step{Name: "exec", Outcome: "failure", Output: `{"executed":false}`}, 1},
+		{"string false", runtime.Step{Name: "exec", Output: `{"executed":"false"}`}, 1},
+		{"nested false", runtime.Step{Name: "exec", Output: `{"result":{"executed":false}}`}, 1},
+		{"array output", runtime.Step{Name: "exec", Output: `[{"executed":false}]`}, 1},
+		{"invalid JSON", runtime.Step{Name: "exec", Output: `{"executed":false`}, 1},
+		{"plain text", runtime.Step{Name: "exec", Output: "exit 0"}, 1},
 	} {
-		step.ID = fmt.Sprintf("step-%d", i)
-		items = append(items, runtime.Item{Kind: "tool", Step: &step})
+		t.Run(test.name, func(t *testing.T) {
+			items := []runtime.Item{{Kind: "tool", Step: &test.step}, {Kind: "tool"}, {Kind: "reasoning", Text: "Sample."}}
+			raw, _ := json.Marshal(items)
+			var count int
+			if err := s.db.QueryRow(context.Background(), `SELECT `+itemStepCountSQL+` FROM (SELECT $1::jsonb AS items) r`, raw).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != test.want {
+				t.Fatalf("count = %d, want %d", count, test.want)
+			}
+		})
 	}
-	items = append(items, runtime.Item{Kind: "reasoning", Text: "Waiting does not execute another action."})
-	raw, _ := json.Marshal(items)
-	var count int
-	if err := s.db.QueryRow(context.Background(), `SELECT `+itemStepCountSQL+` FROM (SELECT $1::jsonb AS items) r`, raw).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 2 {
-		t.Fatalf("history/admin count includes unexecuted or unfinished actions: %d", count)
-	}
+	t.Run("non-array items jsonb returns zero safely", func(t *testing.T) {
+		var count int
+		if err := s.db.QueryRow(context.Background(), `SELECT `+itemStepCountSQL+` FROM (SELECT '{}'::jsonb AS items) r`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("count = %d, want 0", count)
+		}
+	})
 }
 
 func TestRunArtifactStateDoesNotReadBackFromMessageProjection(t *testing.T) {
@@ -221,8 +245,8 @@ func TestProcessTimelineDatabaseRoundTripAndHistory(t *testing.T) {
 	}
 	messages, err := s.Messages(ctx, user, session.ID)
 	page, pageErr := s.MessagesPage(ctx, user, session.ID, "", 20)
-	if err != nil || pageErr != nil || len(messages) != 2 || len(page) != 2 || !messages[1].HasProcess || !page[1].HasProcess {
-		t.Fatalf("lazy process history not discoverable: %v %v %+v", err, pageErr, messages)
+	if err != nil || pageErr != nil || len(messages) != 2 || len(page) != 2 || !messages[1].HasProcess || !page[1].HasProcess || messages[1].StepCount != 1 || page[1].StepCount != 1 {
+		t.Fatalf("lazy process history not discoverable or wrong step count: %v %v %+v", err, pageErr, messages)
 	}
 	if messages[1].RunCreatedAt == nil || messages[1].RunUpdatedAt == nil || page[1].RunCreatedAt == nil || page[1].RunUpdatedAt == nil ||
 		!messages[1].RunCreatedAt.Equal(final.CreatedAt) || !page[1].RunCreatedAt.Equal(final.CreatedAt) ||
@@ -263,6 +287,7 @@ func TestProcessTimelineDatabaseRoundTripAndHistory(t *testing.T) {
 	interrupted := m.Restore(interruptedSnapshot)
 	_ = interrupted.AppendText("r1", "text", "I will check.", "pending")
 	_ = interrupted.EndRound("r1", false)
+	_ = interrupted.UpdateStep("r2", runtime.Step{ID: "perm", Name: "request_computer_permission", Status: "completed", Outcome: "success"})
 	_ = interrupted.UpdateStep("r2", runtime.Step{ID: "exec", Name: "exec", Status: "running"})
 	_ = interrupted.AppendReasoning("r2", agent.ReasoningPart{ID: "round-2:reasoning", Kind: "reasoning", Text: "Unfinished"})
 	if err = s.Checkpoint(ctx, interrupted.Snapshot()); err != nil {
@@ -274,13 +299,13 @@ func TestProcessTimelineDatabaseRoundTripAndHistory(t *testing.T) {
 	read, err = s.GetRun(ctx, user, interruptedRun)
 	admin, adminErr = s.AdminRun(ctx, interruptedRun)
 	latest, latestErr = s.LatestRun(ctx, user, session.ID)
-	if err != nil || adminErr != nil || latestErr != nil || read.Items[0].Text != "I will check." || read.Items[1].Step.Status != "failed" || read.Items[2].State != "interrupted" ||
+	if err != nil || adminErr != nil || latestErr != nil || read.Items[0].Text != "I will check." || read.Items[2].Step.Status != "failed" || read.Items[3].State != "interrupted" ||
 		!sameProcessJSON(read.Items, admin.Items) || !sameProcessJSON(read.Items, latest.Items) {
 		t.Fatal("restarting an unfinished checkpoint lost progress or kept work active")
 	}
 	page, err = s.MessagesPage(ctx, user, session.ID, "", 20)
-	if err != nil || len(page) != 6 || page[5].Role != "assistant" || page[5].Content != "I will check." || page[5].RunStatus != runtime.StatusInterrupted || page[5].RunError == "" {
-		t.Fatalf("startup interruption did not create a visible assistant reply: %v %+v", err, page)
+	if err != nil || len(page) != 6 || page[5].Role != "assistant" || page[5].Content != "I will check." || page[5].RunStatus != runtime.StatusInterrupted || page[5].RunError == "" || page[5].StepCount != 1 {
+		t.Fatalf("startup interruption did not create a visible assistant reply with excluded permission step count: %v %+v", err, page)
 	}
 	const pendingRun = "88888888-8888-4888-8888-888888888888"
 	pendingSnapshot, _, err := s.CreateConfiguredRun(ctx, user, session.ID, "Unconfirmed output", pendingRun, Model{ID: modelID, Name: "QA model", ProviderID: provider}, "", "", nil)

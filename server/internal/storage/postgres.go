@@ -22,21 +22,22 @@ var ErrActiveRun = i18n.New("session_busy")
 type Store struct{ db *pgxpool.Pool }
 
 type Session struct {
-	ID              string    `json:"id"`
-	Title           string    `json:"title"`
-	TitleSource     string    `json:"title_source"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	ModelID         string    `json:"model_id,omitempty"`
-	Effort          string    `json:"effort"`
-	SystemPrompt    string    `json:"-"`
-	ProjectID       string    `json:"project_id,omitempty"`
-	WorkspacePath   string    `json:"workspace_path"`
-	RunStatus       string    `json:"run_status,omitempty"`
-	ActiveRunID     string    `json:"active_run_id,omitempty"`
-	QueuedCount     int       `json:"queued_count"`
-	ComputerEnabled bool      `json:"computer_enabled"`
-	MemoryEnabled   bool      `json:"memory_enabled"`
+	ID              string     `json:"id"`
+	Title           string     `json:"title"`
+	TitleSource     string     `json:"title_source"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	PinnedAt        *time.Time `json:"pinned_at"`
+	ModelID         string     `json:"model_id,omitempty"`
+	Effort          string     `json:"effort"`
+	SystemPrompt    string     `json:"-"`
+	ProjectID       string     `json:"project_id,omitempty"`
+	WorkspacePath   string     `json:"workspace_path"`
+	RunStatus       string     `json:"run_status,omitempty"`
+	ActiveRunID     string     `json:"active_run_id,omitempty"`
+	QueuedCount     int        `json:"queued_count"`
+	ComputerEnabled bool       `json:"computer_enabled"`
+	MemoryEnabled   bool       `json:"memory_enabled"`
 }
 
 type Message struct {
@@ -146,10 +147,11 @@ func (s *Store) initialize(ctx context.Context) error {
 const sessionColumns = `id::text,title,created_at,updated_at,COALESCE(model_id::text,''),effort,system_prompt,COALESCE(project_id::text,''),workspace_path,
  COALESCE((SELECT status FROM runs WHERE session_id=sessions.id AND NOT archived ORDER BY CASE WHEN status IN ('running','waiting_user','waiting_resource','cancelling') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END,created_at DESC,id DESC LIMIT 1),''),
  COALESCE((SELECT id::text FROM runs WHERE session_id=sessions.id AND status IN ('running','waiting_user','waiting_resource','cancelling') LIMIT 1),''),
- (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status='queued'),computer_enabled,memory_enabled,title_source`
+ (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status='queued'),computer_enabled,memory_enabled,title_source,pinned_at`
 
-func scanSession(row pgx.Row, session *Session) error {
-	return row.Scan(&session.ID, &session.Title, &session.CreatedAt, &session.UpdatedAt, &session.ModelID, &session.Effort, &session.SystemPrompt, &session.ProjectID, &session.WorkspacePath, &session.RunStatus, &session.ActiveRunID, &session.QueuedCount, &session.ComputerEnabled, &session.MemoryEnabled, &session.TitleSource)
+func scanSession(row pgx.Row, session *Session, extra ...any) error {
+	fields := []any{&session.ID, &session.Title, &session.CreatedAt, &session.UpdatedAt, &session.ModelID, &session.Effort, &session.SystemPrompt, &session.ProjectID, &session.WorkspacePath, &session.RunStatus, &session.ActiveRunID, &session.QueuedCount, &session.ComputerEnabled, &session.MemoryEnabled, &session.TitleSource, &session.PinnedAt}
+	return row.Scan(append(fields, extra...)...)
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID string, projectIDs ...string) (Session, error) {

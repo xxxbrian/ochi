@@ -40,6 +40,7 @@ type Step struct {
 	Arguments  json.RawMessage `json:"arguments,omitempty"`
 	Output     string          `json:"output,omitempty"`
 	Screenshot string          `json:"screenshot,omitempty"`
+	DurationMS int64           `json:"duration_ms,omitempty"`
 }
 
 type Snapshot struct {

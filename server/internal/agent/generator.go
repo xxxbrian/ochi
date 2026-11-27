@@ -19,6 +19,7 @@ type Attachment struct {
 	MIMEType   string           `json:"mime_type"`
 	URL        string           `json:"url"`
 	Size       int64            `json:"size"`
+	CreatedAt  *time.Time       `json:"created_at,omitempty"`
 	SourcePath string           `json:"source_path,omitempty"`
 	Version    int              `json:"version,omitempty"`
 	DataURL    string           `json:"-"`
@@ -126,6 +127,7 @@ type Step struct {
 	Arguments  json.RawMessage `json:"arguments,omitempty"`
 	Output     string          `json:"output,omitempty"`
 	Screenshot string          `json:"screenshot,omitempty"`
+	DurationMS int64           `json:"duration_ms,omitempty"`
 }
 
 // ReasoningPart contains only text explicitly returned by the provider. Private
@@ -159,26 +161,26 @@ type Generator interface {
 	Generate(context.Context, Request, func(Update) error) error
 }
 
-// DemoGenerator is opt-in and exercises transport, not model or tool behavior.
-type DemoGenerator struct{}
+// DemoGenerator is opt-in and simulates model and tool updates.
+type DemoGenerator struct {
+	Publish func(context.Context, RunScope, string, string, []byte) (Attachment, error)
+	pause   func(context.Context, time.Duration) error
+}
 
-func (DemoGenerator) Generate(ctx context.Context, req Request, emit func(Update) error) error {
+func (d DemoGenerator) Generate(ctx context.Context, req Request, emit func(Update) error) error {
+	run := demoRun{DemoGenerator: d, ctx: ctx, emit: emit}
+	for index := len(req.Messages) - 1; index >= 0; index-- {
+		if req.Messages[index].Role == "user" {
+			if scenario, ok := demoScenario(req.Messages[index].Content); ok {
+				return run.scenario(scenario, req)
+			}
+			break
+		}
+	}
 	prompt := ""
 	if len(req.Messages) > 0 {
 		prompt = req.Messages[len(req.Messages)-1].Content
 	}
 	response := "这是演示回复，不是实际任务结果。\n\n你刚才说：" + strings.TrimSpace(prompt) + "\n\n## 周末散步小计划\n\n找一个天气舒服的午后，出门走走，不用赶时间。\n\n- 选一条熟悉、平坦的路线。\n- 带上水，穿一双舒服的鞋。\n- 走累了就坐下来休息。\n\n可以把想带的东西记在一起：\n\n```text\n水、纸巾、钥匙、手机\n```\n\n愿你有一个轻松的周末。"
-	for _, r := range response {
-		timer := time.NewTimer(25 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-		if err := emit(Update{RoundID: "demo", TextID: "demo-text", TextKind: "pending", Text: string(r)}); err != nil {
-			return err
-		}
-	}
-	return emit(Update{RoundEnd: &RoundEnd{ID: "demo", Final: true}})
+	return run.reply(response, 25*time.Millisecond)
 }

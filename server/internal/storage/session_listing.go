@@ -14,6 +14,9 @@ import (
 var ErrSessionCursor = i18n.New("invalid_pagination")
 var sessionUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
+const sessionListKey = `(pinned_at IS NOT NULL),COALESCE(pinned_at,updated_at),id`
+const sessionListOrder = `(pinned_at IS NOT NULL) DESC,COALESCE(pinned_at,updated_at) DESC,id DESC`
+
 type SessionListItem struct {
 	Session
 	Excerpt     string `json:"excerpt,omitempty"`
@@ -26,8 +29,9 @@ type SessionPage struct {
 }
 
 type sessionCursor struct {
-	Time time.Time `json:"t"`
-	ID   string    `json:"id"`
+	Pinned bool      `json:"p"`
+	Time   time.Time `json:"t"`
+	ID     string    `json:"id"`
 }
 
 // The cursor carries the original sort key, not a row whose timestamp can
@@ -56,17 +60,16 @@ func (s *Store) SessionsPage(ctx context.Context, userID, query, cursor, project
  COALESCE((SELECT name FROM projects WHERE id=sessions.project_id),'')
  FROM sessions WHERE user_id=$1 AND source='chat'
  AND ($2='' OR title ILIKE $3 OR EXISTS(SELECT 1 FROM messages m WHERE m.session_id=sessions.id AND NOT m.archived AND m.content ILIKE $3))
- AND ($4='' OR (updated_at,id)<($5::timestamptz,NULLIF($4,'')::uuid))
+ AND ($4='' OR (`+sessionListKey+`)<($8::boolean,$5::timestamptz,NULLIF($4,'')::uuid))
  AND ($6='' OR project_id=NULLIF($6,'')::uuid)
- ORDER BY updated_at DESC,id DESC LIMIT $7`, userID, query, pattern, after.ID, after.Time, projectID, limit+1)
+ ORDER BY `+sessionListOrder+` LIMIT $7`, userID, query, pattern, after.ID, after.Time, projectID, limit+1, after.Pinned)
 	if err != nil {
 		return page, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var item SessionListItem
-		v := &item.Session
-		if err := rows.Scan(&v.ID, &v.Title, &v.CreatedAt, &v.UpdatedAt, &v.ModelID, &v.Effort, &v.SystemPrompt, &v.ProjectID, &v.WorkspacePath, &v.RunStatus, &v.ActiveRunID, &v.QueuedCount, &v.ComputerEnabled, &v.MemoryEnabled, &v.TitleSource, &item.Excerpt, &item.ProjectName); err != nil {
+		if err := scanSession(rows, &item.Session, &item.Excerpt, &item.ProjectName); err != nil {
 			return page, err
 		}
 		page.Items = append(page.Items, item)
@@ -77,7 +80,11 @@ func (s *Store) SessionsPage(ctx context.Context, userID, query, cursor, project
 	if len(page.Items) > limit {
 		page.Items = page.Items[:limit]
 		last := page.Items[limit-1]
-		data, _ := json.Marshal(sessionCursor{Time: last.UpdatedAt, ID: last.ID})
+		cursor := sessionCursor{Time: last.UpdatedAt, ID: last.ID}
+		if last.PinnedAt != nil {
+			cursor.Pinned, cursor.Time = true, *last.PinnedAt
+		}
+		data, _ := json.Marshal(cursor)
 		page.NextCursor = base64.RawURLEncoding.EncodeToString(data)
 	}
 	return page, nil
