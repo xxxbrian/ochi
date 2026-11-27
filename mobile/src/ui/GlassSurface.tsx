@@ -4,7 +4,7 @@ import { BlurTargetView, BlurView } from 'expo-blur';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useTheme } from '../providers/AppProvider';
-import { themeColors } from '../lib/theme';
+import { themeColors, tokens } from '../lib/theme';
 
 const BlurTarget = createContext<RefObject<View | null> | undefined>(undefined);
 
@@ -24,7 +24,8 @@ export function BlurScene({ children, overlay, style, blurEnabled = true }: Prop
 export function GlassSurface({ children, style, interactive = false, colorScheme, ...props }: ViewProps & { interactive?: boolean; colorScheme?: 'light' | 'dark' }) {
   const theme = useTheme();
   const dark = colorScheme ? colorScheme === 'dark' : theme.dark;
-  const colors = colorScheme ? themeColors(dark) : theme.colors;
+  // A forced scheme keeps the active look; only light/dark flips.
+  const colors = colorScheme ? themeColors(dark, theme.colors.look) : theme.colors;
   const target = useContext(BlurTarget);
   const [reducedTransparency, setReducedTransparency] = useState(false);
   const reducedMotion = useReducedMotion();
@@ -42,14 +43,14 @@ export function GlassSurface({ children, style, interactive = false, colorScheme
 
   const canBlur = !reducedTransparency && (Platform.OS === 'ios' || (Platform.OS === 'android' && Boolean(target)));
   const settle = (value: number) => {
-    if (interactive && !reducedMotion) scale.value = withSpring(value, { stiffness: 390, damping: 27, mass: 0.65 });
+    if (interactive && !reducedMotion) scale.value = withSpring(value, tokens.springs.press);
   };
   return (
-    <Animated.View {...props} onTouchStart={(event) => { settle(1.035); props.onTouchStart?.(event); }} onTouchEnd={(event) => { settle(1); props.onTouchEnd?.(event); }} onTouchCancel={(event) => { settle(1); props.onTouchCancel?.(event); }} style={[styles.glass, { backgroundColor: reducedTransparency || !canBlur ? colors.raised : dark ? '#242424e8' : '#ffffffd9', borderWidth: StyleSheet.hairlineWidth, borderColor: dark ? '#ffffff1c' : '#00000020', boxShadow: dark ? '0px 1px 4px rgba(0,0,0,0.12)' : '0px 2px 8px rgba(0,0,0,0.06)' }, style, pressStyle]}>
+    <Animated.View {...props} onTouchStart={(event) => { settle(1.035); props.onTouchStart?.(event); }} onTouchEnd={(event) => { settle(1); props.onTouchEnd?.(event); }} onTouchCancel={(event) => { settle(1); props.onTouchCancel?.(event); }} style={[styles.glass, { backgroundColor: reducedTransparency || !canBlur ? colors.raised : colors.glass.fill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glass.border, boxShadow: colors.glass.shadow }, style, pressStyle]}>
       {canBlur && <BlurView pointerEvents="none" style={StyleSheet.absoluteFill} blurTarget={target} blurMethod="dimezisBlurViewSdk31Plus" tint={dark ? 'dark' : 'light'} intensity={55} />}
-      {canBlur && !dark && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#ffffff33' }]} />}
+      {canBlur && !dark && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.glass.lightVeil }]} />}
       {/* A bright sampled image must not wash out Android's dark material. */}
-      {canBlur && Platform.OS === 'android' && dark && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#181818e0' }]} />}
+      {canBlur && Platform.OS === 'android' && dark && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.glass.androidDarkVeil }]} />}
       {children}
     </Animated.View>
   );

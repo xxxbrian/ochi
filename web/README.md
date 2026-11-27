@@ -23,10 +23,13 @@ reverse proxy may provide HTTPS for the installation.
 - `src/components/`: chat and shared controls; `components/ui/` owns primitives.
 - `src/pages/`: user destinations and administrator features.
 - `src/lib/`: API/domain contracts and presentation/state helpers.
-- `src/design/tokens.json`: design-token source, also consumed by native clients.
+- `src/design/tokens.json`: shared design-token source; `pnpm tokens` generates
+  `src/design/tokens.css`, `../shared/design/tokens.native.json` and
+  `../shared/design/tokens.native.d.ts`.
 - `scripts/`: token generation and repeatable regression tests.
 
-Run `pnpm tokens` after editing token JSON. Do not edit `tokens.css` manually.
+Run `pnpm tokens` after editing token JSON. Do not edit generated token files
+manually.
 Keep each CSS rule with its owning component/feature rather than appending
 global overrides.
 

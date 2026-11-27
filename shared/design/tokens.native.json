@@ -1,0 +1,1236 @@
+{
+  "defaultLook": "mono",
+  "looks": [
+    "quiet",
+    "mono"
+  ],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "fonts": {
+    "sans": "Geist",
+    "mono": "Geist Mono",
+    "weights": {
+      "normal": 400,
+      "medium": 500,
+      "heading": 550,
+      "emphasis": 600
+    }
+  },
+  "springs": {
+    "press": {
+      "stiffness": 390,
+      "damping": 27,
+      "mass": 0.65
+    },
+    "menu": {
+      "stiffness": 420,
+      "damping": 30,
+      "mass": 0.7
+    },
+    "settle": {
+      "stiffness": 280,
+      "damping": 28,
+      "mass": 0.85
+    }
+  },
+  "palettes": {
+    "light": {
+      "quiet": {
+        "colors": {
+          "backdrop": "#eef0f4",
+          "canvas": "#feffff",
+          "sidebar": "#f3f6fa",
+          "sidebarFill": "#f3f6fa",
+          "sunken": "#f0f2f7",
+          "raised": "#ffffff",
+          "field": "#ffffff",
+          "hover": "rgba(21, 22, 25, 0.05)",
+          "active": "rgba(21, 22, 25, 0.085)",
+          "ink": "#151619",
+          "ink2": "#414246",
+          "muted": "#6d6f72",
+          "subtle": "#9c9ea2",
+          "line": "rgba(21, 22, 25, 0.085)",
+          "lineStrong": "rgba(21, 22, 25, 0.17)",
+          "hl": "transparent",
+          "scrim": "rgba(17, 22, 31, 0.32)",
+          "accent": "#2c6be7",
+          "accentInk": "#fcfcfc",
+          "accentSoft": "rgba(44, 107, 231, 0.1)",
+          "accentSoft2": "rgba(44, 107, 231, 0.16)",
+          "accentLine": "rgba(44, 107, 231, 0.32)",
+          "accentRing": "rgba(44, 107, 231, 0.38)",
+          "success": "#009956",
+          "successSoft": "rgba(0, 153, 86, 0.13)",
+          "warn": "#d78c00",
+          "warnSoft": "rgba(215, 140, 0, 0.16)",
+          "warnInk": "#a16d1f",
+          "warnLine": "rgba(215, 140, 0, 0.35)",
+          "danger": "#db2b33",
+          "dangerInk": "#fcfcfc",
+          "dangerSoft": "rgba(219, 43, 51, 0.11)",
+          "dangerLine": "rgba(219, 43, 51, 0.36)",
+          "codeBg": "#f2f4f9",
+          "toastBg": "#191b1d",
+          "toastInk": "#f8f8f8",
+          "syntax": {
+            "keyword": "#864ad2",
+            "string": "#007f43",
+            "number": "#c55300",
+            "comment": "#9299a5",
+            "fn": "#006ac0"
+          },
+          "userFill": "#2c6be7",
+          "userInk": "#fcfcfc",
+          "glass": {
+            "fill": "rgba(255, 255, 255, 0.85)",
+            "border": "rgba(0, 0, 0, 0.125)",
+            "lightVeil": "rgba(255, 255, 255, 0.2)",
+            "androidDarkVeil": "rgba(19, 20, 23, 0.9)",
+            "shadow": "0px 2px 8px 0px rgba(20, 24, 40, 0.06)"
+          }
+        },
+        "tiles": {
+          "terminal": {
+            "fill": "#e1f7e7",
+            "ink": "#007840",
+            "border": "transparent"
+          },
+          "files": {
+            "fill": "#fceedb",
+            "ink": "#8c5600",
+            "border": "transparent"
+          },
+          "search": {
+            "fill": "#e0f3ff",
+            "ink": "#0068a7",
+            "border": "transparent"
+          },
+          "browser": {
+            "fill": "#dbf6fd",
+            "ink": "#00728a",
+            "border": "transparent"
+          },
+          "computer": {
+            "fill": "#f3ecff",
+            "ink": "#6f4fa1",
+            "border": "transparent"
+          },
+          "image": {
+            "fill": "#ffe9f5",
+            "ink": "#954074",
+            "border": "transparent"
+          },
+          "tool": {
+            "fill": "#e5f1ff",
+            "ink": "#3860ac",
+            "border": "transparent"
+          },
+          "ask": {
+            "fill": "#ffecdc",
+            "ink": "#964e00",
+            "border": "transparent"
+          },
+          "reasoning": {
+            "fill": "#e5f1ff",
+            "ink": "#3860ac",
+            "border": "transparent"
+          },
+          "group": {
+            "fill": "#e5f1ff",
+            "ink": "#3860ac",
+            "border": "transparent"
+          },
+          "generic": {
+            "fill": "#e5f1ff",
+            "ink": "#3860ac",
+            "border": "transparent"
+          },
+          "integration": {
+            "fill": "#e5f1ff",
+            "ink": "#3860ac",
+            "border": "transparent"
+          },
+          "plain": {
+            "fill": "rgba(21, 22, 25, 0.05)",
+            "ink": "#6d6f72",
+            "border": "transparent"
+          },
+          "error": {
+            "fill": "rgba(219, 43, 51, 0.11)",
+            "ink": "#db2b33",
+            "border": "transparent"
+          },
+          "waiting": {
+            "fill": "rgba(215, 140, 0, 0.16)",
+            "ink": "#a16d1f",
+            "border": "transparent"
+          },
+          "running": {
+            "fill": "rgba(44, 107, 231, 0.1)",
+            "ink": "#2c6be7",
+            "border": "transparent"
+          }
+        },
+        "fileTiles": {
+          "code": {
+            "fill": "rgba(44, 107, 231, 0.12)",
+            "ink": "#2c6be7",
+            "border": "rgba(44, 107, 231, 0.2)"
+          },
+          "html": {
+            "fill": "rgba(44, 107, 231, 0.12)",
+            "ink": "#2c6be7",
+            "border": "rgba(44, 107, 231, 0.2)"
+          },
+          "svg": {
+            "fill": "rgba(44, 107, 231, 0.12)",
+            "ink": "#2c6be7",
+            "border": "rgba(44, 107, 231, 0.2)"
+          },
+          "image": {
+            "fill": "rgba(44, 107, 231, 0.12)",
+            "ink": "#2c6be7",
+            "border": "rgba(44, 107, 231, 0.2)"
+          },
+          "markdown": {
+            "fill": "rgba(65, 66, 70, 0.12)",
+            "ink": "#414246",
+            "border": "rgba(65, 66, 70, 0.2)"
+          },
+          "pdf": {
+            "fill": "rgba(219, 43, 51, 0.12)",
+            "ink": "#db2b33",
+            "border": "rgba(219, 43, 51, 0.2)"
+          },
+          "csv": {
+            "fill": "rgba(0, 153, 86, 0.12)",
+            "ink": "#009956",
+            "border": "rgba(0, 153, 86, 0.2)"
+          },
+          "binary": {
+            "fill": "rgba(215, 140, 0, 0.12)",
+            "ink": "#d78c00",
+            "border": "rgba(215, 140, 0, 0.2)"
+          }
+        },
+        "radius": {
+          "xs": 4,
+          "sm": 7,
+          "md": 10,
+          "lg": 14,
+          "xl": 20,
+          "field": 10,
+          "item": 10,
+          "panel": 14,
+          "dialog": 20,
+          "composer": 20,
+          "pill": 999
+        },
+        "control": {
+          "row": 32,
+          "rowLg": 38,
+          "compact": 32,
+          "normal": 36,
+          "touch": 44
+        },
+        "space": {
+          "1": 4,
+          "2": 8,
+          "3": 12,
+          "4": 16,
+          "5": 20,
+          "6": 24,
+          "8": 32,
+          "msgGap": 28
+        },
+        "type": {
+          "ui": 13.5,
+          "sm": 12.5,
+          "xs": 11.5,
+          "prose": 15.5,
+          "proseLineHeight": 1.68,
+          "weights": {
+            "normal": 400,
+            "medium": 500,
+            "heading": 550,
+            "emphasis": 600
+          },
+          "families": {
+            "ui": "Geist",
+            "prose": "Geist",
+            "mono": "Geist Mono",
+            "code": "SFMono-Regular"
+          },
+          "uiFamily": "sans",
+          "proseFamily": "sans",
+          "monoFamily": "mono"
+        },
+        "motion": {
+          "fast": 120,
+          "base": 200,
+          "slow": 320,
+          "slower": 520,
+          "easeOut": [
+            0.22,
+            1,
+            0.36,
+            1
+          ],
+          "easeInOut": [
+            0.65,
+            0,
+            0.35,
+            1
+          ],
+          "springs": {
+            "press": {
+              "stiffness": 390,
+              "damping": 27,
+              "mass": 0.65
+            },
+            "menu": {
+              "stiffness": 420,
+              "damping": 30,
+              "mass": 0.7
+            },
+            "settle": {
+              "stiffness": 280,
+              "damping": 28,
+              "mass": 0.85
+            }
+          }
+        },
+        "shadow": {
+          "hair": "0px 1px 2px 0px rgba(20, 24, 40, 0.06)",
+          "card": "0px 1px 2px 0px rgba(20, 24, 40, 0.05), 0px 4px 12px -2px rgba(20, 24, 40, 0.07)",
+          "pop": "0px 1px 1px 0px rgba(20, 24, 40, 0.04), 0px 6px 12px -4px rgba(20, 24, 40, 0.08), 0px 18px 36px -10px rgba(20, 24, 40, 0.14), 0px 36px 72px -24px rgba(20, 24, 40, 0.18)",
+          "modal": "0px 2px 4px 0px rgba(20, 24, 40, 0.05), 0px 24px 48px -12px rgba(20, 24, 40, 0.22), 0px 64px 120px -32px rgba(20, 24, 40, 0.3)",
+          "sheet": "0px 12px 40px -8px rgba(20, 24, 40, 0.12)",
+          "composer": "0px 1px 2px 0px rgba(20, 24, 40, 0.04), 0px 8px 28px -8px rgba(20, 24, 40, 0.1)"
+        },
+        "userMessage": {
+          "padX": 14,
+          "padY": 9,
+          "radius": 16,
+          "tailRadius": 4,
+          "weight": 400,
+          "maxWidth": 85,
+          "align": "end",
+          "fill": "#2c6be7",
+          "ink": "#fcfcfc",
+          "ring": false,
+          "textBoost": 0
+        },
+        "flags": {
+          "monoUi": false,
+          "accentMono": false,
+          "sidebarFlat": false,
+          "tileTint": 0.16,
+          "density": 1,
+          "fontScale": 1,
+          "shadowK": 1,
+          "lineA": 1
+        }
+      },
+      "mono": {
+        "colors": {
+          "backdrop": "#f0f0f0",
+          "canvas": "#ffffff",
+          "sidebar": "#f6f6f6",
+          "sidebarFill": "#ffffff",
+          "sunken": "#f2f2f2",
+          "raised": "#ffffff",
+          "field": "#ffffff",
+          "hover": "rgba(22, 22, 22, 0.05)",
+          "active": "rgba(22, 22, 22, 0.085)",
+          "ink": "#161616",
+          "ink2": "#424242",
+          "muted": "#6f6f6f",
+          "subtle": "#9e9e9e",
+          "line": "rgba(22, 22, 22, 0.1105)",
+          "lineStrong": "rgba(22, 22, 22, 0.221)",
+          "hl": "transparent",
+          "scrim": "rgba(17, 22, 31, 0.32)",
+          "accent": "#161616",
+          "accentInk": "#ffffff",
+          "accentSoft": "rgba(22, 22, 22, 0.1)",
+          "accentSoft2": "rgba(22, 22, 22, 0.16)",
+          "accentLine": "rgba(22, 22, 22, 0.32)",
+          "accentRing": "rgba(22, 22, 22, 0.38)",
+          "success": "#009956",
+          "successSoft": "rgba(0, 153, 86, 0.13)",
+          "warn": "#d78c00",
+          "warnSoft": "rgba(215, 140, 0, 0.16)",
+          "warnInk": "#a16c1c",
+          "warnLine": "rgba(215, 140, 0, 0.35)",
+          "danger": "#db2b33",
+          "dangerInk": "#fcfcfc",
+          "dangerSoft": "rgba(219, 43, 51, 0.11)",
+          "dangerLine": "rgba(219, 43, 51, 0.36)",
+          "codeBg": "#f4f4f4",
+          "toastBg": "#1b1b1b",
+          "toastInk": "#f8f8f8",
+          "syntax": {
+            "keyword": "#864ad2",
+            "string": "#007f43",
+            "number": "#c55300",
+            "comment": "#9299a5",
+            "fn": "#006ac0"
+          },
+          "userFill": "#161616",
+          "userInk": "#ffffff",
+          "glass": {
+            "fill": "rgba(255, 255, 255, 0.85)",
+            "border": "rgba(0, 0, 0, 0.125)",
+            "lightVeil": "rgba(255, 255, 255, 0.2)",
+            "androidDarkVeil": "rgba(20, 20, 20, 0.9)",
+            "shadow": "0px 2px 8px 0px rgba(20, 24, 40, 0.06)"
+          }
+        },
+        "tiles": {
+          "terminal": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "files": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "search": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "browser": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "computer": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "image": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "tool": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "ask": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "reasoning": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "group": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "generic": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "integration": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "plain": {
+            "fill": "rgba(22, 22, 22, 0.05)",
+            "ink": "#6f6f6f",
+            "border": "transparent"
+          },
+          "error": {
+            "fill": "rgba(219, 43, 51, 0.11)",
+            "ink": "#db2b33",
+            "border": "transparent"
+          },
+          "waiting": {
+            "fill": "rgba(215, 140, 0, 0.16)",
+            "ink": "#a16c1c",
+            "border": "transparent"
+          },
+          "running": {
+            "fill": "rgba(22, 22, 22, 0.1)",
+            "ink": "#161616",
+            "border": "transparent"
+          }
+        },
+        "fileTiles": {
+          "code": {
+            "fill": "rgba(22, 22, 22, 0.12)",
+            "ink": "#161616",
+            "border": "rgba(22, 22, 22, 0.2)"
+          },
+          "html": {
+            "fill": "rgba(22, 22, 22, 0.12)",
+            "ink": "#161616",
+            "border": "rgba(22, 22, 22, 0.2)"
+          },
+          "svg": {
+            "fill": "rgba(22, 22, 22, 0.12)",
+            "ink": "#161616",
+            "border": "rgba(22, 22, 22, 0.2)"
+          },
+          "image": {
+            "fill": "rgba(22, 22, 22, 0.12)",
+            "ink": "#161616",
+            "border": "rgba(22, 22, 22, 0.2)"
+          },
+          "markdown": {
+            "fill": "rgba(66, 66, 66, 0.12)",
+            "ink": "#424242",
+            "border": "rgba(66, 66, 66, 0.2)"
+          },
+          "pdf": {
+            "fill": "rgba(219, 43, 51, 0.12)",
+            "ink": "#db2b33",
+            "border": "rgba(219, 43, 51, 0.2)"
+          },
+          "csv": {
+            "fill": "rgba(0, 153, 86, 0.12)",
+            "ink": "#009956",
+            "border": "rgba(0, 153, 86, 0.2)"
+          },
+          "binary": {
+            "fill": "rgba(215, 140, 0, 0.12)",
+            "ink": "#d78c00",
+            "border": "rgba(215, 140, 0, 0.2)"
+          }
+        },
+        "radius": {
+          "xs": 2,
+          "sm": 3,
+          "md": 4,
+          "lg": 6,
+          "xl": 8,
+          "field": 4,
+          "item": 4,
+          "panel": 6,
+          "dialog": 10,
+          "composer": 8,
+          "pill": 999
+        },
+        "control": {
+          "row": 29,
+          "rowLg": 35,
+          "compact": 29,
+          "normal": 33,
+          "touch": 44
+        },
+        "space": {
+          "1": 4,
+          "2": 7,
+          "3": 11,
+          "4": 15,
+          "5": 18,
+          "6": 22,
+          "8": 29,
+          "msgGap": 26
+        },
+        "type": {
+          "ui": 12.96,
+          "sm": 12,
+          "xs": 11.04,
+          "prose": 14.88,
+          "proseLineHeight": 1.68,
+          "weights": {
+            "normal": 400,
+            "medium": 500,
+            "heading": 550,
+            "emphasis": 600
+          },
+          "families": {
+            "ui": "Geist Mono",
+            "prose": "Geist",
+            "mono": "Geist Mono",
+            "code": "SFMono-Regular"
+          },
+          "uiFamily": "mono",
+          "proseFamily": "sans",
+          "monoFamily": "mono"
+        },
+        "motion": {
+          "fast": 120,
+          "base": 200,
+          "slow": 320,
+          "slower": 520,
+          "easeOut": [
+            0.3,
+            0,
+            0,
+            1
+          ],
+          "easeInOut": [
+            0.65,
+            0,
+            0.35,
+            1
+          ],
+          "springs": {
+            "press": {
+              "stiffness": 390,
+              "damping": 27,
+              "mass": 0.65
+            },
+            "menu": {
+              "stiffness": 420,
+              "damping": 30,
+              "mass": 0.7
+            },
+            "settle": {
+              "stiffness": 280,
+              "damping": 28,
+              "mass": 0.85
+            }
+          }
+        },
+        "shadow": {
+          "hair": "0px 1px 2px 0px rgba(20, 24, 40, 0.018)",
+          "card": "0px 1px 2px 0px rgba(20, 24, 40, 0.015), 0px 4px 12px -2px rgba(20, 24, 40, 0.021)",
+          "pop": "0px 1px 1px 0px rgba(20, 24, 40, 0.012), 0px 6px 12px -4px rgba(20, 24, 40, 0.024), 0px 18px 36px -10px rgba(20, 24, 40, 0.042), 0px 36px 72px -24px rgba(20, 24, 40, 0.054)",
+          "modal": "0px 2px 4px 0px rgba(20, 24, 40, 0.015), 0px 24px 48px -12px rgba(20, 24, 40, 0.066), 0px 64px 120px -32px rgba(20, 24, 40, 0.09)",
+          "sheet": "0px 12px 40px -8px rgba(20, 24, 40, 0.036)",
+          "composer": "0px 1px 2px 0px rgba(20, 24, 40, 0.012), 0px 8px 28px -8px rgba(20, 24, 40, 0.03)"
+        },
+        "userMessage": {
+          "padX": 14,
+          "padY": 9,
+          "radius": 6,
+          "tailRadius": 2,
+          "weight": 400,
+          "maxWidth": 85,
+          "align": "end",
+          "fill": "#161616",
+          "ink": "#ffffff",
+          "ring": false,
+          "textBoost": 0
+        },
+        "flags": {
+          "monoUi": true,
+          "accentMono": true,
+          "sidebarFlat": true,
+          "tileTint": 0,
+          "density": 0.92,
+          "fontScale": 0.96,
+          "shadowK": 0.3,
+          "lineA": 1.3
+        }
+      }
+    },
+    "dark": {
+      "quiet": {
+        "colors": {
+          "backdrop": "#050608",
+          "canvas": "#101114",
+          "sidebar": "#0a0b0e",
+          "sidebarFill": "#0a0b0e",
+          "sunken": "#0a0b0e",
+          "raised": "#191b1d",
+          "field": "#191b1d",
+          "hover": "rgba(255, 255, 255, 0.055)",
+          "active": "rgba(255, 255, 255, 0.095)",
+          "ink": "#f2f3f5",
+          "ink2": "#c3c4c6",
+          "muted": "#97989b",
+          "subtle": "#68696b",
+          "line": "rgba(255, 255, 255, 0.08)",
+          "lineStrong": "rgba(255, 255, 255, 0.16)",
+          "hl": "rgba(255, 255, 255, 0.06)",
+          "scrim": "rgba(0, 0, 0, 0.55)",
+          "accent": "#68a1ff",
+          "accentInk": "#090d16",
+          "accentSoft": "rgba(104, 161, 255, 0.1)",
+          "accentSoft2": "rgba(104, 161, 255, 0.16)",
+          "accentLine": "rgba(104, 161, 255, 0.32)",
+          "accentRing": "rgba(104, 161, 255, 0.38)",
+          "success": "#3ec87d",
+          "successSoft": "rgba(62, 200, 125, 0.13)",
+          "warn": "#efb146",
+          "warnSoft": "rgba(239, 177, 70, 0.16)",
+          "warnInk": "#f1c37b",
+          "warnLine": "rgba(239, 177, 70, 0.35)",
+          "danger": "#ff645f",
+          "dangerInk": "#160605",
+          "dangerSoft": "rgba(255, 100, 95, 0.11)",
+          "dangerLine": "rgba(255, 100, 95, 0.36)",
+          "codeBg": "#090a0d",
+          "toastBg": "#f0f2f6",
+          "toastInk": "#121212",
+          "syntax": {
+            "keyword": "#bf9bfc",
+            "string": "#6cd092",
+            "number": "#f7a062",
+            "comment": "#6b727e",
+            "fn": "#7abdff"
+          },
+          "userFill": "#68a1ff",
+          "userInk": "#090d16",
+          "glass": {
+            "fill": "rgba(34, 36, 39, 0.91)",
+            "border": "rgba(255, 255, 255, 0.11)",
+            "lightVeil": "rgba(255, 255, 255, 0.2)",
+            "androidDarkVeil": "rgba(19, 20, 23, 0.9)",
+            "shadow": "0px 1px 4px 0px rgba(0, 0, 0, 0.12)"
+          }
+        },
+        "tiles": {
+          "terminal": {
+            "fill": "rgba(159, 221, 179, 0.1684)",
+            "ink": "#91dbab",
+            "border": "rgba(115, 206, 149, 0.26)"
+          },
+          "files": {
+            "fill": "rgba(237, 196, 140, 0.1684)",
+            "ink": "#eebe7c",
+            "border": "rgba(228, 172, 89, 0.26)"
+          },
+          "search": {
+            "fill": "rgba(156, 210, 255, 0.1684)",
+            "ink": "#8fceff",
+            "border": "rgba(113, 191, 255, 0.26)"
+          },
+          "browser": {
+            "fill": "rgba(135, 218, 238, 0.1684)",
+            "ink": "#73d8f0",
+            "border": "rgba(67, 202, 231, 0.26)"
+          },
+          "computer": {
+            "fill": "rgba(212, 191, 252, 0.1684)",
+            "ink": "#d1b9ff",
+            "border": "rgba(195, 165, 249, 0.26)"
+          },
+          "image": {
+            "fill": "rgba(245, 182, 216, 0.1684)",
+            "ink": "#f7add6",
+            "border": "rgba(238, 151, 201, 0.26)"
+          },
+          "tool": {
+            "fill": "rgba(173, 204, 255, 0.1684)",
+            "ink": "#a4c8ff",
+            "border": "rgba(141, 183, 255, 0.26)"
+          },
+          "ask": {
+            "fill": "rgba(245, 192, 146, 0.1684)",
+            "ink": "#f7b983",
+            "border": "rgba(238, 165, 99, 0.26)"
+          },
+          "reasoning": {
+            "fill": "rgba(173, 204, 255, 0.1684)",
+            "ink": "#a4c8ff",
+            "border": "rgba(141, 183, 255, 0.26)"
+          },
+          "group": {
+            "fill": "rgba(173, 204, 255, 0.1684)",
+            "ink": "#a4c8ff",
+            "border": "rgba(141, 183, 255, 0.26)"
+          },
+          "generic": {
+            "fill": "rgba(173, 204, 255, 0.1684)",
+            "ink": "#a4c8ff",
+            "border": "rgba(141, 183, 255, 0.26)"
+          },
+          "integration": {
+            "fill": "rgba(173, 204, 255, 0.1684)",
+            "ink": "#a4c8ff",
+            "border": "rgba(141, 183, 255, 0.26)"
+          },
+          "plain": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#97989b",
+            "border": "transparent"
+          },
+          "error": {
+            "fill": "rgba(255, 100, 95, 0.11)",
+            "ink": "#ff645f",
+            "border": "rgba(255, 100, 95, 0.36)"
+          },
+          "waiting": {
+            "fill": "rgba(239, 177, 70, 0.16)",
+            "ink": "#f1c37b",
+            "border": "rgba(239, 177, 70, 0.35)"
+          },
+          "running": {
+            "fill": "rgba(104, 161, 255, 0.1)",
+            "ink": "#68a1ff",
+            "border": "transparent"
+          }
+        },
+        "fileTiles": {
+          "code": {
+            "fill": "rgba(104, 161, 255, 0.12)",
+            "ink": "#68a1ff",
+            "border": "rgba(104, 161, 255, 0.2)"
+          },
+          "html": {
+            "fill": "rgba(104, 161, 255, 0.12)",
+            "ink": "#68a1ff",
+            "border": "rgba(104, 161, 255, 0.2)"
+          },
+          "svg": {
+            "fill": "rgba(104, 161, 255, 0.12)",
+            "ink": "#68a1ff",
+            "border": "rgba(104, 161, 255, 0.2)"
+          },
+          "image": {
+            "fill": "rgba(104, 161, 255, 0.12)",
+            "ink": "#68a1ff",
+            "border": "rgba(104, 161, 255, 0.2)"
+          },
+          "markdown": {
+            "fill": "rgba(195, 196, 198, 0.12)",
+            "ink": "#c3c4c6",
+            "border": "rgba(195, 196, 198, 0.2)"
+          },
+          "pdf": {
+            "fill": "rgba(255, 100, 95, 0.12)",
+            "ink": "#ff645f",
+            "border": "rgba(255, 100, 95, 0.2)"
+          },
+          "csv": {
+            "fill": "rgba(62, 200, 125, 0.12)",
+            "ink": "#3ec87d",
+            "border": "rgba(62, 200, 125, 0.2)"
+          },
+          "binary": {
+            "fill": "rgba(239, 177, 70, 0.12)",
+            "ink": "#efb146",
+            "border": "rgba(239, 177, 70, 0.2)"
+          }
+        },
+        "radius": {
+          "xs": 4,
+          "sm": 7,
+          "md": 10,
+          "lg": 14,
+          "xl": 20,
+          "field": 10,
+          "item": 10,
+          "panel": 14,
+          "dialog": 20,
+          "composer": 20,
+          "pill": 999
+        },
+        "control": {
+          "row": 32,
+          "rowLg": 38,
+          "compact": 32,
+          "normal": 36,
+          "touch": 44
+        },
+        "space": {
+          "1": 4,
+          "2": 8,
+          "3": 12,
+          "4": 16,
+          "5": 20,
+          "6": 24,
+          "8": 32,
+          "msgGap": 28
+        },
+        "type": {
+          "ui": 13.5,
+          "sm": 12.5,
+          "xs": 11.5,
+          "prose": 15.5,
+          "proseLineHeight": 1.68,
+          "weights": {
+            "normal": 400,
+            "medium": 500,
+            "heading": 550,
+            "emphasis": 600
+          },
+          "families": {
+            "ui": "Geist",
+            "prose": "Geist",
+            "mono": "Geist Mono",
+            "code": "SFMono-Regular"
+          },
+          "uiFamily": "sans",
+          "proseFamily": "sans",
+          "monoFamily": "mono"
+        },
+        "motion": {
+          "fast": 120,
+          "base": 200,
+          "slow": 320,
+          "slower": 520,
+          "easeOut": [
+            0.22,
+            1,
+            0.36,
+            1
+          ],
+          "easeInOut": [
+            0.65,
+            0,
+            0.35,
+            1
+          ],
+          "springs": {
+            "press": {
+              "stiffness": 390,
+              "damping": 27,
+              "mass": 0.65
+            },
+            "menu": {
+              "stiffness": 420,
+              "damping": 30,
+              "mass": 0.7
+            },
+            "settle": {
+              "stiffness": 280,
+              "damping": 28,
+              "mass": 0.85
+            }
+          }
+        },
+        "shadow": {
+          "hair": "0px 1px 2px 0px rgba(0, 0, 0, 0.4)",
+          "card": "0px 4px 12px -2px rgba(0, 0, 0, 0.4)",
+          "pop": "0px 8px 16px -4px rgba(0, 0, 0, 0.4), 0px 24px 56px -12px rgba(0, 0, 0, 0.6)",
+          "modal": "0px 32px 80px -16px rgba(0, 0, 0, 0.7)",
+          "sheet": "0px 16px 48px -8px rgba(0, 0, 0, 0.5)",
+          "composer": "0px 1px 2px 0px rgba(0, 0, 0, 0.04), 0px 8px 28px -8px rgba(0, 0, 0, 0.1)"
+        },
+        "userMessage": {
+          "padX": 14,
+          "padY": 9,
+          "radius": 16,
+          "tailRadius": 4,
+          "weight": 400,
+          "maxWidth": 85,
+          "align": "end",
+          "fill": "#68a1ff",
+          "ink": "#090d16",
+          "ring": false,
+          "textBoost": 0
+        },
+        "flags": {
+          "monoUi": false,
+          "accentMono": false,
+          "sidebarFlat": false,
+          "tileTint": 0.24,
+          "density": 1,
+          "fontScale": 1,
+          "shadowK": 1,
+          "lineA": 1
+        }
+      },
+      "mono": {
+        "colors": {
+          "backdrop": "#060606",
+          "canvas": "#111111",
+          "sidebar": "#0b0b0b",
+          "sidebarFill": "#111111",
+          "sunken": "#0b0b0b",
+          "raised": "#1b1b1b",
+          "field": "#1b1b1b",
+          "hover": "rgba(255, 255, 255, 0.055)",
+          "active": "rgba(255, 255, 255, 0.095)",
+          "ink": "#f3f3f3",
+          "ink2": "#c4c4c4",
+          "muted": "#989898",
+          "subtle": "#696969",
+          "line": "rgba(255, 255, 255, 0.104)",
+          "lineStrong": "rgba(255, 255, 255, 0.208)",
+          "hl": "rgba(255, 255, 255, 0.06)",
+          "scrim": "rgba(0, 0, 0, 0.55)",
+          "accent": "#f3f3f3",
+          "accentInk": "#111111",
+          "accentSoft": "rgba(243, 243, 243, 0.1)",
+          "accentSoft2": "rgba(243, 243, 243, 0.16)",
+          "accentLine": "rgba(243, 243, 243, 0.32)",
+          "accentRing": "rgba(243, 243, 243, 0.38)",
+          "success": "#3ec87d",
+          "successSoft": "rgba(62, 200, 125, 0.13)",
+          "warn": "#efb146",
+          "warnSoft": "rgba(239, 177, 70, 0.16)",
+          "warnInk": "#f1c37a",
+          "warnLine": "rgba(239, 177, 70, 0.35)",
+          "danger": "#ff645f",
+          "dangerInk": "#160605",
+          "dangerSoft": "rgba(255, 100, 95, 0.11)",
+          "dangerLine": "rgba(255, 100, 95, 0.36)",
+          "codeBg": "#0a0a0a",
+          "toastBg": "#f2f2f2",
+          "toastInk": "#121212",
+          "syntax": {
+            "keyword": "#bf9bfc",
+            "string": "#6cd092",
+            "number": "#f7a062",
+            "comment": "#6b727e",
+            "fn": "#7abdff"
+          },
+          "userFill": "#f3f3f3",
+          "userInk": "#111111",
+          "glass": {
+            "fill": "rgba(36, 36, 36, 0.91)",
+            "border": "rgba(255, 255, 255, 0.11)",
+            "lightVeil": "rgba(255, 255, 255, 0.2)",
+            "androidDarkVeil": "rgba(20, 20, 20, 0.9)",
+            "shadow": "0px 1px 4px 0px rgba(0, 0, 0, 0.12)"
+          }
+        },
+        "tiles": {
+          "terminal": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "files": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "search": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "browser": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "computer": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "image": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "tool": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "ask": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "reasoning": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "group": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "generic": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "integration": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "plain": {
+            "fill": "rgba(255, 255, 255, 0.055)",
+            "ink": "#989898",
+            "border": "transparent"
+          },
+          "error": {
+            "fill": "rgba(255, 100, 95, 0.11)",
+            "ink": "#ff645f",
+            "border": "rgba(255, 100, 95, 0.36)"
+          },
+          "waiting": {
+            "fill": "rgba(239, 177, 70, 0.16)",
+            "ink": "#f1c37a",
+            "border": "rgba(239, 177, 70, 0.35)"
+          },
+          "running": {
+            "fill": "rgba(243, 243, 243, 0.1)",
+            "ink": "#f3f3f3",
+            "border": "transparent"
+          }
+        },
+        "fileTiles": {
+          "code": {
+            "fill": "rgba(243, 243, 243, 0.12)",
+            "ink": "#f3f3f3",
+            "border": "rgba(243, 243, 243, 0.2)"
+          },
+          "html": {
+            "fill": "rgba(243, 243, 243, 0.12)",
+            "ink": "#f3f3f3",
+            "border": "rgba(243, 243, 243, 0.2)"
+          },
+          "svg": {
+            "fill": "rgba(243, 243, 243, 0.12)",
+            "ink": "#f3f3f3",
+            "border": "rgba(243, 243, 243, 0.2)"
+          },
+          "image": {
+            "fill": "rgba(243, 243, 243, 0.12)",
+            "ink": "#f3f3f3",
+            "border": "rgba(243, 243, 243, 0.2)"
+          },
+          "markdown": {
+            "fill": "rgba(196, 196, 196, 0.12)",
+            "ink": "#c4c4c4",
+            "border": "rgba(196, 196, 196, 0.2)"
+          },
+          "pdf": {
+            "fill": "rgba(255, 100, 95, 0.12)",
+            "ink": "#ff645f",
+            "border": "rgba(255, 100, 95, 0.2)"
+          },
+          "csv": {
+            "fill": "rgba(62, 200, 125, 0.12)",
+            "ink": "#3ec87d",
+            "border": "rgba(62, 200, 125, 0.2)"
+          },
+          "binary": {
+            "fill": "rgba(239, 177, 70, 0.12)",
+            "ink": "#efb146",
+            "border": "rgba(239, 177, 70, 0.2)"
+          }
+        },
+        "radius": {
+          "xs": 2,
+          "sm": 3,
+          "md": 4,
+          "lg": 6,
+          "xl": 8,
+          "field": 4,
+          "item": 4,
+          "panel": 6,
+          "dialog": 10,
+          "composer": 8,
+          "pill": 999
+        },
+        "control": {
+          "row": 29,
+          "rowLg": 35,
+          "compact": 29,
+          "normal": 33,
+          "touch": 44
+        },
+        "space": {
+          "1": 4,
+          "2": 7,
+          "3": 11,
+          "4": 15,
+          "5": 18,
+          "6": 22,
+          "8": 29,
+          "msgGap": 26
+        },
+        "type": {
+          "ui": 12.96,
+          "sm": 12,
+          "xs": 11.04,
+          "prose": 14.88,
+          "proseLineHeight": 1.68,
+          "weights": {
+            "normal": 400,
+            "medium": 500,
+            "heading": 550,
+            "emphasis": 600
+          },
+          "families": {
+            "ui": "Geist Mono",
+            "prose": "Geist",
+            "mono": "Geist Mono",
+            "code": "SFMono-Regular"
+          },
+          "uiFamily": "mono",
+          "proseFamily": "sans",
+          "monoFamily": "mono"
+        },
+        "motion": {
+          "fast": 120,
+          "base": 200,
+          "slow": 320,
+          "slower": 520,
+          "easeOut": [
+            0.3,
+            0,
+            0,
+            1
+          ],
+          "easeInOut": [
+            0.65,
+            0,
+            0.35,
+            1
+          ],
+          "springs": {
+            "press": {
+              "stiffness": 390,
+              "damping": 27,
+              "mass": 0.65
+            },
+            "menu": {
+              "stiffness": 420,
+              "damping": 30,
+              "mass": 0.7
+            },
+            "settle": {
+              "stiffness": 280,
+              "damping": 28,
+              "mass": 0.85
+            }
+          }
+        },
+        "shadow": {
+          "hair": "0px 1px 2px 0px rgba(0, 0, 0, 0.12)",
+          "card": "0px 4px 12px -2px rgba(0, 0, 0, 0.12)",
+          "pop": "0px 8px 16px -4px rgba(0, 0, 0, 0.12), 0px 24px 56px -12px rgba(0, 0, 0, 0.18)",
+          "modal": "0px 32px 80px -16px rgba(0, 0, 0, 0.21)",
+          "sheet": "0px 16px 48px -8px rgba(0, 0, 0, 0.15)",
+          "composer": "0px 1px 2px 0px rgba(0, 0, 0, 0.012), 0px 8px 28px -8px rgba(0, 0, 0, 0.03)"
+        },
+        "userMessage": {
+          "padX": 14,
+          "padY": 9,
+          "radius": 6,
+          "tailRadius": 2,
+          "weight": 400,
+          "maxWidth": 85,
+          "align": "end",
+          "fill": "#f3f3f3",
+          "ink": "#111111",
+          "ring": false,
+          "textBoost": 0
+        },
+        "flags": {
+          "monoUi": true,
+          "accentMono": true,
+          "sidebarFlat": true,
+          "tileTint": 0,
+          "density": 0.92,
+          "fontScale": 0.96,
+          "shadowK": 0.3,
+          "lineA": 1.3
+        }
+      }
+    }
+  }
+}

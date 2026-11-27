@@ -11,8 +11,8 @@ import { Icon } from './Icon';
 export function IconButton({ icon, label, onPress, size = 44, iconSize = 22, variant = 'plain', disabled = false, color, colorScheme, style }: IconButtonProps) {
   const theme = useTheme();
   const dark = colorScheme ? colorScheme === 'dark' : theme.dark;
-  const colors = colorScheme ? themeColors(dark) : theme.colors;
-  const foreground = color ?? (variant === 'filled' ? dark ? '#000' : '#fff' : colors.text);
+  const colors = colorScheme ? themeColors(dark, theme.colors.look) : theme.colors;
+  const foreground = color ?? (variant === 'filled' ? colors.canvas : colors.text);
   if (variant !== 'plain' && isLiquidGlassAvailable()) {
     return <Host colorScheme={dark ? 'dark' : 'light'} seedColor={colors.text} style={[{ width: size, height: size }, style]}>
       <Button onPress={onPress} modifiers={[buttonStyle(variant === 'filled' ? 'glassProminent' : 'glass'), buttonBorderShape('circle'), ...(variant === 'filled' ? [tint(colors.text)] : []), frame({ width: size, height: size }), accessibilityLabel(label), disable(disabled)]}>

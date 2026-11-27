@@ -5,7 +5,8 @@
   shared primitives, feature sheets for feature layouts, and `pages/pages.css`
   only for the common page shell. Remove obsolete rules, not override layers.
 - `src/design/tokens.json` is the token source shared with native clients. Run
-  `pnpm tokens`; never hand-edit generated `tokens.css`.
+  `pnpm tokens`; never hand-edit generated `tokens.css`,
+  `shared/design/tokens.native.json`, or `shared/design/tokens.native.d.ts`.
 - Keep responsive, reduced-motion and container rules with their owner. Preserve
   import ordering and portal styling scope.
 - Keep composer state separate from growing transcripts, batch streaming updates,
