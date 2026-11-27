@@ -141,23 +141,11 @@ export function parseComputerAction(step: Step): ComputerAction | null {
   return action;
 }
 
-export type PermissionDecision = "once" | "conversation" | "denied";
-
-/**
- * The permission tool returns fixed server sentences; the resolved choice is the
- * only structured fact in them. Returns null while the question is unanswered.
- */
-export function permissionDecision(step: Step): PermissionDecision | null {
-  if (step.status === "running") return null;
-  const output = step.output ?? "";
-  if (step.status === "failed" || /^Computer access denied/i.test(output)) return "denied";
-  if (/this turn only/i.test(output)) return "once";
-  return "conversation";
-}
-
-export function permissionAnswerDecision(answer: string): PermissionDecision {
-  return answer === "allow_once" ? "once" : answer === "allow_session" ? "conversation" : "denied";
-}
+export {
+  permissionAnswerDecision,
+  permissionDecision,
+  type PermissionDecision,
+} from "../../../shared/conversation/permission";
 
 export type QueueSlots = { shown: number; overflow: number };
 /** Cap the drawn queue slots; the remainder is reported as a count. */

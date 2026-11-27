@@ -1,7 +1,7 @@
 import { t, useI18n } from "../lib/i18n";
 import { memo } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { instructionIssueText, instructionStatusLabel, type InstructionIssue, type InstructionReceipt } from '../../../web/src/lib/runInstructions';
+import { instructionIssueText, instructionStatusLabel, type InstructionIssue, type InstructionReceipt } from '../../../shared/conversation/instructions';
 import { useTheme } from '../providers/AppProvider';
 import { AppText } from './ScreenChrome';
 

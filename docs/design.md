@@ -14,21 +14,32 @@ Detailed implementation constraints live in the client `AGENTS.md` files.
 - Do not show technical explanatory copy or placeholder controls in product UI.
 
 `web/src/design/tokens.json` is the shared token source. `pnpm --dir web tokens`
-generates `tokens.css`; do not hand-edit that file. Native components reuse token
-values with platform-specific surface treatments, not Web CSS.
+generates `web/src/design/tokens.css` (OKLCH/calc Design Lab variables for Web),
+`shared/design/tokens.native.json` (sRGB/rgba resolved palettes, tool/file tile
+colors, typography, radii, motion and spring configs for native) and
+`shared/design/tokens.native.d.ts`; do not hand-edit any generated artefact.
+Dead static hex theme tables have been removed from `tokens.json` so Web and
+native always derive from the same OKLCH inputs.
 
 Appearance has three independent axes: light/dark theme, a style (`looks` in
 `tokens.json`: Quiet supplies base tokens, Mono overrides type, radius and neutrals) and a
-canvas (paper sheet by default, flat optional). A style is data only, emitted as
-`:root[data-look]` overrides; components read tokens and never branch on its name.
-Web starts in Mono and resets to Mono. `index.html` restores a stored Quiet
-choice before first paint. Native clients may read the same `looks` table.
+Web-only canvas mode (paper sheet by default, flat optional). A style is data only,
+emitted as `:root[data-look]` overrides on Web and pre-resolved palettes in
+`shared/design/tokens.native.json` for native; components read tokens and never branch
+on a look's name. Web defaults to Mono and restores a stored Quiet choice; native
+defaults to Mono and resolves Quiet through the same generated palette table.
+Native translates Mono on a "voice copied, material translated" basis: achromatic
+neutrals, `accent = ink`, flat sidebar, untinted tool tiles, ink-filled user bubbles
+with inverted text, and Geist Mono UI chrome (with Geist proportional prose) are preserved
+verbatim, while iOS Liquid Glass and Android blur keep native capsule shapes and
+non-glass native surfaces step the Mono corner radius scale up one notch
+(`xs 2`, `sm 3`, `md 4`, `lg 6`, `xl 8`, `dialog 10`, `composer 8`, `pill 999`).
 Looks reach every surface through tokens: the radius scale (`--radius-xs`..`xl`,
-`pill`, `composer`), `--density`, motion durations/eases, shadow roles (including
+`pill`, `composer`), `--density`, motion durations/eases/springs, shadow roles (including
 composer and composer focus), `--sunken`, the user-message set (`--user-pad-*`,
 `--user-radius`, `--user-fill`, `--user-ring`, ...) and `--font-prose`, which keeps
-reading text proportional when Mono sets a monospace `--font-ui`. Component CSS
-must not hardcode radii, font stacks or transition timings.
+reading text proportional when Mono sets a monospace `--font-ui`. Component styles
+must not hardcode radii, hex colors, font stacks or transition timings.
 
 The interface supports English, Simplified Chinese and Traditional Chinese.
 Language selection belongs in settings and is independent of chat language.
@@ -102,18 +113,24 @@ place; it is the only place bars appear. Every other loading state has its own
 treatment (see Loading states) and nothing rotates a tile, box or outline. Tool rows
 carry a family-tinted icon tile whose tint strength is the `tile-tint` token, so a
 look can mute it; a running tile keeps its family icon and gains that family's own
-motion (`data-motion`, `lib/stepMotion.ts`), plus a light streak that travels around
+motion (`data-motion`, `shared/conversation/stepMotion.ts`), plus a light streak that travels around
 its outline: only the gradient angle turns, so the tile never rotates and the
 ring follows the tile's corner radius; static under reduced motion. A settled header reads "Processed · N tool calls", then a
 flat strip of one chip per tool family (four, then "+N"; two, then "+N" at 480px
-and narrower) and the duration at the far right. Header and step titles use
+and narrower) and the duration at the far right. The tool-call count includes
+executed tool steps regardless of status, excludes names beginning with
+`request_` and the exact name `computer_queue`, and treats a step as unexecuted
+only when its outcome is `not_executed` or when its outcome is empty and its
+output contains the literal token `"executed"` and parses as a JSON object with
+top-level boolean `executed: false`. Header and step titles use
 `--ink-2`. The automatic running view keeps only the newest row visible.
 Manually expanding the process keeps its earlier rows visible as new steps
 arrive; manually expanding a tool group does the same within that group.
 Individual rows and groups retain their own disclosure state. Reasoning
 streams in a short box that follows new text unless the reader scrolls away,
-then settles into a taller scrollable block. Consecutive tool calls of one
-family group into a single row with a bounded inner list. Details have bounded
+then settles into a taller scrollable block. Consecutive groupable executed tool
+calls regardless of tool family (excluding failures, permission/input prompts,
+and queue/waiting steps) group into a single row with a bounded inner list. Details have bounded
 scrollable height and expensive payloads render only while open. Status animation belongs on active
 system state (indicator, active label), never on settled prose, and honors
 reduced motion.

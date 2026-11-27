@@ -1,5 +1,5 @@
 import type { Snapshot } from "../contracts";
-import { isActiveStatus, reduceRunDelta, type RunEvent } from "./events";
+import { isStreamableStatus, reduceRunDelta, type RunEvent } from "./events";
 
 export type StreamHandlers = {
   onOpen(): void;
@@ -66,7 +66,7 @@ export function createRunStream(transport: RunTransport, callbacks: {
       if (snapshot.seq >= live.seq) live = snapshot;
       resync = null;
       publish(false);
-      if (!isActiveStatus(snapshot.status)) finish();
+      if (!isStreamableStatus(snapshot.status)) finish();
       else connect();
     } catch (error) {
       if (token !== generation || !enabled) return;
@@ -76,7 +76,7 @@ export function createRunStream(transport: RunTransport, callbacks: {
     }
   }
   function connect() {
-    if (!enabled || !live || !isActiveStatus(live.status) || close || resync) return;
+    if (!enabled || !live || !isStreamableStatus(live.status) || close || resync) return;
     const token = generation, id = live.run_id, sessionId = live.session_id;
     const current = () => enabled && token === generation && live?.run_id === id && live.session_id === sessionId;
     close = transport.connect(id, {
@@ -92,7 +92,7 @@ export function createRunStream(transport: RunTransport, callbacks: {
           live = reduceRunDelta(live, event);
           if (!flushTimer) flushTimer = setTimeout(() => publish(), 50);
         }
-        if (!isActiveStatus(live.status)) finish();
+        if (!isStreamableStatus(live.status)) finish();
       },
       onClose(error) {
         if (!current()) return;
@@ -111,7 +111,7 @@ export function createRunStream(transport: RunTransport, callbacks: {
       if (!same) { disconnect(); failures = 0; }
       if (!same || snapshot.seq !== live!.seq || snapshot.status !== live!.status) live = snapshot;
       publish(false);
-      if (isActiveStatus(snapshot.status)) connect();
+      if (isStreamableStatus(snapshot.status)) connect();
       else { disconnect(); publish(false); }
     },
     clear() { disconnect(); live = null; failures = 0; publish(false); },

@@ -2,7 +2,7 @@ import { t, useI18n } from "../lib/i18n";
 import { Check, CircleAlert, Copy, FileText, Folder, Globe2, Lock, LockKeyhole, Sparkles, CornerDownRight } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Artifact, Step } from "../lib/types";
-import { formatStepDuration, parseSearchOutput, textArgument as textArg, toolSubject, type ToolFamily } from "../lib/processTimeline";
+import { formatStepDuration, parseSearchOutput, textArgument as textArg, toolSubject, website, type ToolFamily } from "../lib/processTimeline";
 import { flavorOf, highlightLines } from "../lib/highlight";
 import { useStickToEnd } from "../hooks/useStickToEnd";
 import { ArtifactPlaceholder, FileCards } from "./FileCards";
@@ -113,15 +113,16 @@ const skeletonLines = <><span className="skeleton skel-line wide" /><span classN
 
 function Fetched({ url, result, running }: { url: string; result: Record<string, unknown> | null; running: boolean }) {
   useI18n();
+  const site = website(url);
   const target = (() => { try { return new URL(url); } catch { return null; } })();
   const title = result ? textArg(result, ["title", "name"]) : "";
   const content = result ? textArg(result, ["content", "text", "summary", "description"]) : "";
   const words = content ? content.split(/\s+/).filter(Boolean).length : 0;
   return (
     <div className="tb-fetch">
-      {target ? <Favicon url={target.href} /> : <Globe2 className="ic" aria-hidden="true" />}
+      {site ? <Favicon url={url} /> : <Globe2 className="ic" aria-hidden="true" />}
       <div>
-        <b>{title || (running ? "" : target?.hostname || url)}</b>
+        <b>{title || (running ? "" : site?.host || target?.hostname || url)}</b>
         <small>{url}</small>
         {content ? <p>{content.slice(0, 280)}{content.length > 280 ? "…" : ""}</p> : running ? skeletonLines : null}
       </div>

@@ -6,6 +6,8 @@ const vm = require("node:vm");
 const ts = require("typescript");
 const { createI18nHarness } = require("./i18n-harness.cjs");
 
+const sharedLoad = require("../../shared/conversation/test-loader.cjs").createLoader(ts, require);
+
 const read = (file) => fs.readFileSync(path.resolve(__dirname, "..", file), "utf8");
 function evaluate(source, imports = {}, globals = {}) {
   const module = { exports: {} };
@@ -19,6 +21,15 @@ function evaluate(source, imports = {}, globals = {}) {
     require(name) {
       if (name in imports) return imports[name];
       if (name === "./messages.process") return evaluate(read("src/lib/messages.process.ts"));
+      if (name === "../../../shared/i18n/process") {
+        return evaluate(fs.readFileSync(path.resolve(__dirname, "../../shared/i18n/process.ts"), "utf8"), {
+          "./index": createI18nHarness("en").runtime,
+          "../conversation/computerQueue": sharedLoad(path.resolve(__dirname, "../../shared/conversation/computerQueue.ts")),
+        });
+      }
+      if (name === "../../../shared/conversation/preferences") {
+        return sharedLoad(path.resolve(__dirname, "../../shared/conversation/preferences.ts"));
+      }
       throw new Error(`Unexpected fixture dependency: ${name}`);
     },
   });

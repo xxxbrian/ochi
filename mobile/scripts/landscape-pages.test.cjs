@@ -40,7 +40,7 @@ function harness(width = 852, height = 393, insets = { top: 0, left: 59, right: 
     '../providers/AppProvider': { useTheme: () => theme, useApp: () => ({ ...theme, models: [], preferences: {} }) },
     '../lib/api': { getAPIBaseURL: () => 'https://ochi.example', isConfiguredAPIBaseURL: () => true, resourceHeaders: () => ({}), api: {} },
     '../lib/processTimeline': { unrepresentedOutput: () => '' },
-    '../../../web/src/lib/scheduling': { scheduleWallTime: () => '', scheduleInstant: () => '' },
+    '../../../shared/conversation/scheduling': { scheduleWallTime: () => '', scheduleInstant: () => '' },
     '../../brand.config': { brand: { displayName: 'Ochi' } },
     '../hooks/useChatSpeech': { useChatSpeech: () => ({}) },
     '../hooks/useRunStream': { useRunStream: () => ({}) },

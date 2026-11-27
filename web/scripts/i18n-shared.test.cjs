@@ -74,12 +74,23 @@ test("all maintained UI/process/public-error catalogs have three complete locale
     ["web", "web/src/lib/messages.ts"], ["mobile", "mobile/src/lib/messages.ts"],
     ["process", "shared/i18n/process.ts"],
   ]) {
-    const source = fs.readFileSync(path.join(root, filename), "utf8") + "\nexports.catalog = messages;";
-    const ts = require("typescript"), vm = require("node:vm"), module = { exports: {} };
-    vm.runInNewContext(ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-    }).outputText, { module, exports: module.exports, require() { return i18n.runtime; } });
-    catalogs[name] = module.exports.catalog;
+    const loadCatalog = (target) => {
+      const source = fs.readFileSync(path.join(root, target), "utf8") + "\nexports.catalog = typeof messages !== 'undefined' ? messages : undefined;";
+      const ts = require("typescript"), vm = require("node:vm"), module = { exports: {} };
+      vm.runInNewContext(ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText, {
+        module,
+        exports: module.exports,
+        require(dep) {
+          if (dep === "./messages.process") return loadCatalog("web/src/lib/messages.process.ts");
+          if (dep.endsWith("/shared/i18n/process")) return loadCatalog("shared/i18n/process.ts");
+          return i18n.runtime;
+        },
+      });
+      return module.exports.catalog ?? module.exports;
+    };
+    catalogs[name] = loadCatalog(filename);
   }
   for (const [name, catalog] of Object.entries(catalogs)) {
     assert.ok(catalog && Object.keys(catalog).length > 0, `${name} has messages`);

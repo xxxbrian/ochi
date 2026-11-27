@@ -1,21 +1,20 @@
 import { t, useI18n } from "../lib/i18n";
 import { ArrowUpRight } from "lucide-react";
 import { memo, useState, type CSSProperties } from "react";
-import type { SearchResult } from "../lib/processTimeline";
-
-const hueOf = (host: string) => [...host].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 360, 7);
+import { siteHue, website, type SearchResult } from "../../../shared/conversation/searchSources";
 
 /**
  * Site mark: a coloured letter tile (stable per host) with the site's own favicon laid over it once it loads.
- * Only the origin's public /favicon.ico is requested, with no credentials or referrer.
+ * Only verified public HTTPS origins request /favicon.ico, with no credentials or referrer.
  */
 export const Favicon = memo(function Favicon({ url }: { url: string }) {
   const [loaded, setLoaded] = useState(true);
-  const site = new URL(url);
+  const site = website(url);
+  if (!site) return null;
   return (
-    <span className="fav" style={{ "--fh": hueOf(site.hostname) } as CSSProperties} title={site.hostname} aria-hidden="true">
-      {site.hostname.replace(/^www\./, "")[0]?.toUpperCase()}
-      {loaded ? <img src={`${site.origin}/favicon.ico`} alt="" loading="lazy" crossOrigin="anonymous" referrerPolicy="no-referrer"
+    <span className="fav" style={{ "--fh": siteHue(site.host) } as CSSProperties} title={site.host} aria-hidden="true">
+      {site.host[0]?.toUpperCase()}
+      {loaded && site.favicon ? <img src={site.favicon} alt="" loading="lazy" crossOrigin="anonymous" referrerPolicy="no-referrer"
         onLoad={(event) => { if (!event.currentTarget.naturalWidth) setLoaded(false); }} onError={() => setLoaded(false)} /> : null}
     </span>
   );

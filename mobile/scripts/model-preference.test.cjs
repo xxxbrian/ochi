@@ -64,7 +64,7 @@ function harness({ restoredUser = '', optionalReadFailure = false } = {}) {
     });
     return moduleValue.exports;
   }
-  const selection = load('web/src/lib/modelSelection.ts');
+  const selection = load('shared/conversation/models.ts');
   const { AppProvider } = load('mobile/src/providers/AppProvider.tsx', {
     react,
     'react/jsx-runtime': { jsx: (type, props) => ({ type, props }) },
@@ -75,7 +75,7 @@ function harness({ restoredUser = '', optionalReadFailure = false } = {}) {
     '../lib/api': { api, getAPIBaseURL: () => origin, setAPIBaseURL: async (next) => { origin = next; }, clearCredentials: async () => {}, restoreCredentials: async () => Boolean(restoredUser), setUnauthorizedHandler() {} },
     '../lib/sessionList': { createSessionListCache: () => ({ refresh: async () => {}, cancel() {} }) },
     '../lib/theme': { fonts: {}, themeColors: () => ({ canvas: '#fff' }) },
-    '../../../web/src/lib/modelSelection': selection,
+    '../../../shared/conversation/models': selection,
   });
   function render() {
     for (let count = 0; dirty || !tree; count++) {

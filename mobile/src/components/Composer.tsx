@@ -35,7 +35,7 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import * as SecureStore from "expo-secure-store";
 import { api } from "../lib/api";
-import type { InstructionAcceptance } from "../../../web/src/lib/runInstructions";
+import type { InstructionAcceptance } from "../../../shared/conversation/instructions";
 import type { Artifact, Message, Model, RunOptions } from "../lib/types";
 import { useTheme } from "../providers/AppProvider";
 import { GlassSurface } from "../ui/GlassSurface";

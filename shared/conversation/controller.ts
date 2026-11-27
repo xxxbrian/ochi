@@ -1,5 +1,5 @@
 import type { Artifact, Message, PendingRun, RunOptions, Session, SessionHead, SessionPatch, Snapshot } from "../contracts";
-import { isActiveStatus } from "./events";
+import { isStreamableStatus } from "./events";
 import { createRunStream, type RunTransport } from "./runStream";
 import { canSupplementRun, createRunInstructionsStore, emptyInstructionState, type InstructionState } from "./instructions";
 
@@ -153,7 +153,8 @@ export function createConversationController(transport: ConversationTransport, c
             head.latest_run?.run_id !== latest?.run_id;
           const queueChanged = flight.force || !head || head.queue_revision !== incoming.queue_revision;
           const runChanged = Boolean(latest && (!current || latest.run_id !== current.run_id ||
-            (!isActiveStatus(latest.status) && (latest.seq > current.seq || latest.status !== current.status))));
+            (!isStreamableStatus(current.status) && isStreamableStatus(latest.status)) ||
+            (!isStreamableStatus(latest.status) && (latest.seq > current.seq || latest.status !== current.status))));
           const [messages, pending, snapshot] = await Promise.all([
             historyChanged ? transport.messages(id, undefined, flight.request.signal) : null,
             queueChanged ? transport.queue(id, flight.request.signal) : null,

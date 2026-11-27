@@ -25,13 +25,13 @@ import type {
   ComputerState,
   CatalogModel,
   ClientReleases,
-  RunStatus,
   RunInstruction,
   Schedule,
   ScheduleExecution,
   Session,
   SessionHead,
   SessionPage,
+  SessionPatch,
   Skill,
   SkillDetail,
   Snapshot,
@@ -195,16 +195,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ model_id, effort, project_id, computer_enabled, memory_enabled }),
     }),
-  updateSession: (
-    id: string,
-    patch: {
-      title?: string;
-      model_id?: string;
-      effort?: string;
-      computer_enabled?: boolean;
-      remember_computer_default?: boolean;
-    },
-  ) =>
+  updateSession: (id: string, patch: SessionPatch) =>
     request<Session>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -610,12 +601,8 @@ export function uploadAndroidRelease(file: File, notes: string, progress: (value
   });
 }
 
-export function isActiveStatus(status: RunStatus | undefined): boolean {
-  return (
-    status === "running" ||
-    status === "cancelling" ||
-    status === "waiting_user" ||
-    status === "waiting_resource" ||
-    status === "queued"
-  );
-}
+export {
+  isLiveRunStatus as isActiveStatus,
+  isLiveRunStatus,
+  isStreamableStatus,
+} from "../../../shared/conversation/events";

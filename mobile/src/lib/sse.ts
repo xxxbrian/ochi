@@ -3,7 +3,7 @@ import { fetch } from 'expo/fetch';
 import { authHeaders } from './api';
 import { getLocale, t } from './i18n';
 import { translateError } from '../../../shared/i18n/errors';
-import type { RunEvent } from '../../../web/src/lib/sse';
+import type { RunEvent } from '../../../shared/conversation/events';
 export type { RunEvent };
 
 export { parseRunFrame } from './runEvents';

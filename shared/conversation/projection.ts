@@ -1,6 +1,31 @@
 import type { Message, ProcessEntry, RunItem, RunStatus, Snapshot, Step } from "../contracts";
-import { isActiveStatus } from "./events";
+import { isLiveRunStatus, isStreamableStatus } from "./events";
 import { isExecutedStep } from "./computerQueue";
+import {
+  orderedProcessEntries,
+  planTranscript,
+  stabiliseTranscript,
+  transcriptRows,
+  transcriptSummary,
+  type BlockRole,
+  type TranscriptItem,
+  type TranscriptPlan,
+  type TranscriptRow,
+  type TranscriptSummary,
+} from "./transcriptPlan";
+
+export {
+  orderedProcessEntries,
+  planTranscript,
+  stabiliseTranscript,
+  transcriptRows,
+  transcriptSummary,
+  type BlockRole,
+  type TranscriptItem,
+  type TranscriptPlan,
+  type TranscriptRow,
+  type TranscriptSummary,
+};
 
 const entryCache = new WeakMap<RunItem, ProcessEntry>();
 export function processEntry(item: RunItem): ProcessEntry {
@@ -17,34 +42,8 @@ export function processEntry(item: RunItem): ProcessEntry {
   return entry;
 }
 
-export function orderedProcessEntries(entries: ProcessEntry[]) {
-  return entries.some((entry, index) => index > 0 && entry.seq < entries[index - 1]!.seq)
-    ? [...entries].sort((a, b) => a.seq - b.seq) : entries;
-}
-
-export type TranscriptRow =
-  | { kind: "public"; id: string; entry: ProcessEntry }
-  | { kind: "process"; id: string; entries: ProcessEntry[] };
-
-export function transcriptRows(entries: ProcessEntry[]): TranscriptRow[] {
-  const rows: TranscriptRow[] = [];
-  for (const entry of orderedProcessEntries(entries)) {
-    if (entry.kind === "progress") {
-      if (entry.text?.trim()) rows.push({ kind: "public", id: entry.id, entry });
-    } else if (entry.step || entry.reasoning?.text.trim()) {
-      const last = rows.at(-1);
-      if (last?.kind === "process") last.entries.push(entry);
-      else rows.push({ kind: "process", id: `process:${entry.id}`, entries: [entry] });
-    }
-  }
-  return rows;
-}
-
-export function transcriptPlan(entries: ProcessEntry[], status?: RunStatus) {
-  const rows = transcriptRows(entries);
-  const finalIds = new Set(entries.filter((entry) => entry.final && entry.text?.trim()).map((entry) => entry.id));
-  const hasWork = rows.some((row) => row.kind === "process" || !finalIds.has(row.id));
-  return { rows, finalIds, hasWork, canRollUp: status === "completed" && finalIds.size > 0 && hasWork };
+export function transcriptPlan(entries: ProcessEntry[], status?: RunStatus): TranscriptSummary {
+  return transcriptSummary(entries, status);
 }
 
 function joinText(items: RunItem[]) {
@@ -73,7 +72,7 @@ export function projectRun(snapshot: Snapshot) {
     reasoning: snapshot.items.filter((item) => item.kind === "reasoning").map(processEntry).flatMap((entry) => entry.reasoning ? [entry.reasoning] : []),
     finalEntries: entries.filter((entry) => plan.finalIds.has(entry.id)),
     hasPublicText: entries.some((entry) => entry.kind === "progress" && Boolean(entry.text?.trim())),
-    active: isActiveStatus(snapshot.status),
+    active: isStreamableStatus(snapshot.status),
   };
 }
 
@@ -93,7 +92,7 @@ export function projectChatMessages(messages: Message[], snapshot: Snapshot | nu
 }
 
 export function messagePresentation(message: Message, snapshot: Snapshot | null) {
-  const needsTerminal = Boolean(snapshot && isActiveStatus(snapshot.status) && message.run_status && !isActiveStatus(message.run_status));
+  const needsTerminal = Boolean(snapshot && isLiveRunStatus(snapshot.status) && message.run_status && !isLiveRunStatus(message.run_status));
   const recovering = snapshot && needsTerminal ? {
     ...snapshot, status: message.run_status!, error: message.run_error || snapshot.error,
     error_code: message.run_error_code || snapshot.error_code,
@@ -111,6 +110,11 @@ export function messagePresentation(message: Message, snapshot: Snapshot | null)
 
 export function isToolFailure(step: Step) { return step.status === "failed" || step.outcome === "failure"; }
 export function toolNeedsUser(step: Step) { return step.outcome === "needs_user"; }
+
+/**
+ * @deprecated Legacy same-family grouping helper; prefer `groupProcessEntries` and
+ * `isGroupableStep` from `shared/conversation/processRows.ts`.
+ */
 export function toolGroupFamily(step: Step): "commands" | "files" | "browser" | "computer" | "integration" | null {
   if (!isExecutedStep(step) || isToolFailure(step) || toolNeedsUser(step) || /(?:^|_)request|permission|waiting/.test(step.name)) return null;
   if (step.name === "exec") return "commands";

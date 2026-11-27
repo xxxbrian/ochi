@@ -30,12 +30,21 @@ test('native entry installs the real Hermes Intl prerequisites before routing an
     assert.equal(Intl.NumberFormat, number);
     assert.equal(Intl.getCanonicalLocales, canonical);
     assert.equal(Intl.RelativeTimeFormat, undefined);
+    const loaded = new Map();
     function load(file) {
+      const absolute = path.resolve(file);
+      if (loaded.has(absolute)) return loaded.get(absolute);
       const module = { exports: {} };
-      const source = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+      loaded.set(absolute, module.exports);
+      const source = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
       }).outputText;
-      vm.compileFunction(source, ['module', 'exports', 'require'])(module, module.exports, require);
+      vm.compileFunction(source, ['module', 'exports', 'require'])(module, module.exports, (dep) => {
+        if (!dep.startsWith('.')) return require(dep);
+        const base = path.resolve(path.dirname(absolute), dep);
+        const resolved = ['.ts', '/index.ts', ''].map((suffix) => base + suffix).find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+        return resolved ? load(resolved) : require(dep);
+      });
       return module.exports;
     }
     const core = load('../shared/i18n/index.ts');

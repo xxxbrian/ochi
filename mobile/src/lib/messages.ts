@@ -1,16 +1,15 @@
+import { processMessages } from "../../../shared/i18n/process";
+
 // Interface messages only. Never pass user or model text to the translator.
 export const messages = {
+  ...processMessages,
   "process.needsUser": { en: "Needs your attention", "zh-CN": "需要你接手", "zh-TW": "需要你接手" },
   "model.tokens": { "en": "Tokens", "zh-CN": "Token 数", "zh-TW": "Token 數" },
   "date.previousMonth": { "en": "Previous month", "zh-CN": "上个月", "zh-TW": "上個月" },
   "date.nextMonth": { "en": "Next month", "zh-CN": "下个月", "zh-TW": "下個月" },
   "model.on": { "en": "On", "zh-CN": "开启", "zh-TW": "開啟" },
   "model.off": { "en": "Off", "zh-CN": "关闭", "zh-TW": "關閉" },
-  "status.completed": { "en": "Completed", "zh-CN": "已完成", "zh-TW": "已完成" },
-  "status.stopped": { "en": "Stopped", "zh-CN": "已停止", "zh-TW": "已停止" },
   "status.incomplete": { "en": "Incomplete", "zh-CN": "未完成", "zh-TW": "未完成" },
-  "status.stopping": { "en": "Stopping", "zh-CN": "正在停止", "zh-TW": "正在停止" },
-  "status.queued": { "en": "Queued", "zh-CN": "排队中", "zh-TW": "排隊中" },
   "status.waitingPermission": { "en": "Awaiting permission", "zh-CN": "等待授权", "zh-TW": "等待授權" },
   "status.waitingReply": { "en": "Awaiting reply", "zh-CN": "等待回复", "zh-TW": "等待回覆" },
   "status.waitingComputer": { "en": "Waiting for computer", "zh-CN": "等待电脑", "zh-TW": "等待電腦" },
@@ -239,7 +238,6 @@ export const messages = {
   "schedule.daily": { "en": "Daily", "zh-CN": "每天", "zh-TW": "每天" },
   "schedule.weekly": { "en": "Weekly", "zh-CN": "每周", "zh-TW": "每週" },
   "schedule.interval": { "en": "Interval", "zh-CN": "间隔", "zh-TW": "間隔" },
-  "schedule.invalidDate": { "en": "Invalid date", "zh-CN": "日期无效", "zh-TW": "日期無效" },
   "schedule.intervalMinutes": { "en": "Interval (minutes)", "zh-CN": "间隔（分钟）", "zh-TW": "間隔（分鐘）" },
   "schedule.date": { "en": "Date", "zh-CN": "日期", "zh-TW": "日期" },
   "settings.advanced": { "en": "Advanced settings", "zh-CN": "高级设置", "zh-TW": "進階設定" },

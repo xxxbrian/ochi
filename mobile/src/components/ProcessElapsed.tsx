@@ -1,6 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
 import { memo, useEffect, useState } from "react";
-import { formatProcessElapsed, processElapsedMilliseconds } from "../../../web/src/lib/processTiming";
+import { formatProcessElapsed, processElapsedMilliseconds } from "../../../shared/conversation/timing";
 import { AppText } from "./ScreenChrome";
 
 export const ProcessElapsed = memo(function ProcessElapsed({ createdAt, updatedAt, active = false }: {

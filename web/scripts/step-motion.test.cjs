@@ -2,12 +2,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
-const ts = require("typescript");
+const load = require("../../shared/conversation/test-loader.cjs").createLoader(require("typescript"), require);
 
-const source = fs.readFileSync(path.resolve(__dirname, "../src/lib/stepMotion.ts"), "utf8");
-const module_ = { exports: {} };
-new Function("module", "exports", ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(module_, module_.exports);
-const { stepMotion } = module_.exports;
+const { stepMotion } = load(path.resolve(__dirname, "../src/lib/stepMotion.ts"));
 
 test("each tool family has its own running motion, never a generic spinner", () => {
   assert.equal(stepMotion("exec", "terminal"), "caret");

@@ -524,7 +524,7 @@ test("speech transport accepts both response formats and sends preview settings 
     require(name) {
       if (name === "./i18n") return t.web;
       if (name.endsWith("/i18n/errors")) return t.errors;
-      if (name.endsWith("/shared/speech")) {
+      if (name.endsWith("/shared/speech") || name.endsWith("/shared/conversation/events")) {
         return createLoader(ts, require)(path.resolve(path.dirname(filename), name + ".ts"));
       }
       throw new Error(`Unexpected API dependency: ${name}`);

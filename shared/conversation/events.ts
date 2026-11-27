@@ -34,8 +34,14 @@ export function parseRunFrame(frame: string): RunEvent | null {
   return data.length ? parseRunEvent({ type, data: data.join("\n") }) : null;
 }
 
-export function isActiveStatus(status?: string) {
+/** Statuses with an active server run stream (excludes queued turns waiting to start). */
+export function isStreamableStatus(status?: string): boolean {
   return status === "running" || status === "waiting_user" || status === "waiting_resource" || status === "cancelling";
+}
+
+/** Any non-terminal run status, including queued turns waiting to start. */
+export function isLiveRunStatus(status?: string): boolean {
+  return status === "queued" || isStreamableStatus(status);
 }
 
 // Only the owning item changes identity. Reading/expansion state stays attached

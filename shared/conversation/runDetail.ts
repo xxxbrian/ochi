@@ -1,5 +1,5 @@
 import type { RunStatus, Snapshot } from "../contracts";
-import { isActiveStatus } from "./events";
+import { isLiveRunStatus } from "./events";
 import type { RunTransport } from "./runStream";
 
 export function createRunDetail(transport: Pick<RunTransport, "run">) {
@@ -14,7 +14,7 @@ export function createRunDetail(transport: Pick<RunTransport, "run">) {
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
   };
-  const needsTerminal = () => Boolean(state.snapshot && isActiveStatus(state.snapshot.status) && requiredStatus && !isActiveStatus(requiredStatus));
+  const needsTerminal = () => Boolean(state.snapshot && isLiveRunStatus(state.snapshot.status) && requiredStatus && !isLiveRunStatus(requiredStatus));
   const needed = () => enabled && runId && (needsTerminal() || (open && !state.snapshot));
   function cancel() {
     generation++;
@@ -36,7 +36,7 @@ export function createRunDetail(transport: Pick<RunTransport, "run">) {
       ]);
       if (token !== generation) return;
       if (snapshot.run_id !== id || snapshot.seq < (state.snapshot?.seq ?? 0) ||
-        (requiredStatus && !isActiveStatus(requiredStatus) && isActiveStatus(snapshot.status)))
+        (requiredStatus && !isLiveRunStatus(requiredStatus) && isLiveRunStatus(snapshot.status)))
         throw new Error("Run detail is behind its history revision");
       emit({ snapshot, loading: false, failed: false });
     } catch {

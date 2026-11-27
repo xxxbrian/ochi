@@ -62,50 +62,10 @@ export const messages = {
     "zh-CN": "正在重连",
     "zh-TW": "正在重新連線"
   },
-  "status.awaitingPermission": {
-    "en": "Awaiting permission",
-    "zh-CN": "等待授权",
-    "zh-TW": "等待授權"
-  },
-  "status.awaitingReply": {
-    "en": "Awaiting reply",
-    "zh-CN": "等待回复",
-    "zh-TW": "等待回覆"
-  },
-  "status.queued": {
-    "en": "Queued",
-    "zh-CN": "排队中",
-    "zh-TW": "排隊中"
-  },
   "status.awaitingWorkspace": {
     "en": "Waiting for workspace",
     "zh-CN": "等待工作区",
     "zh-TW": "等待工作區"
-  },
-  "status.stopping": {
-    "en": "Stopping",
-    "zh-CN": "正在停止",
-    "zh-TW": "正在停止"
-  },
-  "status.processing": {
-    "en": "Working",
-    "zh-CN": "正在处理",
-    "zh-TW": "正在處理"
-  },
-  "status.completed": {
-    "en": "Completed",
-    "zh-CN": "已完成",
-    "zh-TW": "已完成"
-  },
-  "status.failed": {
-    "en": "Incomplete",
-    "zh-CN": "未完成",
-    "zh-TW": "未完成"
-  },
-  "status.stopped": {
-    "en": "Stopped",
-    "zh-CN": "已停止",
-    "zh-TW": "已停止"
   },
   "status.interrupted": {
     "en": "Interrupted",
@@ -907,11 +867,6 @@ export const messages = {
     "zh-CN": "键盘",
     "zh-TW": "鍵盤"
   },
-  "computer.typeText": {
-    "en": "Type text",
-    "zh-CN": "输入文字",
-    "zh-TW": "輸入文字"
-  },
   "computer.sendText": {
     "en": "Send text to computer",
     "zh-CN": "输入到电脑",
@@ -937,11 +892,6 @@ export const messages = {
     "zh-CN": "下载",
     "zh-TW": "下載"
   },
-  "file.downloadFile": {
-    "en": "Download file",
-    "zh-CN": "下载文件",
-    "zh-TW": "下載檔案"
-  },
   "file.imageDetails": {
     "en": "Image details",
     "zh-CN": "图片详情",
@@ -951,11 +901,6 @@ export const messages = {
     "en": "Process history has not synced yet",
     "zh-CN": "处理记录尚未同步",
     "zh-TW": "處理記錄尚未同步"
-  },
-  "process.title": {
-    "en": "Process",
-    "zh-CN": "处理过程",
-    "zh-TW": "處理過程"
   },
   "process.reasoning": {
     "en": "Thinking process",
@@ -1091,41 +1036,6 @@ export const messages = {
     "en": "Thinking summary",
     "zh-CN": "思考摘要",
     "zh-TW": "思考摘要"
-  },
-  "process.waitComputer": {
-    "en": "Waiting for computer",
-    "zh-CN": "等待电脑",
-    "zh-TW": "等待電腦"
-  },
-  "process.waitProject": {
-    "en": "Waiting for project workspace",
-    "zh-CN": "等待项目工作区",
-    "zh-TW": "等待專案工作區"
-  },
-  "tool.computerQueue": {
-    "en": "Computer queue",
-    "zh-CN": "电脑排队",
-    "zh-TW": "電腦排隊"
-  },
-  "tool.computerRelease": {
-    "en": "Release computer",
-    "zh-CN": "释放电脑",
-    "zh-TW": "釋放電腦"
-  },
-  "tool.filesCopy": {
-    "en": "Transfer file",
-    "zh-CN": "传输文件",
-    "zh-TW": "傳輸檔案"
-  },
-  "process.thinking": {
-    "en": "Thinking",
-    "zh-CN": "思考中",
-    "zh-TW": "思考中"
-  },
-  "process.replying": {
-    "en": "Responding",
-    "zh-CN": "正在回复",
-    "zh-TW": "正在回覆"
   },
   "process.window": {
     "en": "Window",
@@ -1291,11 +1201,6 @@ export const messages = {
     "en": "Queued message content",
     "zh-CN": "排队消息内容",
     "zh-TW": "排隊訊息內容"
-  },
-  "instruction.title": {
-    "en": "Additional instructions",
-    "zh-CN": "补充要求",
-    "zh-TW": "補充要求"
   },
   "common.retry": {
     "en": "Retry",
@@ -1707,11 +1612,6 @@ export const messages = {
     "zh-CN": "来源片段",
     "zh-TW": "來源片段"
   },
-  "memory.delete": {
-    "en": "Delete memory",
-    "zh-CN": "删除记忆",
-    "zh-TW": "刪除記憶"
-  },
   "memory.noResults": {
     "en": "No memories found",
     "zh-CN": "没有找到记忆",
@@ -1852,191 +1752,6 @@ export const messages = {
     "zh-CN": "安装失败",
     "zh-TW": "安裝失敗"
   },
-  "tool.exec": {
-    "en": "Run code",
-    "zh-CN": "运行代码",
-    "zh-TW": "執行程式碼"
-  },
-  "tool.image": {
-    "en": "Generate image",
-    "zh-CN": "生成图片",
-    "zh-TW": "產生圖片"
-  },
-  "tool.filesList": {
-    "en": "Browse files",
-    "zh-CN": "浏览文件",
-    "zh-TW": "瀏覽檔案"
-  },
-  "tool.filesRead": {
-    "en": "Read file",
-    "zh-CN": "读取文件",
-    "zh-TW": "讀取檔案"
-  },
-  "tool.filesWrite": {
-    "en": "Write file",
-    "zh-CN": "写入文件",
-    "zh-TW": "寫入檔案"
-  },
-  "tool.publishFile": {
-    "en": "Deliver file",
-    "zh-CN": "交付文件",
-    "zh-TW": "交付檔案"
-  },
-  "tool.browserGoto": {
-    "en": "Open page",
-    "zh-CN": "打开网页",
-    "zh-TW": "開啟網頁"
-  },
-  "tool.browserObserve": {
-    "en": "Inspect page",
-    "zh-CN": "查看网页",
-    "zh-TW": "查看網頁"
-  },
-  "tool.browserClick": {
-    "en": "Click page",
-    "zh-CN": "点击网页",
-    "zh-TW": "點擊網頁"
-  },
-  "tool.browserType": {
-    "en": "Fill page",
-    "zh-CN": "填写网页",
-    "zh-TW": "填寫網頁"
-  },
-  "tool.browserScroll": {
-    "en": "Browse page",
-    "zh-CN": "浏览网页",
-    "zh-TW": "瀏覽網頁"
-  },
-  "tool.browserScreenshot": {
-    "en": "Capture page",
-    "zh-CN": "截取网页",
-    "zh-TW": "擷取網頁"
-  },
-  "tool.browserTabs": {
-    "en": "View tabs",
-    "zh-CN": "查看标签页",
-    "zh-TW": "查看分頁"
-  },
-  "tool.browserSelectTab": {
-    "en": "Switch tab",
-    "zh-CN": "切换标签页",
-    "zh-TW": "切換分頁"
-  },
-  "tool.browserUpload": {
-    "en": "Upload file",
-    "zh-CN": "上传文件",
-    "zh-TW": "上傳檔案"
-  },
-  "tool.browserStatus": {
-    "en": "View browser status",
-    "zh-CN": "查看浏览器状态",
-    "zh-TW": "查看瀏覽器狀態"
-  },
-  "tool.browserResume": {
-    "en": "Resume browsing",
-    "zh-CN": "继续浏览",
-    "zh-TW": "繼續瀏覽"
-  },
-  "tool.browserAction": {
-    "en": "Interact with page",
-    "zh-CN": "操作网页",
-    "zh-TW": "操作網頁"
-  },
-  "tool.computerObserve": {
-    "en": "Inspect desktop",
-    "zh-CN": "查看桌面内容",
-    "zh-TW": "查看桌面內容"
-  },
-  "tool.computerScreenshot": {
-    "en": "View computer",
-    "zh-CN": "查看电脑",
-    "zh-TW": "查看電腦"
-  },
-  "tool.computerClick": {
-    "en": "Click computer",
-    "zh-CN": "点击电脑",
-    "zh-TW": "點擊電腦"
-  },
-  "tool.computerKey": {
-    "en": "Use keyboard",
-    "zh-CN": "操作键盘",
-    "zh-TW": "操作鍵盤"
-  },
-  "tool.computerScroll": {
-    "en": "Scroll computer",
-    "zh-CN": "滚动电脑",
-    "zh-TW": "捲動電腦畫面"
-  },
-  "tool.computerMove": {
-    "en": "Move pointer",
-    "zh-CN": "移动指针",
-    "zh-TW": "移動指標"
-  },
-  "tool.computerDrag": {
-    "en": "Drag on computer",
-    "zh-CN": "拖动电脑",
-    "zh-TW": "拖曳電腦畫面"
-  },
-  "tool.computerWindows": {
-    "en": "Switch window",
-    "zh-CN": "切换窗口",
-    "zh-TW": "切換視窗"
-  },
-  "tool.computerApps": {
-    "en": "Use application",
-    "zh-CN": "使用应用",
-    "zh-TW": "使用應用程式"
-  },
-  "tool.search": {
-    "en": "Search the web",
-    "zh-CN": "搜索资料",
-    "zh-TW": "搜尋資料"
-  },
-  "tool.fetch": {
-    "en": "Read page",
-    "zh-CN": "读取网页",
-    "zh-TW": "讀取網頁"
-  },
-  "tool.skillsList": {
-    "en": "Find skills",
-    "zh-CN": "查找 Skills",
-    "zh-TW": "尋找 Skills"
-  },
-  "tool.skillsRead": {
-    "en": "Read skill",
-    "zh-CN": "读取 Skill",
-    "zh-TW": "讀取 Skill"
-  },
-  "tool.memorySearch": {
-    "en": "Find memories",
-    "zh-CN": "查找记忆",
-    "zh-TW": "尋找記憶"
-  },
-  "tool.memorySave": {
-    "en": "Save memory",
-    "zh-CN": "保存记忆",
-    "zh-TW": "儲存記憶"
-  },
-  "tool.scheduleList": {
-    "en": "View scheduled tasks",
-    "zh-CN": "查看定时任务",
-    "zh-TW": "查看排程工作"
-  },
-  "tool.scheduleCreate": {
-    "en": "Create scheduled task",
-    "zh-CN": "创建定时任务",
-    "zh-TW": "建立排程工作"
-  },
-  "tool.scheduleUpdate": {
-    "en": "Update scheduled task",
-    "zh-CN": "更新定时任务",
-    "zh-TW": "更新排程工作"
-  },
-  "tool.computerPermission": {
-    "en": "Request computer access",
-    "zh-CN": "请求使用电脑",
-    "zh-TW": "請求使用電腦"
-  },
   "status.running": {
     "en": "Running",
     "zh-CN": "运行中",
@@ -2046,71 +1761,6 @@ export const messages = {
     "en": "Skipped",
     "zh-CN": "已跳过",
     "zh-TW": "已略過"
-  },
-  "instruction.received": {
-    "en": "Received",
-    "zh-CN": "已接收",
-    "zh-TW": "已接收"
-  },
-  "instruction.applied": {
-    "en": "Applied",
-    "zh-CN": "已应用",
-    "zh-TW": "已套用"
-  },
-  "instruction.queued": {
-    "en": "Queued",
-    "zh-CN": "已排队",
-    "zh-TW": "已排隊"
-  },
-  "instruction.notApplied": {
-    "en": "Not applied",
-    "zh-CN": "未应用",
-    "zh-TW": "未套用"
-  },
-  "instruction.unconfirmed": {
-    "en": "Cannot confirm right now",
-    "zh-CN": "暂时无法确认",
-    "zh-TW": "暫時無法確認"
-  },
-  "instruction.syncError": {
-    "en": "Additional instruction status cannot sync right now",
-    "zh-CN": "补充状态暂时无法同步",
-    "zh-TW": "補充狀態暫時無法同步"
-  },
-  "instruction.finished": {
-    "en": "The task ended or the additional instructions were not received",
-    "zh-CN": "任务已结束或补充未被接收",
-    "zh-TW": "工作已結束或未收到補充要求"
-  },
-  "instruction.notSent": {
-    "en": "Additional instructions were not sent",
-    "zh-CN": "补充未发送",
-    "zh-TW": "補充未傳送"
-  },
-  "instruction.uncertain": {
-    "en": "Cannot confirm the additional instructions right now",
-    "zh-CN": "补充要求暂时无法确认",
-    "zh-TW": "補充要求暫時無法確認"
-  },
-  "instruction.tooLong": {
-    "en": "Additional instructions are too long",
-    "zh-CN": "补充要求太长",
-    "zh-TW": "補充要求太長"
-  },
-  "schedule.invalidDate": {
-    "en": "Invalid date or time",
-    "zh-CN": "日期或时间无效",
-    "zh-TW": "日期或時間無效"
-  },
-  "schedule.invalidTimezone": {
-    "en": "Invalid time zone",
-    "zh-CN": "时区无效",
-    "zh-TW": "時區無效"
-  },
-  "schedule.nonexistentTime": {
-    "en": "This time does not exist in the selected time zone",
-    "zh-CN": "此时间在所选时区不存在",
-    "zh-TW": "此時間在所選時區不存在"
   },
   "projects.all": {
     "en": "All projects",
@@ -2466,11 +2116,6 @@ export const messages = {
     "zh-CN": "{count} 个结果",
     "zh-TW": "{count} 個結果"
   },
-  "reasoning.budgetValue": {
-    "en": "Thinking budget · {count} tokens",
-    "zh-CN": "思考预算 · {count} tokens",
-    "zh-TW": "思考預算 · {count} tokens"
-  },
   "reasoning.effortValue": {
     "en": "Thinking level · {level}",
     "zh-CN": "思考程度 · {level}",
@@ -2503,21 +2148,6 @@ export const messages = {
     },
     "zh-CN": "{count} 个对话",
     "zh-TW": "{count} 個對話"
-  },
-  "duration.seconds": {
-    "en": "{seconds}s",
-    "zh-CN": "{seconds} 秒",
-    "zh-TW": "{seconds} 秒"
-  },
-  "duration.minutesSeconds": {
-    "en": "{minutes}m {seconds}s",
-    "zh-CN": "{minutes} 分 {seconds} 秒",
-    "zh-TW": "{minutes} 分 {seconds} 秒"
-  },
-  "duration.hoursMinutes": {
-    "en": "{hours}h {minutes}m",
-    "zh-CN": "{hours} 小时 {minutes} 分",
-    "zh-TW": "{hours} 小時 {minutes} 分"
   },
   "schedule.dailyAt": {
     "en": "Every day at {time}",
@@ -2602,56 +2232,6 @@ export const messages = {
     "en": "繁體中文",
     "zh-CN": "繁體中文",
     "zh-TW": "繁體中文"
-  },
-  "reasoning.providerDefault": {
-    "en": "Provider default",
-    "zh-CN": "提供商默认",
-    "zh-TW": "提供者預設"
-  },
-  "reasoning.level.on": {
-    "en": "On",
-    "zh-CN": "开启",
-    "zh-TW": "開啟"
-  },
-  "reasoning.level.off": {
-    "en": "Off",
-    "zh-CN": "关闭",
-    "zh-TW": "關閉"
-  },
-  "reasoning.level.none": {
-    "en": "None",
-    "zh-CN": "不思考",
-    "zh-TW": "不思考"
-  },
-  "reasoning.level.minimal": {
-    "en": "Minimal",
-    "zh-CN": "极少",
-    "zh-TW": "極少"
-  },
-  "reasoning.level.low": {
-    "en": "Low",
-    "zh-CN": "低",
-    "zh-TW": "低"
-  },
-  "reasoning.level.medium": {
-    "en": "Medium",
-    "zh-CN": "中",
-    "zh-TW": "中"
-  },
-  "reasoning.level.high": {
-    "en": "High",
-    "zh-CN": "高",
-    "zh-TW": "高"
-  },
-  "reasoning.level.xhigh": {
-    "en": "Extra high",
-    "zh-CN": "极高",
-    "zh-TW": "極高"
-  },
-  "reasoning.level.max": {
-    "en": "Maximum",
-    "zh-CN": "最高",
-    "zh-TW": "最高"
   },
   "common.tokens": {
     "en": "tokens",
@@ -2787,39 +2367,6 @@ export const messages = {
     "en": "Zoom in",
     "zh-CN": "放大",
     "zh-TW": "放大"
-  },
-  "process.processed": {
-    "en": "Processed",
-    "zh-CN": "已处理",
-    "zh-TW": "已處理"
-  },
-  "process.thoughtFor": {
-    "en": "Thought for {duration}",
-    "zh-CN": "已思考 {duration}",
-    "zh-TW": "已思考 {duration}"
-  },
-  "process.thought": {
-    "en": "Thought",
-    "zh-CN": "已思考",
-    "zh-TW": "已思考"
-  },
-  "process.failedAfter": {
-    "en": "Stopped by an error after {duration}",
-    "zh-CN": "处理 {duration} 后出错",
-    "zh-TW": "處理 {duration} 後出錯"
-  },
-  "process.stoppedAfter": {
-    "en": "Stopped · processed {duration}",
-    "zh-CN": "已停止 · 处理了 {duration}",
-    "zh-TW": "已停止 · 處理了 {duration}"
-  },
-  "process.toolCalls": {
-    "en": {
-      "one": "{count} tool call",
-      "other": "{count} tool calls"
-    },
-    "zh-CN": "{count} 个工具调用",
-    "zh-TW": "{count} 個工具呼叫"
   },
   "process.generating": {
     "en": "Generating image…",

@@ -8,7 +8,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { ImageURISource } from 'react-native';
 import type {
   ApiError, Artifact, Memory, Message, Model, NativeUpload,
-  PendingRun, Project, ProjectDetail, RunOptions, RunStatus, Schedule, ScheduleExecution,
+  PendingRun, Project, ProjectDetail, RunOptions, Schedule, ScheduleExecution,
   Plugin, Session, SessionHead, SessionPage, SessionPatch, Snapshot, User, UserPreferences,
   RunInstruction, SpeechCapabilities, SynthesizedSpeech,
 } from './types';
@@ -311,9 +311,11 @@ export const api = {
   eventsUrl: (runId: string) => `${requireAPIBaseURL()}/api/runs/${id(runId)}/events`,
 };
 
-export function isActiveStatus(status?: RunStatus): boolean {
-  return status === 'running' || status === 'cancelling' || status === 'waiting_user' || status === 'waiting_resource' || status === 'queued';
-}
+export {
+  isLiveRunStatus as isActiveStatus,
+  isLiveRunStatus,
+  isStreamableStatus,
+} from '../../../shared/conversation/events';
 
 export function userFacingRunError(_error = '', hasArtifacts = false, code?: string) {
   if (hasArtifacts) return t("error.runWithFiles");

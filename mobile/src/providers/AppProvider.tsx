@@ -8,7 +8,7 @@ import { api, clearCredentials, getAPIBaseURL, restoreCredentials, setAPIBaseURL
 import { createSessionListCache, type SessionListCache } from '../lib/sessionList';
 import { fonts, themeColors, type Colors, type ThemePreference } from '../lib/theme';
 import type { Model, User, UserPreferences } from '../lib/types';
-import { preferredChatModel } from '../../../web/src/lib/modelSelection';
+import { preferredChatModel } from '../../../shared/conversation/models';
 import {
   getLanguage, isLanguagePreference, rememberLanguage, restoreLanguage,
   setSystemLanguages, t, useI18n, type LanguagePreference, type Locale,

@@ -14,7 +14,7 @@ import { useApp } from "../providers/AppProvider";
 import {
   scheduleInstant,
   scheduleWallTime,
-} from "../../../web/src/lib/scheduling";
+} from "../../../shared/conversation/scheduling";
 import { Sheet } from "../ui/Sheet";
 import {
   AppText,

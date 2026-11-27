@@ -1,15 +1,9 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-const ts = require("typescript");
+const load = require("../../shared/conversation/test-loader.cjs").createLoader(require("typescript"), require);
 
-const source = fs.readFileSync(path.join(__dirname, "../src/lib/modelSelection.ts"), "utf8");
-const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
-const moduleValue = { exports: {} };
-vm.runInNewContext(output, { module: moduleValue, exports: moduleValue.exports });
-const { preferredChatModel, moveModel } = moduleValue.exports;
+const { preferredChatModel, moveModel } = load(path.join(__dirname, "../src/lib/modelSelection.ts"));
 const models = [{ id: "first", is_default: false }, { id: "default", is_default: true }, { id: "chosen", is_default: false }];
 
 test("explicit user choice wins over default and published order", () => {
