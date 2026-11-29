@@ -4,8 +4,10 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
+const { createViewerHarness } = require('../../mobile/scripts/helpers/viewer-fixture.cjs');
 const { createI18nHarness } = require("./i18n-harness.cjs");
 const i18n = createI18nHarness();
+const viewer = createViewerHarness(ts, (name) => i18n.resolve(name, 'mobile'));
 
 const root = path.resolve(__dirname, '../..');
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -217,7 +219,6 @@ function composerHarness(native, patch = {}) {
   react.useLayoutEffect = react.useEffect;
   react.useCallback = (callback) => callback;
   react.useMemo = (factory) => factory();
-  const viewer = require('../../mobile/scripts/helpers/viewer.cjs');
   const icons = new Proxy({}, { get: (_target, key) => key });
   const chrome = new Proxy({}, { get: (_target, key) => key });
   const imports = {
