@@ -60,6 +60,10 @@ test('native entry installs the real Hermes Intl prerequisites before routing an
       assert.ok(core.formatMessage(messages['process.completedSteps'], { count: 2 }, locale));
       assert.ok(core.formatDate('2026-01-01T00:00:00Z', { timeZone: 'UTC', year: 'numeric' }, locale).includes('2026'));
       assert.ok(core.formatNumber(1000, undefined, locale).length);
+      core.setLanguage(locale);
+      assert.ok(core.formatRelativeTime(0, 'minute').length > 0);
+      assert.ok(core.formatRelativeTime(-3, 'day').length > 0);
+      assert.ok(core.formatRelativeTime(-1, 'week').length > 0);
     }
     process.stdout.write('Hermes capability profile: catalog passed in en, zh-CN, zh-TW');
   `], { cwd: path.resolve(__dirname, '..'), encoding: 'utf8' });

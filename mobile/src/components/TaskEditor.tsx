@@ -24,7 +24,7 @@ import {
   SettingRow,
   Surface,
 } from "./ScreenChrome";
-import { ErrorBanner, LoadingDots, uiFont } from "../ui/Primitives";
+import { ErrorBanner, LoadingDots, switchPalette, uiFont } from "../ui/Primitives";
 import { SessionSearch } from "./SessionSearch";
 import { ScheduleTimePicker } from "./ScheduleTimePicker";
 
@@ -431,9 +431,7 @@ export function TaskEditor({
                         context_mode: enabled ? "session" : "independent",
                       })
                     }
-                    trackColor={{ false: colors.lineStrong, true: colors.accent }}
-                    ios_backgroundColor={colors.lineStrong}
-                    thumbColor={draft.context_mode === "session" ? colors.accentInk : colors.raised}
+                    {...switchPalette(theme, draft.context_mode === "session")}
                   />
                 </SettingRow>
                 {draft.context_mode === "session" && (
@@ -452,9 +450,7 @@ export function TaskEditor({
               <Switch
                 value={draft.enabled ?? true}
                 onValueChange={(enabled) => patch({ enabled })}
-                trackColor={{ false: colors.lineStrong, true: colors.accent }}
-                ios_backgroundColor={colors.lineStrong}
-                thumbColor={(draft.enabled ?? true) ? colors.accentInk : colors.raised}
+                {...switchPalette(theme, draft.enabled ?? true)}
               />
             </SettingRow>
           </Surface>

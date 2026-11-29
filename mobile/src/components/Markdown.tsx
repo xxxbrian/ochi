@@ -39,8 +39,31 @@ export const Markdown = memo(function Markdown({
   compact?: boolean;
   onLink?: (url: string) => boolean;
 }) {
-  useI18n();
+  const { locale } = useI18n();
   const { resolvedTheme: theme } = useTheme();
+  const accessibilityLabels = useMemo(() => ({
+    list: {
+      bulletPoint: t("markdown.bulletPoint"),
+      nestedBulletPoint: t("markdown.nestedBulletPoint"),
+      orderedItem: t("markdown.orderedItem"),
+      nestedOrderedItem: t("markdown.nestedOrderedItem"),
+    },
+    blockquote: {
+      quote: t("markdown.quote"),
+      nestedQuote: t("markdown.nestedQuote"),
+    },
+    table: { row: t("markdown.tableRow") },
+    math: { equation: t("markdown.equation") },
+    codeBlock: {
+      wrap: t("markdown.wrapLines"),
+      unwrap: t("markdown.unwrapLines"),
+    },
+    rotor: {
+      headings: t("markdown.rotorHeadings"),
+      links: t("markdown.rotorLinks"),
+      images: t("markdown.rotorImages"),
+    },
+  }), [locale]);
   const [code, setCode] = useState<{ code: string; language?: string } | null>(
     null,
   );
@@ -137,6 +160,7 @@ export const Markdown = memo(function Markdown({
         borderColor: colors.line,
         borderRadius: radius.md,
         headerBackgroundColor: colors.sunken,
+        headerTextColor: colors.ink,
         headerFontFamily: fonts.semibold,
         cellPaddingHorizontal: 12,
         cellPaddingVertical: 8,
@@ -144,6 +168,9 @@ export const Markdown = memo(function Markdown({
         rowOddBackgroundColor: colors.canvas,
         marginBottom: 12,
       },
+      underline: { color: colors.ink },
+      strikethrough: { color: colors.muted },
+      spoiler: { color: colors.muted },
       thematicBreak: {
         color: colors.line,
         height: StyleSheet.hairlineWidth,
@@ -163,6 +190,7 @@ export const Markdown = memo(function Markdown({
         borderColor: colors.muted,
         checkedColor: colors.ink,
         checkmarkColor: colors.canvas,
+        checkedTextColor: colors.muted,
         checkboxSize: s(16),
         checkboxBorderRadius: radius.xs,
       },
@@ -181,6 +209,7 @@ export const Markdown = memo(function Markdown({
           codeBlockMode: "progressive",
         }}
         enableTaskListItemToggle={false}
+        accessibilityLabels={accessibilityLabels}
         selectionMenuConfig={{
           copy: { label: t("common.copy") },
           copyAsMarkdown: { label: t("markdown.copy") },

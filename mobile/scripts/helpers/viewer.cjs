@@ -68,7 +68,7 @@ const reanimatedStub = {
 };
 
 /** Stub for `mobile/src/ui/Primitives.tsx` using real theme tokens so screens render with real radii/colors/fonts. */
-function primitivesStub({ dark = false, look } = {}) {
+function primitivesStub({ dark = false, look, platform = 'ios' } = {}) {
   const resolved = theme.resolveTheme({ dark, look });
   return {
     useTokens: () => resolved,
@@ -79,6 +79,15 @@ function primitivesStub({ dark = false, look } = {}) {
     },
     bezier: () => (v) => v,
     withAlpha: (color) => color,
+    switchPalette: (t, value) => {
+      const target = t ?? resolved;
+      const onThumb = target.dark && (platform === 'android' || target.colors.accent !== target.colors.ink) ? target.colors.ink : target.colors.accentInk;
+      return {
+        trackColor: { false: target.colors.lineStrong, true: target.colors.accent },
+        ios_backgroundColor: target.colors.lineStrong,
+        thumbColor: value ? onThumb : (target.dark ? target.colors.ink2 : target.colors.raised),
+      };
+    },
     announce() {},
     useLoopClock: () => ({ value: 0 }),
     SkelRows: 'SkelRows',

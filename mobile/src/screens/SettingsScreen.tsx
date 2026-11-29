@@ -58,7 +58,7 @@ import {
   SettingsPage,
   settingsStyles,
 } from "../components/SettingsChrome";
-import { ErrorBanner, SavedChip } from "../ui/Primitives";
+import { ErrorBanner, SavedChip, switchPalette } from "../ui/Primitives";
 
 /* ---- shared settings building blocks ------------------------------------------------------------------------------
    Every colour, radius, font and spacing value comes from the resolved token palette, so Quiet and Mono (and the text
@@ -1031,12 +1031,7 @@ export function AppearanceScreen() {
                 accessibilityLabel={t("settings.reduceMotion")}
                 value={reduceMotion}
                 onValueChange={(next) => commit(() => setReduceMotion(next))}
-                trackColor={{
-                  false: rt.colors.lineStrong,
-                  true: rt.colors.accent,
-                }}
-                ios_backgroundColor={rt.colors.lineStrong}
-                thumbColor={reduceMotion ? rt.colors.accentInk : rt.colors.raised}
+                {...switchPalette(rt, reduceMotion)}
               />
             </SettingsRow>
           </SettingsGroup>

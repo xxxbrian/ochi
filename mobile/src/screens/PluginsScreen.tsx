@@ -23,6 +23,7 @@ import {
   ErrorBanner,
   SavedChip,
   SkelRows,
+  switchPalette,
   toast,
   uiFont,
   useLoopClock,
@@ -153,9 +154,7 @@ function PluginRow({ item, first, last, locked, enabled, pending, onToggle }: {
           value={enabled}
           disabled={locked || pending}
           onValueChange={onToggle}
-          trackColor={{ false: c.lineStrong, true: c.accent }}
-          ios_backgroundColor={c.lineStrong}
-          thumbColor={enabled ? c.accentInk : c.raised}
+          {...switchPalette(rt, enabled)}
         />
       </View>
       {!last ? <View style={[styles.separator, { backgroundColor: c.line, left: rt.space["4"], right: rt.space["4"] }]} /> : null}

@@ -40,6 +40,7 @@ import {
   SkelRows,
   bezier,
   dismissToast,
+  switchPalette,
   toast,
   uiFont,
 } from "../ui/Primitives";
@@ -469,9 +470,7 @@ export function MemoriesScreen() {
                   value={enabled}
                   disabled={!preferences}
                   onValueChange={(next) => void toggle(next)}
-                  trackColor={{ false: c.lineStrong, true: c.accent }}
-                  ios_backgroundColor={c.lineStrong}
-                  thumbColor={enabled ? c.accentInk : c.raised}
+                  {...switchPalette(rt, enabled)}
                 />
               </View>
               <View style={[styles.search, {

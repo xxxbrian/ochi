@@ -41,7 +41,7 @@ import {
   screenStyles,
   usePageContentStyle,
 } from "../components/ScreenChrome";
-import { EmptyState, ErrorBanner, LoadingDots, SkelRows, bezier, uiFont } from "../ui/Primitives";
+import { EmptyState, ErrorBanner, LoadingDots, SkelRows, bezier, switchPalette, uiFont } from "../ui/Primitives";
 import { TaskEditor } from "../components/TaskEditor";
 import { Activity } from "../components/Activity";
 import { ArtifactCards } from "../components/Artifacts";
@@ -345,9 +345,7 @@ export function TasksScreen() {
                   value={item.enabled}
                   disabled={busy === item.id}
                   onValueChange={(enabled) => void toggle(item, enabled)}
-                  trackColor={{ false: c.lineStrong, true: c.accent }}
-                  ios_backgroundColor={c.lineStrong}
-                  thumbColor={item.enabled ? c.accentInk : c.raised}
+                  {...switchPalette(theme, item.enabled)}
                 />
               </View>
               <AppText muted size={theme.scaledType.xs} numberOfLines={1} style={{ fontFamily: uiFont(theme), fontVariant: tabular }}>
@@ -533,9 +531,7 @@ export function TaskScreen({ taskId }: { taskId: string }) {
                 value={task.enabled}
                 accessibilityLabel={t("schedule.enableTask")}
                 onValueChange={(enabled) => void setEnabled(task, enabled)}
-                trackColor={{ false: c.lineStrong, true: c.accent }}
-                ios_backgroundColor={c.lineStrong}
-                thumbColor={task.enabled ? c.accentInk : c.raised}
+                {...switchPalette(theme, task.enabled)}
               />
             </View>
             <View style={[styles.badges, { gap: theme.space["2"] }]}>

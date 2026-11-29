@@ -58,6 +58,7 @@ import { useTheme } from "../providers/AppProvider";
 import { GlassSurface } from "../ui/GlassSurface";
 import { AnchoredMenu, type MenuItem } from "../ui/AnchoredMenu";
 import { Sheet } from "../ui/Sheet";
+import { switchPalette } from "../ui/Primitives";
 import { IconButton } from "../ui/IconButton";
 import {
   ActionIcon,
@@ -179,7 +180,6 @@ export const Composer = memo(function Composer({
   );
   const c = theme.colors;
   const reducedMotion = useReducedMotion();
-  const computerTrack = { false: c.lineStrong, true: c.accent };
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const shortViewport = width > height && height < 600;
@@ -948,10 +948,8 @@ export const Composer = memo(function Composer({
                 value={computerEnabled}
                 disabled={computerBusy || Boolean(unavailable)}
                 onValueChange={(value) => { void haptics.select(); onComputer(value); }}
-                trackColor={computerTrack}
-                thumbColor={Platform.OS === "ios" ? undefined : computerEnabled ? c.accentInk : c.raised}
+                {...switchPalette(theme, computerEnabled)}
                 hitSlop={{ top: 20, bottom: 20, left: 12, right: 12 }}
-                ios_backgroundColor={computerTrack.false}
                 style={styles.switch}
               />
             </View>

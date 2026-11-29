@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AccessibilityInfo, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import Animated, {
   Easing,
   cancelAnimation,
@@ -71,10 +71,16 @@ export function withAlpha(color: string, alpha: number): string {
 
 /** Canonical switch track/thumb colors across every palette, ensuring high contrast in Mono & Quiet. */
 export function switchPalette(theme: ResolvedTheme, value: boolean) {
+  // Android renders active tracks semi-transparently, so an accentInk black thumb in Dark Mono blends into dark cards.
+  const onThumb =
+    theme.dark && (Platform.OS === "android" || theme.colors.accent !== theme.colors.ink)
+      ? theme.colors.ink
+      : theme.colors.accentInk;
+  const offThumb = theme.dark ? theme.colors.ink2 : theme.colors.raised;
   return {
     trackColor: { false: theme.colors.lineStrong, true: theme.colors.accent },
     ios_backgroundColor: theme.colors.lineStrong,
-    thumbColor: value ? theme.colors.accentInk : theme.colors.raised,
+    thumbColor: value ? onThumb : offThumb,
   };
 }
 

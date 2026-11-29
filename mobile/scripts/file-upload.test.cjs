@@ -7,6 +7,7 @@ const { pipeline } = require("node:stream/promises");
 const { pathToFileURL } = require("node:url");
 const test = require("node:test");
 const { createI18n, testI18n } = require("./helpers/i18n.cjs");
+const { primitivesStub } = require("./helpers/viewer.cjs");
 
 const deferred = () => {
   let resolve, reject;
@@ -290,6 +291,7 @@ test("Composer sends large picker files through upload without a second 32MiB re
     [path.join(root, "mobile/src/lib/api.ts")]: { api: { upload: async (file) => { uploaded.push(file); return artifact; } } },
     [path.join(root, "mobile/src/providers/AppProvider.tsx")]: { useTheme: () => ({ dark: false, colors: {}, fonts: {} }) },
     [path.join(root, "mobile/src/ui/GlassSurface.tsx")]: { GlassSurface: "GlassSurface" },
+    [path.join(root, "mobile/src/ui/Primitives.tsx")]: primitivesStub(),
     [path.join(root, "mobile/src/ui/AnchoredMenu.tsx")]: { AnchoredMenu: "AnchoredMenu" },
     [path.join(root, "mobile/src/ui/Sheet.tsx")]: { Sheet: "Sheet" },
     [path.join(root, "mobile/src/ui/IconButton.tsx")]: { IconButton: "IconButton" },

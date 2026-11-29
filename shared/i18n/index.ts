@@ -102,10 +102,63 @@ export function formatNumber(
   return new Intl.NumberFormat(language, options).format(value);
 }
 
+const RELATIVE_UNITS = {
+  "zh-CN": { second: "秒钟", minute: "分钟", hour: "小时", day: "天", week: "周", month: "个月", quarter: "个季度", year: "年" },
+  "zh-TW": { second: "秒", minute: "分鐘", hour: "小時", day: "天", week: "週", month: "個月", quarter: "季", year: "年" },
+} as const;
+
+const AUTO_RELATIVE: Record<Locale, Partial<Record<string, Record<number, string>>>> = {
+  en: {
+    second: { 0: "now" },
+    minute: { 0: "this minute" },
+    hour: { 0: "this hour" },
+    day: { [-1]: "yesterday", 0: "today", 1: "tomorrow" },
+    week: { [-1]: "last week", 0: "this week", 1: "next week" },
+    month: { [-1]: "last month", 0: "this month", 1: "next month" },
+    quarter: { [-1]: "last quarter", 0: "this quarter", 1: "next quarter" },
+    year: { [-1]: "last year", 0: "this year", 1: "next year" },
+  },
+  "zh-CN": {
+    second: { 0: "现在" },
+    minute: { 0: "此刻" },
+    day: { [-1]: "昨天", 0: "今天", 1: "明天" },
+    week: { [-1]: "上周", 0: "本周", 1: "下周" },
+    month: { [-1]: "上个月", 0: "本月", 1: "下个月" },
+    quarter: { [-1]: "上季度", 0: "本季度", 1: "下季度" },
+    year: { [-1]: "去年", 0: "今年", 1: "明年" },
+  },
+  "zh-TW": {
+    second: { 0: "現在" },
+    minute: { 0: "這一分鐘" },
+    day: { [-1]: "昨天", 0: "今天", 1: "明天" },
+    week: { [-1]: "上週", 0: "本週", 1: "下週" },
+    month: { [-1]: "上個月", 0: "本月", 1: "下個月" },
+    quarter: { [-1]: "上一季", 0: "本季", 1: "下一季" },
+    year: { [-1]: "去年", 0: "今年", 1: "明年" },
+  },
+};
+
 export function formatRelativeTime(
   value: number,
   unit: Intl.RelativeTimeFormatUnit,
   options: Intl.RelativeTimeFormatOptions = { numeric: "auto" },
+  language = getLocale(),
 ): string {
-  return new Intl.RelativeTimeFormat(getLocale(), options).format(value, unit);
+  if (typeof Intl.RelativeTimeFormat === "function") {
+    return new Intl.RelativeTimeFormat(language, options).format(value, unit);
+  }
+  const normalized = unit.replace(/s$/, "");
+  if ((options.numeric ?? "auto") === "auto") {
+    const auto = AUTO_RELATIVE[language]?.[normalized]?.[value];
+    if (auto) return auto;
+  }
+  const abs = Math.abs(value);
+  const amount = formatNumber(abs, undefined, language);
+  if (language === "en") {
+    const label = abs === 1 ? normalized : `${normalized}s`;
+    return value < 0 ? `${amount} ${label} ago` : `in ${amount} ${label}`;
+  }
+  const unitWord = RELATIVE_UNITS[language][normalized as keyof (typeof RELATIVE_UNITS)["zh-CN"]] ?? normalized;
+  const separator = language === "zh-TW" ? " " : "";
+  return `${amount}${separator}${unitWord}${value < 0 ? "前" : language === "zh-TW" ? "後" : "后"}`;
 }

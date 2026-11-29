@@ -1,4 +1,5 @@
 const { testI18n } = require('./helpers/i18n.cjs');
+const { primitivesStub } = require('./helpers/viewer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -136,6 +137,7 @@ function harness({ platform = 'android', composer = false, preserveKeyboard = tr
         if (name === '../providers/AppProvider') return { useTheme: () => theme };
         if (name === 'expo-secure-store') return { getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} };
         if (name === 'expo-document-picker' || name === 'expo-image-picker' || name === '../lib/api') return {};
+        if (name === '../ui/Primitives') return primitivesStub({ dark: platform === 'android' });
         if (name === '../ui/AnchoredMenu') return load('src/ui/AnchoredMenu.tsx');
         if (name === './useModalTransition') return load('src/ui/useModalTransition.ts');
         if (name === './overlayGeometry' || name === '../ui/overlayGeometry') return load('src/ui/overlayGeometry.ts');

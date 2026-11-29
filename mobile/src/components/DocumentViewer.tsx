@@ -144,7 +144,7 @@ function DocumentPreview({ file, versions, onVersion, onClose }: { file: Artifac
     <Modal visible animationType="fade" presentationStyle="fullScreen" supportedOrientations={modalOrientations} onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <SafeAreaProvider style={[styles.root, { backgroundColor: theme.colors.canvas }]}>
         <StatusBar style={theme.dark ? "light" : "dark"} />
-        <SafeAreaView style={styles.root}>
+        <SafeAreaView style={styles.root} accessibilityViewIsModal onAccessibilityEscape={onClose}>
           <View style={[styles.toolbar, { borderBottomColor: theme.colors.line }]}>
             <IconButton icon={X} label={t("file.close")} onPress={onClose} variant="glass" size={44} />
             <View style={styles.title}>

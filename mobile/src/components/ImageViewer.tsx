@@ -314,7 +314,7 @@ export function ImageViewer({ file, origin, onClose, onTransitionActive, images,
     <>
       <StatusBar style="light" />
       <Modal visible={presented} transparent animationType="none" presentationStyle="overFullScreen" onShow={open} onRequestClose={close} statusBarTranslucent navigationBarTranslucent supportedOrientations={modalOrientations}>
-      <SafeAreaListener style={styles.root} onChange={updateModalMetrics}>
+      <SafeAreaListener style={styles.root} onChange={updateModalMetrics} accessibilityViewIsModal onAccessibilityEscape={close}>
       <GestureHandlerRootView style={styles.root}>
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: viewer.colors.backdrop }, backdrop]} />
         <Animated.View style={[styles.image, image]}>

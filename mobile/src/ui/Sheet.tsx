@@ -71,7 +71,7 @@ export function Sheet({ visible, onClose, onShow, title, children, height = 'lar
   const size = useAnimatedStyle(() => ({ height: sheetKeyboardLayout(windowHeight, screen.height, keyboardHeight.value, insets.top + 8, sheetHeight).height }));
   return (
     <Modal visible={motion.mounted} transparent hardwareAccelerated animationType="none" onRequestClose={onClose} onShow={onShow} supportedOrientations={modalOrientations} statusBarTranslucent navigationBarTranslucent>
-      <View style={styles.root} onLayout={(event) => {
+      <View style={styles.root} accessibilityViewIsModal onAccessibilityEscape={onClose} onLayout={(event) => {
         const { width, height } = event.nativeEvent.layout;
         if (width > 0 && height > 0) setModalSize((current) => current.geometry === geometry && current.width === width && current.height === height ? current : { geometry, width, height });
       }}>

@@ -96,6 +96,7 @@ function TitlePrompt({ visible, title, onClose, onSave }: SessionTitleDialogProp
           if (shown.current) input.current?.focus();
         }, 150);
       }}>
+      <View style={styles.fill} accessibilityViewIsModal onAccessibilityEscape={() => { if (!saving) onClose(); }}>
       <Animated.View style={[StyleSheet.absoluteFill, motion.backdrop]}>
         <Pressable accessibilityLabel={t("chat.cancelRename")} disabled={saving} onPress={onClose} style={[StyleSheet.absoluteFill, { backgroundColor: resolved.colors.scrim }]} />
       </Animated.View>
@@ -125,6 +126,7 @@ function TitlePrompt({ visible, title, onClose, onSave }: SessionTitleDialogProp
         </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }

@@ -983,7 +983,7 @@ export function ChatScreen({
             onPress: deleteChat,
           },
         ]}
-        width={210}
+        width={252}
       />
       <SessionTitleDialog
         visible={renaming}

@@ -54,7 +54,7 @@ export function LongPressMenu({ items, children, preview, label, onPress, style,
         {children}
       </Pressable>
       <AnchoredMenu visible={visible} onClose={() => setVisible(false)} anchor={anchor} items={items}
-        align="end" width={220} preview={preview ?? children} />
+        align="end" width={252} preview={preview ?? children} />
     </>
   );
 }
