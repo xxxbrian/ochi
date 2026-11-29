@@ -92,7 +92,7 @@ android {
         applicationId 'co.bojin.ochi'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 15
+        versionCode 16
         versionName "0.1.0"
 // @generated begin expo-localization-supported-locales - expo prebuild (DO NOT MODIFY) sync-4d33a61b533c8a005ba9bd4784d3e1376a3f1482
         resourceConfigurations += ["b+en", "b+zh+Hans", "zh-rCN", "b+zh+Hant", "zh-rTW", "zh-rHK"]
