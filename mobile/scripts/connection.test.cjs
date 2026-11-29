@@ -113,6 +113,7 @@ const find = (tree, type, predicate = () => true) => walk(tree).find((node) => n
 const text = (node) => typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join('') : node ? text(node.props?.children) : '';
 
 function loginHarness(api, { loading = false } = {}) {
+  const viewer = require('./helpers/viewer.cjs');
   const slots = [], calls = [], routes = [];
   let cursor = 0, tree;
   const { LoginScreen } = load('src/screens/LoginScreen.tsx', {
@@ -120,19 +121,25 @@ function loginHarness(api, { loading = false } = {}) {
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
       return [slots[index], (value) => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
-    } },
+    }, useEffect() {} },
     'react/jsx-runtime': { jsx, jsxs: jsx },
-    'react-native': { Pressable: 'Pressable', View: 'View', StyleSheet: { create: (value) => value }, useWindowDimensions: () => ({ width: 393, height: 852 }) },
+    'react-native': { Pressable: 'Pressable', View: 'View', StyleSheet: { create: (value) => value, hairlineWidth: 0.5 }, useWindowDimensions: () => ({ width: 393, height: 852 }) },
     'lucide-react-native': { ChevronDown: 'ChevronDown', ChevronUp: 'ChevronUp' },
     'expo-router': { router: { replace: (route) => routes.push(route) } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 59, bottom: 34, left: 0, right: 0 }) },
     'react-native-keyboard-controller': { KeyboardAwareScrollView: 'KeyboardAwareScrollView' },
     '../lib/api': api,
-    '../providers/AppProvider': { useApp: () => ({ colors: { canvas: '#fff', muted: '#666' }, loading, authError: '', language: testI18n.native.getLanguage(), selectLanguage: testI18n.native.rememberLanguage, async signIn(username, password, server) {
-      calls.push({ username, password, server });
-      await api.setAPIBaseURL(server);
-      return api.api.login(username, password);
-    } }) },
+    '../lib/haptics': viewer.viewerImports['../lib/haptics'],
+    '../lib/reducedMotion': { useReducedMotion: () => true },
+    '../ui/Primitives': viewer.primitivesStub(),
+    '../providers/AppProvider': {
+      useTheme: () => viewer.appTheme(),
+      useApp: () => ({ ...viewer.appTheme(), colors: { canvas: '#fff', muted: '#666' }, loading, authError: '', language: testI18n.native.getLanguage(), selectLanguage: testI18n.native.rememberLanguage, async signIn(username, password, server) {
+        calls.push({ username, password, server });
+        await api.setAPIBaseURL(server);
+        return api.api.login(username, password);
+      } }),
+    },
     '../../brand.config': { brand: { displayName: 'Ochi' } },
     '../components/ScreenChrome': { AppText: 'AppText', Button: 'Button', ErrorNotice: 'ErrorNotice', Field: 'Field' },
   });

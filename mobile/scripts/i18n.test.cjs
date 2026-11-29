@@ -205,51 +205,67 @@ test('the native Computer bootstraps its locale and updates a mounted viewer wit
   const slots = [], effects = [], scripts = [];
   let cursor = 0;
   const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const viewerHelper = require('./helpers/viewer.cjs');
+  const screenSlots = [], embedSlots = [];
+  let activeSlots = screenSlots;
   const react = {
-    useRef(value) { const index = cursor++; return slots[index] ??= { current: value }; },
+    useRef(value) { const index = cursor++; return activeSlots[index] ??= { current: value }; },
     useMemo(create, deps) {
       const index = cursor++;
-      if (!slots[index] || !same(slots[index].deps, deps)) slots[index] = { value: create(), deps };
-      return slots[index].value;
+      if (!activeSlots[index] || !same(activeSlots[index].deps, deps)) activeSlots[index] = { value: create(), deps };
+      return activeSlots[index].value;
     },
     useState(initial) {
+      const target = activeSlots;
       const index = cursor++;
-      slots[index] ??= { value: initial };
-      return [slots[index].value, (next) => { slots[index].value = typeof next === 'function' ? next(slots[index].value) : next; }];
+      target[index] ??= { value: initial };
+      return [target[index].value, (next) => { target[index].value = typeof next === 'function' ? next(target[index].value) : next; }];
     },
     useEffect(callback, deps) {
       const index = cursor++;
-      if (!slots[index] || !same(slots[index].deps, deps)) { slots[index] = { deps }; effects.push(callback); }
+      if (!activeSlots[index] || !same(activeSlots[index].deps, deps)) { activeSlots[index] = { deps }; effects.push(callback); }
     },
   };
   const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
   const treeNodes = (node) => Array.isArray(node) ? node.flatMap(treeNodes) : node && typeof node === 'object' && 'type' in node ? [node, ...treeNodes(node.props.children)] : [];
-  const module = { exports: {} };
-  const output = ts.transpileModule(fs.readFileSync(path.join(root, 'src/screens/ComputerScreen.tsx'), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText;
-  vm.compileFunction(output, ['module', 'exports', 'require'], { filename: 'ComputerScreen.tsx' })(module, module.exports, (name) => {
-    const translated = h.importFor(name); if (translated) return translated;
-    if (name === 'react') return react;
-    if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
-    if (name === 'react-native') return { ActivityIndicator: 'ActivityIndicator', View: 'View', StyleSheet: { absoluteFill: {} } };
-    if (name === 'lucide-react-native') return { RefreshCw: 'RefreshCw' };
-    if (name === 'react-native-webview') return { WebView: 'WebView' };
-    if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ left: 0, right: 0, bottom: 0 }) };
-    if (name === '../providers/AppProvider') return { useTheme: () => ({ colors: { canvas: '#fff', muted: '#888' }, dark: false }) };
-    if (name === '../lib/api') return { getAPIBaseURL: () => 'https://api.example', isConfiguredAPIBaseURL: () => true, webViewSource: (next) => ({ uri: `https://api.example/api/auth/webview?next=${encodeURIComponent(next)}` }) };
-    if (name === '../components/ScreenChrome') return { ActionIcon: 'ActionIcon', ErrorNotice: 'ErrorNotice', PageHeader: 'PageHeader' };
-    throw new Error(`Unexpected viewer import ${name}`);
-  });
+  function compileModule(rel, extra = {}) {
+    const mod = { exports: {} };
+    const code = ts.transpileModule(fs.readFileSync(path.join(root, rel), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+    vm.compileFunction(code, ['module', 'exports', 'require'], { filename: path.basename(rel) })(mod, mod.exports, (name) => {
+      if (name in extra) return extra[name];
+      const translated = h.importFor(name); if (translated) return translated;
+      if (name === 'react') return react;
+      if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
+      if (name === 'react-native') return { ActivityIndicator: 'ActivityIndicator', View: 'View', StyleSheet: { create: (v) => v, absoluteFill: {}, hairlineWidth: 0.5 } };
+      if (name === 'react-native-reanimated') return viewerHelper.reanimatedStub;
+      if (name === 'lucide-react-native') return { RefreshCw: 'RefreshCw', X: 'X' };
+      if (name === 'react-native-webview') return { WebView: 'WebView' };
+      if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }) };
+      if (name === '../providers/AppProvider') return { useTheme: () => ({ ...viewerHelper.appTheme(), colors: { canvas: '#fff', muted: '#888' }, dark: false, look: 'mono' }) };
+      if (name === '../lib/api') return { getAPIBaseURL: () => 'https://api.example', isConfiguredAPIBaseURL: () => true, webViewSource: (next) => ({ uri: `https://api.example/api/auth/webview?next=${encodeURIComponent(next)}` }) };
+      if (name === '../lib/haptics') return viewerHelper.viewerImports['../lib/haptics'];
+      if (name === '../lib/reducedMotion') return { useReducedMotion: () => true };
+      if (name === './ScreenChrome' || name === '../components/ScreenChrome') return { ActionIcon: 'ActionIcon', AppText: 'AppText', ErrorNotice: 'ErrorNotice', PageHeader: 'PageHeader' };
+      throw new Error(`Unexpected viewer import ${name}`);
+    });
+    return mod.exports;
+  }
+  const embedMod = compileModule('src/components/ComputerEmbed.tsx');
+  const screenMod = compileModule('src/screens/ComputerScreen.tsx', { '../components/ComputerEmbed': embedMod });
   const webView = { injectJavaScript: (script) => scripts.push(script) };
   function render() {
-    const shell = module.exports.ComputerScreen();
-    cursor = 0;
-    const tree = shell.type(shell.props);
-    const nodes = treeNodes(tree), viewer = nodes.find((node) => node.type === 'WebView');
+    activeSlots = screenSlots; cursor = 0;
+    const screenTree = screenMod.ComputerScreen();
+    const screenNodes = treeNodes(screenTree);
+    const trusted = screenNodes.find((node) => node.type === embedMod.TrustedWebView);
+    activeSlots = embedSlots; cursor = 0;
+    const embedTree = trusted.type(trusted.props);
+    const embedNodes = treeNodes(embedTree), viewer = embedNodes.find((node) => node.type === 'WebView');
     viewer.props.ref.current = webView;
     effects.splice(0).forEach((callback) => callback());
-    return { viewer, header: nodes.find((node) => node.type === 'PageHeader') };
+    return { viewer, header: screenNodes.find((node) => node.type === 'PageHeader') };
   }
   const first = render();
   assert.equal(new URL(first.viewer.props.source.uri).searchParams.get('next'), '/native/computer?locale=en');

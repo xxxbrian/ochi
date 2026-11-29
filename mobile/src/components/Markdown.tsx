@@ -7,6 +7,8 @@ import {
 } from "react-native-enriched-markdown";
 import { Copy } from "lucide-react-native";
 import * as Clipboard from "expo-clipboard";
+import { haptics } from "../lib/haptics";
+import { repairStreamingMarkdown } from "../lib/markdownRepair";
 import { useTheme } from "../providers/AppProvider";
 import { Sheet } from "../ui/Sheet";
 import { ActionIcon, AppText } from "./ScreenChrome";
@@ -38,157 +40,141 @@ export const Markdown = memo(function Markdown({
   onLink?: (url: string) => boolean;
 }) {
   useI18n();
-  const { colors, fonts, dark } = useTheme();
+  const { resolvedTheme: theme } = useTheme();
   const [code, setCode] = useState<{ code: string; language?: string } | null>(
     null,
   );
+  // Repair dangling syntax only on the live tail; settled replies render verbatim.
   const markdown = useMemo(
-    () => nativeMath(content),
-    [content],
+    () =>
+      streaming
+        ? repairStreamingMarkdown(nativeMath(content))
+        : nativeMath(content),
+    [content, streaming],
   );
   const markdownStyle = useMemo<MarkdownStyle>(() => {
+    const { colors, radius, fonts, fontScale } = theme;
+    const s = (value: number) => Math.round(value * fontScale * 10) / 10;
     const base = {
-      color: colors.text,
+      color: colors.ink,
       fontFamily: fonts.regular,
-      fontSize: compact ? 14 : 16,
-      lineHeight: compact ? 22 : 26,
-      marginBottom: compact ? 8 : 14,
+      fontSize: s(compact ? 14 : 16),
+      lineHeight: s(compact ? 22 : 26),
+      marginBottom: compact ? 8 : 12,
     };
+    const heading = (size: number, line: number, top: number) => ({
+      ...base,
+      fontFamily: fonts.semibold,
+      fontSize: s(compact ? size - 1.5 : size),
+      lineHeight: s(compact ? line - 2 : line),
+      marginTop: compact ? top - 4 : top,
+      marginBottom: compact ? 4 : 6,
+    });
+    const { syntax } = colors;
     return {
       paragraph: base,
-      h1: {
-        ...base,
-        fontFamily: fonts.semibold,
-        fontSize: 25,
-        lineHeight: 33,
-        marginTop: 16,
-        marginBottom: 12,
-      },
-      h2: {
-        ...base,
-        fontFamily: fonts.semibold,
-        fontSize: 21,
-        lineHeight: 29,
-        marginTop: 14,
-        marginBottom: 10,
-      },
-      h3: {
-        ...base,
-        fontFamily: fonts.semibold,
-        fontSize: 18,
-        lineHeight: 27,
-        marginTop: 12,
-        marginBottom: 8,
-      },
-      h4: { ...base, fontFamily: fonts.semibold },
-      h5: { ...base, fontFamily: fonts.semibold },
-      h6: { ...base, fontFamily: fonts.semibold },
-      strong: { fontFamily: fonts.semibold, color: colors.text },
-      link: { color: colors.text, underline: true },
+      h1: heading(20, 27, 16),
+      h2: heading(18, 25, 14),
+      h3: heading(16.5, 23, 12),
+      h4: heading(15.5, 22, 10),
+      h5: heading(15.5, 22, 10),
+      h6: heading(15.5, 22, 10),
+      strong: { fontFamily: fonts.semibold, color: colors.ink },
+      link: { color: colors.accent, underline: true },
       code: {
-        fontFamily: fonts.mono,
-        color: colors.text,
-        backgroundColor: colors.hover,
-        fontSize: 14,
+        fontFamily: fonts.monoRegular,
+        color: colors.ink,
+        backgroundColor: colors.codeBg,
+        borderColor: colors.line,
+        fontSize: s(13.5),
       },
       codeBlock: {
         ...base,
-        fontFamily: fonts.mono,
-        fontSize: 13,
-        lineHeight: 21,
-        backgroundColor: colors.canvas,
-        borderColor: colors.border,
-        borderWidth: 1,
-        borderRadius: 16,
-        padding: 14,
-        marginTop: 8,
-        marginBottom: 14,
-        syntaxColors: dark
-          ? {
-              keyword: "#ff7b72",
-              string: "#a5d6ff",
-              number: "#79c0ff",
-              constant: "#79c0ff",
-              comment: "#8b949e",
-              function: "#d2a8ff",
-              type: "#ffa657",
-              operator: "#ff7b72",
-              punctuation: "#c9d1d9",
-              variable: "#c9d1d9",
-              property: "#79c0ff",
-              tag: "#7ee787",
-              attribute: "#79c0ff",
-              embedded: "#c9d1d9",
-            }
-          : {
-              keyword: "#b4232c",
-              string: "#067647",
-              number: "#8f3f0f",
-              constant: "#175cd3",
-              comment: "#667085",
-              function: "#175cd3",
-              type: "#6e3cbc",
-              operator: "#b4232c",
-              punctuation: "#343b45",
-              variable: "#24292f",
-              property: "#175cd3",
-              tag: "#067647",
-              attribute: "#175cd3",
-              embedded: "#24292f",
-            },
+        fontFamily: fonts.monoRegular,
+        fontSize: s(13),
+        lineHeight: s(21),
+        backgroundColor: colors.codeBg,
+        borderColor: colors.line,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: radius.lg,
+        padding: 12,
+        marginTop: 4,
+        marginBottom: 12,
+        syntaxColors: {
+          keyword: syntax.keyword,
+          string: syntax.string,
+          number: syntax.number,
+          constant: syntax.number,
+          comment: syntax.comment,
+          function: syntax.fn,
+          type: syntax.fn,
+          property: syntax.fn,
+          tag: syntax.keyword,
+          attribute: syntax.fn,
+        },
       },
       list: {
         ...base,
-        bulletColor: colors.text,
-        markerColor: colors.text,
+        bulletColor: colors.ink2,
+        markerColor: colors.ink2,
         gapWidth: 8,
         marginLeft: 18,
+        itemSpacing: compact ? 2 : 4,
       },
       blockquote: {
         ...base,
-        color: colors.muted,
-        backgroundColor: colors.surface,
-        borderColor: colors.border,
-        borderWidth: 3,
-        borderRadius: 6,
-        padding: 12,
+        color: colors.ink2,
+        backgroundColor: "transparent",
+        borderColor: colors.lineStrong,
+        borderWidth: 2,
+        gapWidth: 12,
+        padding: 0,
       },
       table: {
         fontFamily: fonts.regular,
-        fontSize: 14,
-        color: colors.text,
-        borderColor: colors.border,
-        borderRadius: 12,
-        headerBackgroundColor: colors.hover,
+        fontSize: s(14),
+        color: colors.ink,
+        borderColor: colors.line,
+        borderRadius: radius.md,
+        headerBackgroundColor: colors.sunken,
         headerFontFamily: fonts.semibold,
         cellPaddingHorizontal: 12,
-        cellPaddingVertical: 9,
+        cellPaddingVertical: 8,
         rowEvenBackgroundColor: colors.canvas,
-        rowOddBackgroundColor: colors.surface,
-      },
-      math: {
-        fontSize: 19,
-        color: colors.text,
-        backgroundColor: "transparent",
-        padding: 10,
+        rowOddBackgroundColor: colors.canvas,
         marginBottom: 12,
       },
-      inlineMath: { color: colors.text },
-      image: { borderRadius: 14, marginBottom: 12 },
+      thematicBreak: {
+        color: colors.line,
+        height: StyleSheet.hairlineWidth,
+        marginTop: 8,
+        marginBottom: 16,
+      },
+      math: {
+        fontSize: s(18),
+        color: colors.ink,
+        backgroundColor: "transparent",
+        padding: 8,
+        marginBottom: 12,
+      },
+      inlineMath: { color: colors.ink },
+      image: { borderRadius: radius.lg, marginBottom: 12 },
       taskList: {
         borderColor: colors.muted,
-        checkedColor: colors.text,
+        checkedColor: colors.ink,
         checkmarkColor: colors.canvas,
-        checkboxSize: 17,
+        checkboxSize: s(16),
+        checkboxBorderRadius: radius.xs,
       },
     };
-  }, [colors, fonts, dark, compact]);
+  }, [theme, compact]);
   return (
     <>
       <EnrichedMarkdownText
         markdown={markdown}
         flavor="github"
         markdownStyle={markdownStyle}
+        maxFontSizeMultiplier={1.8}
         streamingAnimation={streaming}
         streamingConfig={{
           tableMode: "progressive",
@@ -214,14 +200,16 @@ export const Markdown = memo(function Markdown({
         height="large"
       >
         <View style={styles.codeToolbar}>
-          <AppText muted size={13}>
+          <AppText muted size={13} style={{ fontFamily: theme.uiFonts.regular }}>
             {code?.language}
           </AppText>
           <ActionIcon
             icon={Copy}
             label={t("markdown.copyCode")}
             onPress={() => {
-              if (code) void Clipboard.setStringAsync(code.code);
+              if (!code) return;
+              void haptics.tap();
+              void Clipboard.setStringAsync(code.code);
             }}
           />
         </View>
@@ -229,8 +217,8 @@ export const Markdown = memo(function Markdown({
           <ScrollView contentContainerStyle={styles.codeBody}>
             <AppText
               selectable
-              size={14}
-              style={{ fontFamily: fonts.mono, lineHeight: 23 }}
+              size={13.5}
+              style={{ fontFamily: theme.fonts.monoRegular, lineHeight: 22 }}
             >
               {code?.code}
             </AppText>

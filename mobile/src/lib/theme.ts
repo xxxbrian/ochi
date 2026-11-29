@@ -38,13 +38,50 @@ export const fonts = {
   mono: Platform.OS === 'ios' ? 'SFMono-Regular' : 'monospace',
 } as const;
 
-export function resolveTheme({ dark, look = DEFAULT_LOOK }: { dark: boolean; look?: Look }) {
+export function resolveTheme({
+  dark,
+  look = DEFAULT_LOOK,
+  density = 'cozy',
+  textSize = 100,
+}: {
+  dark: boolean;
+  look?: Look;
+  density?: 'compact' | 'cozy' | 'roomy';
+  textSize?: number;
+}) {
   const mode = dark ? 'dark' : 'light';
   const palette = tokens.palettes[mode][look] ?? tokens.palettes[mode][DEFAULT_LOOK];
+  const densityFactor = density === 'compact' ? 0.88 : density === 'roomy' ? 1.12 : 1;
+  const fontScale = Number.isFinite(textSize) ? Math.max(0.85, Math.min(1.25, textSize / 100)) : 1;
+  const scaled = (value: number) => Math.round(value * fontScale * 10) / 10;
+  const spaced = (value: number) => Math.round(value * densityFactor);
+  const uiFonts =
+    palette.type.uiFamily === 'mono'
+      ? { regular: fonts.monoRegular, medium: fonts.monoMedium, semibold: fonts.monoSemibold }
+      : { regular: fonts.regular, medium: fonts.medium, semibold: fonts.semibold };
   return {
     dark,
     look,
+    density,
+    textSize,
+    fontScale,
+    densityFactor,
     ...palette,
+    scaledType: {
+      xs: scaled(palette.type.xs),
+      sm: scaled(palette.type.sm),
+      ui: scaled(palette.type.ui),
+      prose: scaled(palette.type.prose),
+      proseLineHeight: scaled(palette.type.proseLineHeight),
+    },
+    scaledControl: {
+      row: Math.max(36, spaced(palette.control.row)),
+      rowLg: Math.max(44, spaced(palette.control.rowLg)),
+      compact: Math.max(28, spaced(palette.control.compact)),
+      normal: Math.max(36, spaced(palette.control.normal)),
+      touch: Math.max(44, palette.control.touch),
+    },
+    uiFonts,
     fonts,
   };
 }

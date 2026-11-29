@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { cancelAnimation, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import { cancelAnimation, runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import { DEFAULT_LOOK, tokens } from '../lib/theme';
+import { useReducedMotion } from '../lib/reducedMotion';
+
+const modalMotion = tokens.palettes.light[DEFAULT_LOOK].motion;
 
 export function useModalTransition(visible: boolean, { fadeSurface = true, collapseTo }: { fadeSurface?: boolean; collapseTo?: { x: number; y: number } } = {}) {
   const [mounted, setMounted] = useState(visible);
@@ -18,19 +22,19 @@ export function useModalTransition(visible: boolean, { fadeSurface = true, colla
   useEffect(() => {
     const generation = ++lifecycle.current.generation;
     if (visible) {
-      if (collapses) collapse.value = lifecycle.current.mounted && collapse.value > 0 && !reducedMotion ? withTiming(0, { duration: 120 }) : 0;
+      if (collapses) collapse.value = lifecycle.current.mounted && collapse.value > 0 && !reducedMotion ? withTiming(0, { duration: modalMotion.fast }) : 0;
       lifecycle.current.mounted = true;
       setMounted(true);
-      progress.value = reducedMotion ? withTiming(1, { duration: 120 }) : withSpring(1, { stiffness: 300, damping: 26, mass: 0.7, overshootClamping: true });
+      progress.value = reducedMotion ? withTiming(1, { duration: modalMotion.fast }) : withSpring(1, { ...tokens.springs.menu, overshootClamping: true });
     } else if (!lifecycle.current.mounted) {
       progress.value = 0;
       collapse.value = 0;
     } else if (collapses && !reducedMotion) {
-      progress.value = withTiming(0, { duration: 200 });
+      progress.value = withTiming(0, { duration: modalMotion.base });
       // Opaque native material must finish its geometry exit before removal.
-      collapse.value = withTiming(1, { duration: 200 }, (finished) => { if (finished) runOnJS(finishDismiss)(generation); });
+      collapse.value = withTiming(1, { duration: modalMotion.base }, (finished) => { if (finished) runOnJS(finishDismiss)(generation); });
     } else {
-      progress.value = withTiming(0, { duration: reducedMotion && !fadeSurface ? 0 : 130 }, (finished) => { if (finished) runOnJS(finishDismiss)(generation); });
+      progress.value = withTiming(0, { duration: reducedMotion && !fadeSurface ? 0 : modalMotion.fast }, (finished) => { if (finished) runOnJS(finishDismiss)(generation); });
     }
     return () => {
       lifecycle.current.generation++;

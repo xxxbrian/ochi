@@ -1,4 +1,4 @@
-import { errorForDisplay, localizedError, type DisplayError } from "../lib/errors";
+import { errorForDisplay, errorText, localizedError, type DisplayError } from "../lib/errors";
 import { t, useI18n, formatDate, formatNumber, weekdayNames, thinkingLevelLabel } from "../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, View, useWindowDimensions } from "react-native";
@@ -9,8 +9,9 @@ import {
   ChevronRight,
 } from "lucide-react-native";
 import { api } from "../lib/api";
+import { haptics } from "../lib/haptics";
 import type { Project, Schedule, Session } from "../lib/types";
-import { useApp } from "../providers/AppProvider";
+import { useApp, useTheme } from "../providers/AppProvider";
 import {
   scheduleInstant,
   scheduleWallTime,
@@ -19,11 +20,11 @@ import { Sheet } from "../ui/Sheet";
 import {
   AppText,
   Button,
-  ErrorNotice,
   Field,
   SettingRow,
   Surface,
 } from "./ScreenChrome";
+import { ErrorBanner, LoadingDots, uiFont } from "../ui/Primitives";
 import { SessionSearch } from "./SessionSearch";
 import { ScheduleTimePicker } from "./ScheduleTimePicker";
 
@@ -43,7 +44,9 @@ export function TaskEditor({
   useI18n();
   const weekdays = weekdayNames('narrow');
   const weekdayLabels = weekdayNames('long');
-  const { colors, models } = useApp();
+  const { models } = useApp();
+  const { resolvedTheme: theme } = useTheme();
+  const colors = theme.colors;
   const { height } = useWindowDimensions();
   const compact = height < 500;
   const [draft, setDraft] = useState<Partial<Schedule>>({});
@@ -97,7 +100,7 @@ export function TaskEditor({
     setDraft((current) => ({ ...current, ...value }));
   }
   async function save() {
-    if (!draft.name?.trim() || !draft.prompt?.trim()) return;
+    if (busy || !draft.name?.trim() || !draft.prompt?.trim()) return;
     if (draft.recurrence === "weekly" && !draft.weekdays?.length) {
       setError(localizedError("schedule.chooseWeekday"));
       return;
@@ -127,8 +130,10 @@ export function TaskEditor({
           prompt: draft.prompt.trim(),
         }),
       );
+      void haptics.success();
     } catch (reason) {
       setError(errorForDisplay(reason, "error.save"));
+      void haptics.error();
     } finally {
       setBusy(false);
     }
@@ -191,11 +196,10 @@ export function TaskEditor({
   const saveButton = (
     <View style={[styles.footer, compact && { paddingHorizontal: 0 }]}>
       <Button
-        busy={busy}
-        disabled={!draft.name?.trim() || !draft.prompt?.trim()}
+        disabled={busy || !draft.name?.trim() || !draft.prompt?.trim()}
         onPress={() => void save()}
       >
-        {t("common.save")}</Button>
+        {busy ? <LoadingDots color={colors.canvas} size={5} /> : t("common.save")}</Button>
     </View>
   );
   return (
@@ -221,9 +225,9 @@ export function TaskEditor({
             value={draft.prompt ?? ""}
             onChangeText={(prompt) => patch({ prompt })}
           />
-          <AppText muted size={13} style={{ marginBottom: 7 }}>
+          <AppText muted size={theme.scaledType.sm} style={{ marginBottom: theme.space["2"], fontFamily: uiFont(theme) }}>
             {t("schedule.frequency")}</AppText>
-          <View style={[styles.segment, { backgroundColor: colors.hover }]}>
+          <View style={[styles.segment, { backgroundColor: colors.hover, borderRadius: theme.radius.lg }]}>
             {(
               [
                 { value: "once", title: t("schedule.once") },
@@ -234,7 +238,10 @@ export function TaskEditor({
             ).map((item) => (
               <Pressable
                 key={item.value}
+                accessibilityRole="button"
+                accessibilityState={{ selected: draft.recurrence === item.value }}
                 onPress={() => {
+                  if (draft.recurrence !== item.value) void haptics.select();
                   if (item.value === "once" && !draft.once_at) {
                     try {
                       patch({
@@ -253,12 +260,13 @@ export function TaskEditor({
                 }}
                 style={[
                   styles.segmentItem,
+                  { borderRadius: theme.radius.md },
                   draft.recurrence === item.value && {
                     backgroundColor: colors.raised,
                   },
                 ]}
               >
-                <AppText size={14} weight="medium">
+                <AppText size={theme.scaledType.ui + 1} weight="medium" style={{ fontFamily: uiFont(theme, "medium") }}>
                   {item.title}
                 </AppText>
               </Pressable>
@@ -322,28 +330,32 @@ export function TaskEditor({
                   accessibilityState={{
                     selected: draft.weekdays?.includes(index + 1),
                   }}
-                  onPress={() =>
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void haptics.select();
                     patch({
                       weekdays: draft.weekdays?.includes(index + 1)
                         ? draft.weekdays.filter((value) => value !== index + 1)
                         : [...(draft.weekdays ?? []), index + 1],
-                    })
-                  }
+                    });
+                  }}
                   style={[
                     styles.day,
                     {
+                      borderRadius: theme.radius.pill,
                       backgroundColor: draft.weekdays?.includes(index + 1)
-                        ? colors.text
+                        ? colors.ink
                         : colors.hover,
                     },
                   ]}
                 >
                   <AppText
-                    size={14}
+                    size={theme.scaledType.ui + 1}
                     style={{
+                      fontFamily: uiFont(theme),
                       color: draft.weekdays?.includes(index + 1)
                         ? colors.canvas
-                        : colors.text,
+                        : colors.ink,
                     }}
                   >
                     {day}
@@ -353,10 +365,12 @@ export function TaskEditor({
             </View>
           )}
           <Pressable
-            onPress={() => setAdvanced(!advanced)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: advanced }}
+            onPress={() => { void haptics.select(); setAdvanced(!advanced); }}
             style={styles.advanced}
           >
-            <AppText muted size={14}>
+            <AppText muted size={theme.scaledType.ui + 1} style={{ fontFamily: uiFont(theme) }}>
               {t("settings.advanced")}</AppText>
             <ChevronDown
               size={16}
@@ -387,7 +401,7 @@ export function TaskEditor({
                   onPress={() => setChoice("model")}
                 />
                 {model?.reasoning_kind === "budget" ? (
-                  <View style={{ padding: 14 }}>
+                  <View style={{ padding: theme.space["4"] }}>
                     <Field
                       label={t("model.thinkingBudget")}
                       keyboardType="number-pad"
@@ -417,8 +431,9 @@ export function TaskEditor({
                         context_mode: enabled ? "session" : "independent",
                       })
                     }
-                    trackColor={{ false: colors.border, true: colors.text }}
-                    thumbColor={colors.canvas}
+                    trackColor={{ false: colors.lineStrong, true: colors.accent }}
+                    ios_backgroundColor={colors.lineStrong}
+                    thumbColor={draft.context_mode === "session" ? colors.accentInk : colors.raised}
                   />
                 </SettingRow>
                 {draft.context_mode === "session" && (
@@ -437,12 +452,13 @@ export function TaskEditor({
               <Switch
                 value={draft.enabled ?? true}
                 onValueChange={(enabled) => patch({ enabled })}
-                trackColor={{ false: colors.border, true: colors.text }}
-                thumbColor={colors.canvas}
+                trackColor={{ false: colors.lineStrong, true: colors.accent }}
+                ios_backgroundColor={colors.lineStrong}
+                thumbColor={(draft.enabled ?? true) ? colors.accentInk : colors.raised}
               />
             </SettingRow>
           </Surface>
-          <ErrorNotice error={error} />
+          {error ? <ErrorBanner message={errorText(error)} /> : null}
           {compact && saveButton}
         </ScrollView>
         {!compact && saveButton}
@@ -486,7 +502,7 @@ export function TaskEditor({
                 : choice === "model"
                   ? (draft.model_id ?? "")
                   : (draft.effort ?? "")) === item.id && (
-                <Check size={18} color={colors.text} />
+                <Check size={18} color={colors.ink} />
               )}
             </SettingRow>
           ))}
@@ -513,7 +529,8 @@ function DateGrid({
   onChange: (value: string) => void;
 }) {
   useI18n();
-  const { colors } = useApp();
+  const { resolvedTheme: theme } = useTheme();
+  const colors = theme.colors;
   const weekdays = weekdayNames("narrow");
   const [month, setMonth] = useState(() => new Date(`${value}T12:00:00`));
   const days = useMemo(() => {
@@ -540,9 +557,9 @@ function DateGrid({
           }
           style={styles.calendarArrow}
         >
-          <ChevronLeft size={20} color={colors.text} />
+          <ChevronLeft size={20} color={colors.ink} />
         </Pressable>
-        <AppText weight="medium" size={15}>
+        <AppText weight="medium" size={theme.scaledType.ui + 2} style={{ fontFamily: uiFont(theme, "medium") }}>
           {formatDate(month, { year: "numeric", month: "long" })}
         </AppText>
         <Pressable
@@ -553,41 +570,51 @@ function DateGrid({
           }
           style={styles.calendarArrow}
         >
-          <ChevronRight size={20} color={colors.text} />
+          <ChevronRight size={20} color={colors.ink} />
         </Pressable>
       </View>
       <View style={styles.calendarGrid}>
         {weekdays.map((day, index) => (
           <View key={index} style={styles.calendarCell}>
-            <AppText muted size={12}>
+            <AppText muted size={theme.scaledType.xs} style={{ fontFamily: uiFont(theme) }}>
               {day}
             </AppText>
           </View>
         ))}
         {days.map((day, index) => {
+          if (!day) {
+            return <View key={index} style={styles.calendarCell} importantForAccessibility="no" accessibilityElementsHidden />;
+          }
           const key = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+          const selected = key === value;
           return (
             <Pressable
               key={index}
               accessibilityRole="button"
-              accessibilityLabel={day ? formatDate(new Date(month.getFullYear(), month.getMonth(), day), { dateStyle: "full" }) : undefined}
-              accessibilityState={{ selected: key === value, disabled: !day }}
-              disabled={!day}
-              onPress={() => onChange(key)}
-              style={[
-                styles.calendarCell,
-                key === value && {
-                  backgroundColor: colors.text,
-                  borderRadius: 20,
-                },
-              ]}
+              accessibilityLabel={formatDate(new Date(month.getFullYear(), month.getMonth(), day), { dateStyle: "full" })}
+              accessibilityState={{ selected }}
+              onPress={() => {
+                void haptics.select();
+                onChange(key);
+              }}
+              style={styles.calendarCell}
             >
-              <AppText
-                size={14}
-                style={{ color: key === value ? colors.canvas : colors.text }}
+              <View
+                style={[
+                  styles.day,
+                  selected && {
+                    backgroundColor: colors.ink,
+                    borderRadius: theme.radius.pill,
+                  },
+                ]}
               >
-                {day ? formatNumber(day) : ""}
-              </AppText>
+                <AppText
+                  size={theme.scaledType.ui + 1}
+                  style={{ fontFamily: uiFont(theme), fontVariant: ["tabular-nums"], color: selected ? colors.canvas : colors.ink }}
+                >
+                  {formatNumber(day)}
+                </AppText>
+              </View>
             </Pressable>
           );
         })}
@@ -603,14 +630,13 @@ const styles = StyleSheet.create({
   segment: {
     flexDirection: "row",
     padding: 3,
-    borderRadius: 12,
     marginBottom: 10,
   },
   segmentItem: {
     flex: 1,
     alignItems: "center",
-    paddingVertical: 9,
-    borderRadius: 9,
+    justifyContent: "center",
+    minHeight: 36,
   },
   weekdays: {
     width: "100%",
@@ -624,7 +650,6 @@ const styles = StyleSheet.create({
   day: {
     width: 36,
     height: 36,
-    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -641,15 +666,15 @@ const styles = StyleSheet.create({
   },
   calendar: { width: "100%", maxWidth: 400, alignSelf: "center", padding: 14 },
   calendarArrow: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
     alignItems: "center",
     justifyContent: "center",
   },
   calendarGrid: { flexDirection: "row", flexWrap: "wrap" },
   calendarCell: {
     width: "14.2857%",
-    height: 38,
+    height: 44,
     alignItems: "center",
     justifyContent: "center",
   },

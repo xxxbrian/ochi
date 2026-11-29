@@ -1,4 +1,4 @@
-import { errorForDisplay, localizedError, type DisplayError } from "../lib/errors";
+import { errorForDisplay, errorText, localizedError, type DisplayError } from "../lib/errors";
 import { t, useI18n } from "../lib/i18n";
 import { useState } from "react";
 import {
@@ -12,18 +12,21 @@ import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { DEFAULT_API_BASE_URL, getAPIBaseURL, isConfiguredAPIBaseURL } from "../lib/api";
-import { useApp } from "../providers/AppProvider";
+import { haptics } from "../lib/haptics";
+import { useApp, useTheme } from "../providers/AppProvider";
 import { brand } from "../../brand.config";
 import {
   AppText,
   Button,
-  ErrorNotice,
   Field,
 } from "../components/ScreenChrome";
+import { ErrorBanner, LoadingDots, ProgressLine, uiFont } from "../ui/Primitives";
 
 export function LoginScreen() {
   useI18n();
-  const { colors, loading, authError, signIn, language, selectLanguage } = useApp();
+  const { loading, authError, signIn, language, selectLanguage } = useApp();
+  const { resolvedTheme: theme } = useTheme();
+  const colors = theme.colors;
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const compact = height < 500;
@@ -40,12 +43,14 @@ export function LoginScreen() {
       router.replace("/");
     } catch (reason) {
       setError(errorForDisplay(reason, "error.login"));
+      void haptics.error();
     }
   }
   return (
     <View
       style={{ flex: 1, backgroundColor: colors.canvas }}
     >
+      {loading ? <ProgressLine style={{ position: "absolute", top: 0, left: 0, right: 0, zIndex: 1 }} /> : null}
       <KeyboardAwareScrollView
         bottomOffset={16}
         keyboardDismissMode="interactive"
@@ -64,7 +69,7 @@ export function LoginScreen() {
           <AppText
             size={38}
             weight="medium"
-            style={{ letterSpacing: -1.2, marginBottom: compact ? 18 : 36 }}
+            style={{ letterSpacing: -1.2, marginBottom: compact ? theme.space["4"] : theme.space["8"] + 7, fontFamily: uiFont(theme, "medium") }}
           >
             {brand.displayName}
           </AppText>
@@ -88,13 +93,14 @@ export function LoginScreen() {
             returnKeyType="go"
             onSubmitEditing={() => void login()}
           />
-          <ErrorNotice error={error || authError} />
+          {error || authError ? (
+            <ErrorBanner message={errorText(error || authError)} style={{ marginBottom: theme.space["2"] }} />
+          ) : null}
           <Button
-            disabled={!username.trim() || !password || !isConfiguredAPIBaseURL(server)}
-            busy={loading}
+            disabled={loading || !username.trim() || !password || !isConfiguredAPIBaseURL(server)}
             onPress={() => void login()}
           >
-            {t("account.signIn")}</Button>
+            {loading ? <LoadingDots color={colors.canvas} size={5} /> : t("account.signIn")}</Button>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: serverOpen }}
@@ -102,7 +108,7 @@ export function LoginScreen() {
             onPress={() => setServerOpen(!serverOpen)}
             style={styles.serverToggle}
           >
-            <AppText muted size={13}>
+            <AppText muted size={theme.scaledType.sm + 1} style={{ fontFamily: uiFont(theme) }}>
               {t("account.selfHosted")}</AppText>
             {serverOpen ? (
               <ChevronUp size={14} color={colors.muted} />
@@ -122,7 +128,7 @@ export function LoginScreen() {
                 onChangeText={setServer}
                 editable={!loading}
               />
-              <AppText muted size={12}>
+              <AppText muted size={theme.scaledType.xs} style={{ fontFamily: uiFont(theme) }}>
                 {t("account.httpNotice")}</AppText>
               {server.trim() !== DEFAULT_API_BASE_URL && (
                 <Pressable
@@ -135,7 +141,7 @@ export function LoginScreen() {
                   }}
                   style={styles.defaultServer}
                 >
-                  <AppText muted size={13}>{t("account.defaultServer")}</AppText>
+                  <AppText muted size={theme.scaledType.sm + 1} style={{ fontFamily: uiFont(theme) }}>{t("account.defaultServer")}</AppText>
                 </Pressable>
               )}
             </View>
@@ -151,10 +157,10 @@ export function LoginScreen() {
               accessibilityRole="radio"
               accessibilityState={{ checked: language === choice.value }}
               disabled={loading}
-              onPress={() => { setError(""); void selectLanguage(choice.value).catch(() => setError(localizedError("error.save"))); }}
-              style={[styles.language, language === choice.value && { backgroundColor: colors.hover }]}
+              onPress={() => { if (language !== choice.value) void haptics.select(); setError(""); void selectLanguage(choice.value).catch(() => setError(localizedError("error.save"))); }}
+              style={[styles.language, { borderRadius: theme.radius.lg }, language === choice.value && { backgroundColor: colors.hover }]}
             >
-              <AppText muted={language !== choice.value} size={12}>{choice.title}</AppText>
+              <AppText muted={language !== choice.value} size={theme.scaledType.xs} style={{ fontFamily: uiFont(theme, language === choice.value ? "medium" : "regular") }}>{choice.title}</AppText>
             </Pressable>)}
           </View>
         </View>
@@ -179,5 +185,5 @@ const styles = StyleSheet.create({
   },
   defaultServer: { alignSelf: "center", minHeight: 44, justifyContent: "center" },
   languages: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 4, marginTop: 8 },
-  language: { minHeight: 44, justifyContent: "center", paddingHorizontal: 9, borderRadius: 14 },
+  language: { minHeight: 44, justifyContent: "center", paddingHorizontal: 9 },
 });

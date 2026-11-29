@@ -61,6 +61,11 @@ function harness({ platform = 'android', composer = false, preserveKeyboard = tr
       if (!slots[index] || !same(slots[index].dependencies, dependencies)) slots[index] = { callback, dependencies };
       return slots[index].callback;
     },
+    useMemo(factory, dependencies) {
+      const index = cursor++;
+      if (!slots[index] || !same(slots[index].dependencies, dependencies)) slots[index] = { value: factory(), dependencies };
+      return slots[index].value;
+    },
     useEffect(callback, dependencies) {
       const index = cursor++, owner = slots, previous = owner[index];
       if (!previous || !same(previous.dependencies, dependencies)) effects.push(() => { previous?.cleanup?.(); owner[index] = { dependencies, cleanup: callback() }; });
@@ -73,7 +78,9 @@ function harness({ platform = 'android', composer = false, preserveKeyboard = tr
     addListener(name, callback) { const callbacks = listeners.get(name) ?? new Set(); callbacks.add(callback); listeners.set(name, callbacks); return { remove: () => callbacks.delete(callback) }; },
   };
   const reanimated = {
-    __esModule: true, default: { View: 'Animated.View' },
+    __esModule: true, default: { View: 'Animated.View', createAnimatedComponent: (component) => `Animated.${component}` },
+    Easing: { bezier: () => ({}), linear: {} }, interpolateColor: (_value, _input, output) => output[0],
+    withRepeat: (animation) => animation,
     useReducedMotion: () => reducedMotion,
     useAnimatedStyle: (factory) => factory,
     useSharedValue(initial) {
@@ -134,6 +141,12 @@ function harness({ platform = 'android', composer = false, preserveKeyboard = tr
         if (name === './overlayGeometry' || name === '../ui/overlayGeometry') return load('src/ui/overlayGeometry.ts');
         if (name === '../hooks/useKeyboardTop') return load('src/hooks/useKeyboardTop.ts');
         if (name === '../../../shared/speech') return load('../shared/speech.ts');
+        if (name === '../../../shared/conversation/models') return load('../shared/conversation/models.ts');
+        if (name === '../lib/theme') return load('src/lib/theme.ts');
+        if (name.endsWith('.json')) return require(path.resolve(path.dirname(filename), name));
+        if (name === '../lib/haptics') return { haptics: new Proxy({}, { get: () => async () => {} }) };
+        if (name === '../lib/reducedMotion') return { useReducedMotion: () => reducedMotion };
+        if (name === './QueuedTray') return { QueuedTray: 'QueuedTray', QUEUED_ROW_HEIGHT: 44 };
         throw new Error(`Unexpected import ${name} in ${file}`);
       },
     }, { filename });

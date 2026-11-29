@@ -1,36 +1,86 @@
 import { localizedError, errorText, type DisplayError } from "../lib/errors";
-import { t, useI18n } from "../lib/i18n";
+import { useI18n } from "../lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Image, Platform, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Platform, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type ViewStyle } from "react-native";
+import { Image } from "expo-image";
 import {
   Gesture,
   GestureDetector,
   GestureHandlerRootView,
 } from "react-native-gesture-handler";
 import Animated, {
+  Easing,
+  cancelAnimation,
+  runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
+  withRepeat,
   withSpring,
   withTiming,
-  runOnJS,
-  cancelAnimation,
   type SharedValue,
 } from "react-native-reanimated";
 import type { Artifact } from "../lib/types";
-import { fileURL, resourceHeaders, imageSource } from "../lib/api";
+import { imageSource } from "../lib/api";
+import { haptics } from "../lib/haptics";
+import { useReducedMotion } from "../lib/reducedMotion";
+import { resolveTheme } from "../lib/theme";
 import { useTheme } from "../providers/AppProvider";
 
-export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, onDismiss }: {
+/** Above this scale a drag pans the image; at or below it drags page or dismiss. */
+const FIT_SCALE = 1.02;
+const MAX_SCALE = 5;
+
+/**
+ * Owner of the shared loading placeholder: a token-coloured wash that pulses in place.
+ * Static under reduced motion. Never rotates or spins.
+ */
+export function Skeleton({ style, dark }: { style?: StyleProp<ViewStyle>; dark?: boolean }) {
+  const { colors, dark: appDark } = useTheme();
+  const theme = resolveTheme({ dark: dark ?? appDark, look: colors.look });
+  const reducedMotion = useReducedMotion();
+  const pulse = useSharedValue(reducedMotion ? 0.7 : 0.4);
+  const { slower, easeInOut } = theme.motion;
+  useEffect(() => {
+    cancelAnimation(pulse);
+    if (reducedMotion) {
+      pulse.value = 0.7;
+      return;
+    }
+    pulse.value = 0.4;
+    pulse.value = withRepeat(withTiming(1, { duration: slower, easing: Easing.bezier(easeInOut[0], easeInOut[1], easeInOut[2], easeInOut[3]) }), -1, true);
+    return () => cancelAnimation(pulse);
+  }, [reducedMotion, slower, easeInOut, pulse]);
+  const animated = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  return <Animated.View pointerEvents="none" style={[{ backgroundColor: theme.colors.line }, style, animated]} />;
+}
+
+/** The viewer-owned pager: `frac` is the track offset in pages (0 first page, -1 second ...). */
+export type ZoomPaging = {
+  frac: SharedValue<number>;
+  index: number;
+  count: number;
+  onSettle: (index: number) => void;
+};
+
+export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, onDismiss, paging, zoom, onTap, interactive = true }: {
   file: Artifact;
   imageRatio?: number;
   transitionProgress?: SharedValue<number>;
   dragX?: SharedValue<number>;
   dragY?: SharedValue<number>;
   onDismiss?: () => void;
+  /** Present on the active page of a gallery: horizontal drags at fit scale move the pager. */
+  paging?: ZoomPaging;
+  /** Mirrors the live zoom scale for the viewer chrome. */
+  zoom?: SharedValue<number>;
+  onTap?: () => void;
+  /** Neighbouring gallery pages render without gestures. */
+  interactive?: boolean;
 }) {
   useI18n();
-  const { fonts } = useTheme();
+  const { colors } = useTheme();
+  const viewer = resolveTheme({ dark: true, look: colors.look });
   const reducedMotion = useReducedMotion();
   const viewport = useWindowDimensions();
   const [loading, setLoading] = useState(true);
@@ -44,6 +94,9 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
   const dismiss = useCallback(() => onDismissRef.current?.(), []);
+  const onTapRef = useRef(onTap);
+  onTapRef.current = onTap;
+  const tap = useCallback(() => onTapRef.current?.(), []);
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
   const x = useSharedValue(0);
@@ -54,29 +107,36 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
   const rawActive = useSharedValue(false);
   const rawStartX = useSharedValue(0);
   const rawStartY = useSharedValue(0);
+  const rawLastX = useSharedValue(0);
   const rawLastY = useSharedValue(0);
   const rawLastTime = useSharedValue(0);
+  const rawVelocityX = useSharedValue(0);
   const rawVelocityY = useSharedValue(0);
+  // 0 undecided, 1 horizontal (pager), 2 vertical (dismiss drag) for the current one-finger drag at fit scale.
+  const axis = useSharedValue(0);
+  const pageBase = useSharedValue(0);
   const fitRatio = imageRatio ?? ratio;
   const fitWidth = Math.min(size.width, size.height * fitRatio);
   const fitHeight = Math.min(size.height, size.width / fitRatio);
+  const pagerFrac = paging?.frac;
+  const pageIndex = paging?.index ?? 0;
+  const pageCount = paging?.count ?? 1;
+  const settlePage = paging?.onSettle;
+  const { fast } = viewer.motion;
+  const { settle: settleSpring } = viewer.motion.springs;
   useEffect(() => {
     cancelAnimation(scale); cancelAnimation(x); cancelAnimation(y);
     scale.value = 1; savedScale.value = 1;
     x.value = 0; y.value = 0; savedX.value = 0; savedY.value = 0;
-    rawActive.value = false; dismissing.value = false;
+    rawActive.value = false; dismissing.value = false; axis.value = 0;
     if (dragX) { cancelAnimation(dragX); dragX.value = 0; }
     if (dragY) { cancelAnimation(dragY); dragY.value = 0; }
-  }, [viewport.width, viewport.height, scale, savedScale, x, y, savedX, savedY, rawActive, dismissing, dragX, dragY]);
-  useEffect(() => {
-    if (imageRatio || (file.generation?.width && file.generation.height)) return;
-    Image.getSizeWithHeaders(
-      fileURL(file),
-      resourceHeaders(file),
-      (width, height) => setRatio(width / Math.max(1, height)),
-      () => undefined,
-    );
-  }, [file.url, imageRatio]);
+  }, [viewport.width, viewport.height, scale, savedScale, x, y, savedX, savedY, rawActive, dismissing, axis, dragX, dragY]);
+  useAnimatedReaction(
+    () => scale.value,
+    (value) => { if (zoom) zoom.value = value; },
+    [zoom],
+  );
   function bounded(
     value: number,
     extent: number,
@@ -88,39 +148,75 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
     return Math.min(limit, Math.max(-limit, value));
   }
   const gestures = useMemo(() => {
+  function settleTo(target: number) {
+    "worklet";
+    if (!pagerFrac) return;
+    pagerFrac.value = reducedMotion ? withTiming(-target, { duration: fast }) : withSpring(-target, settleSpring);
+  }
   function updatePan(dx: number, dy: number) {
     "worklet";
     if (transitionProgress && transitionProgress.value < 0.98) return;
-    if (scale.value <= 1.01) {
-      if (dragX) dragX.value = dx * 0.65;
-      if (dragY) dragY.value = Math.max(0, dy);
+    if (scale.value <= FIT_SCALE) {
+      if (pagerFrac && pageCount > 1 && axis.value === 0) {
+        const nextAxis = Math.abs(dx) > Math.abs(dy) ? 1 : 2;
+        axis.value = nextAxis;
+        if (nextAxis === 1) {
+          pageBase.value = pagerFrac.value;
+          cancelAnimation(pagerFrac);
+        }
+      }
+      if (axis.value === 1 && pagerFrac) {
+        const raw = pageBase.value + dx / Math.max(1, size.width);
+        const last = -(pageCount - 1);
+        // Rubber-band past the first and last page.
+        pagerFrac.value = raw > 0 ? raw * 0.3 : raw < last ? last + (raw - last) * 0.3 : raw;
+      } else {
+        if (dragX) dragX.value = dx * 0.65;
+        if (dragY) dragY.value = Math.max(0, dy);
+      }
     } else {
       x.value = bounded(savedX.value + dx, fitWidth, size.width, scale.value);
       y.value = bounded(savedY.value + dy, fitHeight, size.height, scale.value);
     }
   }
-  function endPan(velocityY: number) {
+  function endPan(velocityX: number, velocityY: number) {
     "worklet";
-    if (scale.value <= 1.01 && dragY && (dragY.value > 90 || (dragY.value > 20 && velocityY > 800))) {
-      dismissing.value = true;
-      runOnJS(dismiss)();
+    if (scale.value <= FIT_SCALE) {
+      if (axis.value === 1 && pagerFrac && settlePage) {
+        const moved = pagerFrac.value - pageBase.value;
+        let target = pageIndex;
+        if (moved < -0.18 || velocityX < -520) target = pageIndex + 1;
+        else if (moved > 0.18 || velocityX > 520) target = pageIndex - 1;
+        target = Math.max(0, Math.min(pageCount - 1, target));
+        axis.value = 0;
+        settleTo(target);
+        if (target !== pageIndex) runOnJS(settlePage)(target);
+      } else if (dragY && (dragY.value > 90 || (dragY.value > 20 && velocityY > 800))) {
+        dismissing.value = true;
+        runOnJS(dismiss)();
+      }
     }
     savedX.value = x.value;
     savedY.value = y.value;
   }
   function resetPan() {
     "worklet";
+    // A drag cancelled mid-page (second finger, system gesture) must not strand the pager between pages.
+    if (axis.value === 1) settleTo(pageIndex);
+    axis.value = 0;
     rawActive.value = false;
     rawStartX.value = 0;
     rawStartY.value = 0;
+    rawLastX.value = 0;
     rawLastY.value = 0;
     rawLastTime.value = 0;
+    rawVelocityX.value = 0;
     rawVelocityY.value = 0;
     savedX.value = x.value;
     savedY.value = y.value;
     if (!dismissing.value) {
-      if (dragX) dragX.value = reducedMotion ? withTiming(0, { duration: 120 }) : withSpring(0, { stiffness: 310, damping: 28 });
-      if (dragY) dragY.value = reducedMotion ? withTiming(0, { duration: 120 }) : withSpring(0, { stiffness: 310, damping: 28 });
+      if (dragX) dragX.value = reducedMotion ? withTiming(0, { duration: fast }) : withSpring(0, settleSpring);
+      if (dragY) dragY.value = reducedMotion ? withTiming(0, { duration: fast }) : withSpring(0, settleSpring);
     }
   }
   const pinch = Gesture.Pinch()
@@ -129,7 +225,7 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
       if (dragY) dragY.value = 0;
     })
     .onUpdate((event) => {
-      const next = Math.max(1, Math.min(5, savedScale.value * event.scale));
+      const next = Math.max(1, Math.min(MAX_SCALE, savedScale.value * event.scale));
       scale.value = next;
       x.value = bounded(x.value, fitWidth, size.width, next);
       y.value = bounded(y.value, fitHeight, size.height, next);
@@ -145,7 +241,7 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
     .maxPointers(1)
     .onStart(() => { dismissing.value = false; })
     .onUpdate((event) => updatePan(event.translationX, event.translationY))
-    .onEnd((event) => endPan(event.velocityY))
+    .onEnd((event, success) => { if (success) endPan(event.velocityX, event.velocityY); })
     .onFinalize(resetPan);
   // Raw coordinates keep dragging responsive when the tested iOS Simulator omits Pan updates.
   const iosPan = Gesture.Manual()
@@ -156,8 +252,10 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
       rawActive.value = false;
       rawStartX.value = point.absoluteX;
       rawStartY.value = point.absoluteY;
+      rawLastX.value = point.absoluteX;
       rawLastY.value = point.absoluteY;
       rawLastTime.value = Date.now();
+      rawVelocityX.value = 0;
       rawVelocityY.value = 0;
     })
     .onTouchesMove((event, manager) => {
@@ -167,7 +265,11 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
       const dy = point.absoluteY - rawStartY.value;
       const now = Date.now();
       const elapsed = now - rawLastTime.value;
-      if (elapsed > 0) rawVelocityY.value = (point.absoluteY - rawLastY.value) * 1000 / elapsed;
+      if (elapsed > 0) {
+        rawVelocityX.value = (point.absoluteX - rawLastX.value) * 1000 / elapsed;
+        rawVelocityY.value = (point.absoluteY - rawLastY.value) * 1000 / elapsed;
+      }
+      rawLastX.value = point.absoluteX;
       rawLastY.value = point.absoluteY;
       rawLastTime.value = now;
       if (!rawActive.value && dx * dx + dy * dy >= 36) {
@@ -178,8 +280,10 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
     })
     .onTouchesUp((_event, manager) => {
       if (!rawActive.value) { manager.fail(); return; }
-      const velocity = Date.now() - rawLastTime.value < 150 && Number.isFinite(rawVelocityY.value) ? rawVelocityY.value : 0;
-      endPan(velocity);
+      const fresh = Date.now() - rawLastTime.value < 150;
+      const vx = fresh && Number.isFinite(rawVelocityX.value) ? rawVelocityX.value : 0;
+      const vy = fresh && Number.isFinite(rawVelocityY.value) ? rawVelocityY.value : 0;
+      endPan(vx, vy);
       manager.end();
     })
     .onTouchesCancelled((_event, manager) => { manager.fail(); })
@@ -208,12 +312,19 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
               size.height,
               next,
             );
-      scale.value = withSpring(next, { stiffness: 290, damping: 29 });
-      x.value = withSpring(savedX.value, { stiffness: 290, damping: 29 });
-      y.value = withSpring(savedY.value, { stiffness: 290, damping: 29 });
+      scale.value = reducedMotion ? withTiming(next, { duration: fast }) : withSpring(next, settleSpring);
+      x.value = reducedMotion ? withTiming(savedX.value, { duration: fast }) : withSpring(savedX.value, settleSpring);
+      y.value = reducedMotion ? withTiming(savedY.value, { duration: fast }) : withSpring(savedY.value, settleSpring);
+      runOnJS(haptics.select)();
     });
-  return Gesture.Simultaneous(pinch, Platform.OS === "ios" ? iosPan : pan, doubleTap);
-  }, [dragX, dragY, transitionProgress, dismiss, reducedMotion, fitWidth, fitHeight, size.width, size.height, scale, savedScale, x, y, savedX, savedY, dismissing, rawActive, rawStartX, rawStartY, rawLastY, rawLastTime, rawVelocityY]);
+  const singleTap = Gesture.Tap()
+    .numberOfTaps(1)
+    .maxDuration(250)
+    .onEnd((_event, success) => {
+      if (success) runOnJS(tap)();
+    });
+  return Gesture.Simultaneous(pinch, Platform.OS === "ios" ? iosPan : pan, Gesture.Exclusive(doubleTap, singleTap));
+  }, [dragX, dragY, transitionProgress, dismiss, tap, reducedMotion, fast, settleSpring, pagerFrac, pageIndex, pageCount, settlePage, fitWidth, fitHeight, size.width, size.height, scale, savedScale, x, y, savedX, savedY, dismissing, rawActive, rawStartX, rawStartY, rawLastX, rawLastY, rawLastTime, rawVelocityX, rawVelocityY, axis, pageBase]);
   const transform = useAnimatedStyle(() => ({
     transform: [
       { translateX: x.value * (transitionProgress?.value ?? 1) },
@@ -221,6 +332,28 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
       { scale: 1 + (scale.value - 1) * (transitionProgress?.value ?? 1) },
     ],
   }));
+  const label = file.generation?.prompt || file.name;
+  const image = (
+    <Animated.View pointerEvents="none" style={[styles.fill, transform]}>
+      <Image
+        accessibilityLabel={label}
+        source={imageSource(file)}
+        contentFit="contain"
+        transition={reducedMotion ? 0 : fast}
+        onLoad={(event) => {
+          const { width, height } = event.source;
+          if (width > 0 && height > 0) setRatio(width / height);
+          setLoading(false);
+        }}
+        onError={(event) => {
+          setLoading(false);
+          setError(localizedError("error.imageLoad"));
+          console.warn("Ochi image preview load failed", event.error);
+        }}
+        style={styles.fill}
+      />
+    </Animated.View>
+  );
   return (
     <GestureHandlerRootView style={styles.fill}>
       <View
@@ -230,37 +363,20 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
           setSize((current) => current.width === width && current.height === height ? current : { width, height });
         }}
       >
-        {/* Keep the gesture target interactive and untransformed on iOS. */}
-        <GestureDetector gesture={gestures}>
-          <View collapsable={false} style={styles.fill}>
-            <View pointerEvents="none" style={styles.fill}>
-              <Animated.Image
-                accessibilityLabel={file.generation?.prompt || file.name}
-                source={imageSource(file)}
-                resizeMode="contain"
-                onLoadEnd={() => setLoading(false)}
-                onError={(event) => {
-                  setLoading(false);
-                  setError(localizedError("error.imageLoad"));
-                  console.warn(
-                    "Ochi image preview load failed",
-                    event.nativeEvent.error,
-                  );
-                }}
-                style={[styles.fill, transform]}
-              />
-            </View>
+        {interactive ? (
+          // Keep the gesture target interactive and untransformed on iOS.
+          <GestureDetector gesture={gestures}>
+            <View collapsable={false} style={styles.fill}>{image}</View>
+          </GestureDetector>
+        ) : image}
+        {loading && !error && (
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center]}>
+            <Skeleton dark style={{ width: fitWidth, height: fitHeight, borderRadius: viewer.radius.md }} />
           </View>
-        </GestureDetector>
-        {loading && (
-          <ActivityIndicator
-            color="#a5a5a5"
-            style={StyleSheet.absoluteFill}
-          />
         )}
         {error && (
           <View style={[StyleSheet.absoluteFill, { justifyContent: "center" }]}>
-            <Text accessibilityRole="alert" style={{ color: "#ff9999", fontFamily: fonts.regular, fontSize: 14, textAlign: "center" }}>{errorText(error)}</Text>
+            <Text accessibilityRole="alert" style={{ color: viewer.colors.danger, fontFamily: viewer.fonts.regular, fontSize: viewer.type.ui, textAlign: "center" }}>{errorText(error)}</Text>
           </View>
         )}
       </View>
@@ -271,4 +387,5 @@ export function ZoomImage({ file, imageRatio, transitionProgress, dragX, dragY, 
 const styles = StyleSheet.create({
   fill: { flex: 1, width: "100%", height: "100%" },
   viewport: { flex: 1, overflow: "hidden" },
+  center: { alignItems: "center", justifyContent: "center" },
 });

@@ -1,4 +1,5 @@
 const { testI18n } = require('./helpers/i18n.cjs');
+const viewer = require('./helpers/viewer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -42,6 +43,7 @@ function harness(platform = 'ios', drawer = false) {
     },
   };
   hooks.useLayoutEffect = hooks.useEffect;
+  hooks.useMemo = (factory, dependencies) => { const index = cursor++; if (!current[index] || !equal(current[index].dependencies, dependencies)) current[index] = { value: factory(), dependencies }; return current[index].value; };
   const navigation = {
     isFocused: () => focused,
     addListener(name, callback) { listeners.set(name, callback); return () => listeners.delete(name); },
@@ -74,6 +76,10 @@ function harness(platform = 'ios', drawer = false) {
         if (name === 'lucide-react-native') return new Proxy({}, { get: (_target, key) => key });
         if (name === '../lib/api') return { api: { sessionsPage(options, signal) { const request = { options, signal, ...deferred() }; requests.push(request); return request.promise; } } };
         if (name === '../lib/sessionList') return modules.list;
+        if (name === '../lib/haptics' || name === '../lib/reducedMotion') return viewer.viewerImports[name];
+        if (name === '../lib/exportTranscript') return { exportTranscript: async () => {} };
+        if (name === '../../../shared/sessionGroups') return viewer.loadSource('../shared/sessionGroups.ts');
+        if (name === '../ui/Primitives') return viewer.primitivesStub();
         if (name === '../providers/AppProvider') return { useTheme: () => theme, useApp: () => ({ ...theme, user: {}, signOut: async () => {}, invalidateLists() {} }), useSessionList: () => ({ ...snapshot, cache }) };
         if (name === '../../brand.config') return { brand: { displayName: 'Ochi' } };
         if (name === './SessionSearch') return { SessionSearch: 'SessionSearch', sessionDate: (value) => value };
@@ -128,7 +134,7 @@ test('opaque overFullScreen keeps the iOS drawer owner through three searches, p
   for (let iteration = 0; iteration < 3; iteration++) {
     h.open(); await h.settle(); const modal = h.modal; keys.push(modal.key);
     assert.equal(modal.props.presentationStyle, 'overFullScreen'); assert.notEqual(modal.props.transparent, true);
-    assert.equal(modal.props.backdropColor, '#fafafa'); assert.equal(style(find(h.tree, 'View').props.style).flex, 1);
+    assert.equal(modal.props.backdropColor, viewer.theme.resolveTheme({ dark: false }).colors.sidebar); assert.equal(style(find(h.tree, 'View').props.style).flex, 1);
     h.present(); await h.settle(); h.poll(); await h.settle();
     assert.equal(h.modal.props.visible, true); assert.equal(h.nav.canAct(), true);
     if (iteration < 2) {

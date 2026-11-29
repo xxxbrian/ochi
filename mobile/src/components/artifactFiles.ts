@@ -80,7 +80,16 @@ export async function downloadArtifact(file: Artifact, signal?: AbortSignal, opt
   const local = await artifactDestination(file);
   let task: ReturnType<typeof BlobUtil.fetch> | undefined;
   let tooLarge = false;
-  const cancel = () => { void task?.cancel().catch(() => undefined); };
+  const cancel = () => {
+    try {
+      const result = task?.cancel?.() as unknown;
+      if (result && typeof (result as Promise<unknown>).catch === "function") {
+        void (result as Promise<unknown>).catch(() => undefined);
+      }
+    } catch {
+      // Native cancellation rejects the awaited fetch promise; ignore synchronous cancel races.
+    }
+  };
   signal?.addEventListener("abort", cancel);
   try {
     let url = original;

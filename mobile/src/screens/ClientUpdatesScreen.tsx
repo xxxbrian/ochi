@@ -3,6 +3,7 @@ import { Platform, ScrollView, StyleSheet, View } from "react-native";
 import { Download, ExternalLink, RefreshCw, Trash2 } from "lucide-react-native";
 import { t, useI18n, type MessageKey } from "../lib/i18n";
 import { availableAndroidRelease, type ClientUpdateErrorCode } from "../lib/clientUpdates";
+import { resolveTheme } from "../lib/theme";
 import { useTheme } from "../providers/AppProvider";
 import { useClientUpdates } from "../providers/ClientReleaseProvider";
 import { AppText, Button, SettingRow, Surface } from "../components/ScreenChrome";
@@ -16,27 +17,40 @@ const errors: Record<ClientUpdateErrorCode, MessageKey> = {
 
 export function ClientUpdatesScreen() {
   useI18n();
-  const { colors } = useTheme();
+  const theme = useTheme();
+  const { colors } = theme;
+  const resolved = theme.resolvedTheme ?? resolveTheme({ dark: Boolean(theme.dark) });
   const { state, controller } = useClientUpdates();
   const android = Platform.OS === "android";
   const release = availableAndroidRelease(state);
   const busy = state.checking || state.phase === "downloading" || state.phase === "verifying";
   useEffect(() => { void controller.check(true); }, [controller]);
   const percentage = state.total ? Math.min(100, Math.floor(state.received / state.total * 100)) : 0;
+  const cardSurface = {
+    backgroundColor: colors.raised,
+    borderRadius: resolved.radius.panel,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: resolved.colors.line,
+  };
   return (
     <SettingsPage>
       <SettingsHeader title={t("updates.title")} />
       <ScrollView contentContainerStyle={[settingsStyles.content, styles.content]}>
-        <Surface style={{ ...settingsStyles.group, backgroundColor: colors.raised }}>
+        <Surface style={{ ...settingsStyles.group, ...cardSurface }}>
           {android && state.installed && (
             <SettingRow title={t("updates.current")} detail={`${state.installed.versionName} (${state.installed.versionCode})`} />
           )}
-          <SettingRow icon={RefreshCw} title={state.checking ? t("updates.checking") : t("updates.check")}
-            onPress={busy ? undefined : () => void controller.check(true)} last />
+          <SettingRow
+            icon={RefreshCw}
+            title={t("updates.check")}
+            detail={state.checking ? t("updates.checking") : undefined}
+            onPress={busy ? undefined : () => void controller.check(true)}
+            last
+          />
         </Surface>
         {state.error && <AppText accessibilityRole="alert" size={14} style={{ color: colors.error }}>{t(errors[state.error])}</AppText>}
         {android ? release ? (
-          <Surface style={{ ...styles.card, backgroundColor: colors.raised }}>
+          <Surface style={{ ...styles.card, ...cardSurface }}>
             <View style={styles.heading}>
               <Download size={23} color={colors.text} />
               <View style={styles.grow}>
@@ -49,7 +63,7 @@ export function ClientUpdatesScreen() {
               <>
                 <AppText muted size={14}>{t("updates.downloading", { progress: percentage })}</AppText>
                 <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percentage }}
-                  style={[styles.track, { backgroundColor: colors.hover }]}>
+                  style={[styles.track, { backgroundColor: colors.hover, borderRadius: resolved.radius.xs }]}>
                   <View style={[styles.progress, { backgroundColor: colors.text, width: `${percentage}%` }]} />
                 </View>
                 <Button secondary onPress={controller.cancel}>{t("common.cancel")}</Button>
@@ -81,7 +95,7 @@ export function ClientUpdatesScreen() {
           </Surface>
         ) : state.checked && <AppText muted size={14}>{state.releases?.android ? t("updates.upToDate") : t("updates.notPublished")}</AppText>
           : state.releases?.ios ? (
-            <Surface style={{ ...styles.card, backgroundColor: colors.raised }}>
+            <Surface style={{ ...styles.card, ...cardSurface }}>
               <AppText size={14}>{t("updates.iosHint")}</AppText>
               <SettingRow icon={ExternalLink} title={t("updates.openIOS")} onPress={() => void controller.openIOS()} last />
             </Surface>
@@ -93,9 +107,9 @@ export function ClientUpdatesScreen() {
 
 const styles = StyleSheet.create({
   content: { gap: 16 },
-  card: { padding: 18, borderRadius: 22, gap: 16 },
+  card: { padding: 18, gap: 16 },
   heading: { flexDirection: "row", alignItems: "center", gap: 12 },
   grow: { flex: 1 },
-  track: { height: 4, borderRadius: 2, overflow: "hidden" },
+  track: { height: 4, overflow: "hidden" },
   progress: { height: "100%" },
 });

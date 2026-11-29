@@ -5,6 +5,7 @@ const React = require("react");
 const { create, act } = require("react-test-renderer");
 const { createLoader } = require("../../shared/conversation/test-loader.cjs");
 const { testI18n } = require("./helpers/i18n.cjs");
+const viewer = require("./helpers/viewer.cjs");
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const root = path.resolve(__dirname, "../..");
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -56,11 +57,19 @@ function fixture(screen = "ChatScreen") {
       useKeyboardState: (selector) => selector({ isVisible: true }),
       useKeyboardContext: () => ({ reanimated: { height: { value: 0 } } }),
     },
-    "react-native-reanimated": { __esModule: true, default: { View: "ReanimatedView" }, useAnimatedStyle: () => ({}), useReducedMotion: () => true },
+    "react-native-reanimated": { ...viewer.reanimatedStub, interpolate: () => 0, interpolateColor: (_v, _i, out) => out[0] },
+    "react-native-gesture-handler": { GestureDetector: ({ children }) => children, Gesture: { Pan: () => new Proxy({}, { get: (_t, key, self) => () => self }) } },
+    [path.join(root, "mobile/src/lib/exportTranscript.ts")]: { exportTranscript: async () => {} },
+    [path.join(root, "mobile/src/components/EmptyChat.tsx")]: { EmptyChat: "EmptyChat" },
+    [path.join(root, "mobile/src/components/ComputerEmbed.tsx")]: { ComputerEmbed: "ComputerEmbed" },
     [path.join(root, "mobile/src/lib/i18n.ts")]: testI18n.native,
     [path.join(root, "mobile/src/lib/errors.ts")]: { errorForDisplay: (value) => value, localizedError: (value) => new Error(value) },
+    [path.join(root, "mobile/src/lib/haptics.ts")]: viewer.viewerImports["../lib/haptics"],
+    [path.join(root, "mobile/src/lib/reducedMotion.ts")]: { useReducedMotion: () => true },
+    [path.join(root, "mobile/src/lib/sessionList.ts")]: { sessionActivity: () => null },
+    [path.join(root, "mobile/src/ui/Primitives.tsx")]: viewer.primitivesStub(),
     [path.join(root, "mobile/src/lib/api.ts")]: { api, isActiveStatus: () => false, getAPIBaseURL: () => "https://example.invalid" },
-    [path.join(root, "mobile/src/providers/AppProvider.tsx")]: { useApp: () => app },
+    [path.join(root, "mobile/src/providers/AppProvider.tsx")]: { useApp: () => ({ ...viewer.appTheme(), ...app }), useTheme: () => viewer.appTheme(), useSessionList: () => ({ page: null, cache: { updateSession() {} } }) },
     [path.join(root, "mobile/src/hooks/useSessionChat.ts")]: { useSessionChat: () => chat },
     [path.join(root, "mobile/src/hooks/useChatSpeech.ts")]: {
       useChatSpeech: (...args) => { calls.speech.push(args); return { dictation: { enabled: args[3] } }; },

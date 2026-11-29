@@ -1,10 +1,11 @@
 import { t, useI18n } from "../lib/i18n";
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dimensions, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useGenericKeyboardHandler, useKeyboardContext } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 import { useTheme } from '../providers/AppProvider';
+import { resolveTheme } from '../lib/theme';
 import { IconButton } from './IconButton';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useModalTransition } from './useModalTransition';
@@ -16,7 +17,10 @@ export function Sheet({ visible, onClose, onShow, title, children, height = 'lar
   height?: number | 'full' | 'large';
 }) {
   useI18n();
-  const { colors, fonts } = useTheme();
+  const theme = useTheme();
+  const { colors } = theme;
+  const resolved = theme.resolvedTheme ?? resolveTheme({ dark: Boolean(theme.dark) });
+  const { radius } = resolved;
   const viewport = useWindowDimensions();
   const screen = Dimensions.get('screen');
   const geometry = `${screen.width}:${screen.height}`;
@@ -25,8 +29,15 @@ export function Sheet({ visible, onClose, onShow, title, children, height = 'lar
   const windowHeight = modalSize.geometry === geometry ? modalSize.height : screen.height;
   const compact = screen.width > screen.height;
   const { reanimated } = useKeyboardContext();
-  const keyboardHeight = useSharedValue(Math.max(0, -reanimated.height.value));
-  const keyboardProgress = useSharedValue(reanimated.progress.value);
+  const reanimatedRef = useRef(reanimated);
+  reanimatedRef.current = reanimated;
+  const keyboardHeight = useSharedValue(0);
+  const keyboardProgress = useSharedValue(0);
+  useEffect(() => {
+    if (!visible) return;
+    keyboardHeight.value = Math.max(0, -reanimatedRef.current.height.value);
+    keyboardProgress.value = reanimatedRef.current.progress.value;
+  }, [visible, keyboardHeight, keyboardProgress]);
   // Modal keyboard callbacks provide live native frames, including Android Dialogs.
   useGenericKeyboardHandler({
     onStart: (event) => {
@@ -65,13 +76,13 @@ export function Sheet({ visible, onClose, onShow, title, children, height = 'lar
         if (width > 0 && height > 0) setModalSize((current) => current.geometry === geometry && current.width === width && current.height === height ? current : { geometry, width, height });
       }}>
         {/* The backdrop must not shrink or move with the keyboard. */}
-        <Animated.View style={[StyleSheet.absoluteFill, motion.backdrop]}><Pressable style={[StyleSheet.absoluteFill, { backgroundColor: '#00000050' }]} onPress={onClose} accessibilityLabel={t("common.close")} /></Animated.View>
+        <Animated.View style={[StyleSheet.absoluteFill, motion.backdrop]}><Pressable style={[StyleSheet.absoluteFill, { backgroundColor: resolved.colors.scrim }]} onPress={onClose} accessibilityLabel={t("common.close")} /></Animated.View>
         <Animated.View pointerEvents="box-none" style={[styles.avoiding, { paddingTop: insets.top + 8, paddingLeft: insets.left, paddingRight: insets.right }, avoidance]}>
-          <Animated.View style={[styles.sheet, { backgroundColor: colors.surface }, size, safeArea, motion.surface]}>
-            <View style={[styles.handleArea, compact && { height: 12 }]}><View style={[styles.handle, { backgroundColor: colors.muted }]} /></View>
+          <Animated.View style={[styles.sheet, { backgroundColor: colors.surface, borderTopLeftRadius: radius.dialog, borderTopRightRadius: radius.dialog }, size, safeArea, motion.surface]}>
+            <View style={[styles.handleArea, compact && { height: 12 }]}><View style={[styles.handle, { backgroundColor: colors.muted, borderRadius: radius.pill }]} /></View>
             <View style={[styles.header, compact && { minHeight: 44 }]}>
               <View style={styles.spacer} />
-              {title && <Text numberOfLines={1} style={[styles.title, { color: colors.text, fontFamily: fonts.semibold }]}>{title}</Text>}
+              {title && <Text numberOfLines={1} style={[styles.title, { color: colors.text, fontFamily: resolved.uiFonts.semibold, fontSize: Math.round(17 * resolved.fontScale * 10) / 10 }]}>{title}</Text>}
               <IconButton icon={X} label={t("common.close")} onPress={onClose} variant="glass" size={40} iconSize={20} />
             </View>
             <View style={styles.body}>{motion.mounted && children}</View>
@@ -81,4 +92,4 @@ export function Sheet({ visible, onClose, onShow, title, children, height = 'lar
     </Modal>
   );
 }
-const styles = StyleSheet.create({ root: { flex: 1 }, avoiding: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'flex-end' }, sheet: { width: '100%', maxWidth: 680, alignSelf: 'center', borderTopLeftRadius: 30, borderTopRightRadius: 30, overflow: 'hidden' }, handleArea: { height: 20, flexShrink: 0, justifyContent: 'center', alignItems: 'center' }, handle: { width: 34, height: 4, borderRadius: 3, opacity: 0.45 }, header: { minHeight: 52, flexShrink: 0, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }, spacer: { width: 40 }, title: { flex: 1, textAlign: 'center', fontSize: 17 }, body: { flex: 1, minHeight: 0 } });
+const styles = StyleSheet.create({ root: { flex: 1 }, avoiding: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, justifyContent: 'flex-end' }, sheet: { width: '100%', maxWidth: 680, alignSelf: 'center', overflow: 'hidden' }, handleArea: { height: 20, flexShrink: 0, justifyContent: 'center', alignItems: 'center' }, handle: { width: 34, height: 4, opacity: 0.45 }, header: { minHeight: 52, flexShrink: 0, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }, spacer: { width: 40 }, title: { flex: 1, textAlign: 'center' }, body: { flex: 1, minHeight: 0 } });

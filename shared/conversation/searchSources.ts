@@ -52,18 +52,19 @@ export function parseSearchOutput(step: Step, maxResults = 60): SearchOutput | n
     const record = output as Record<string, unknown>;
     const results: SearchResult[] = [];
     const seen = new Set<string>();
-    for (const item of output.results.slice(0, maxResults)) {
+    for (const item of output.results) {
       if (!item || typeof item !== "object") continue;
       const row = item as Record<string, unknown>;
       const url = publicWebUrl(row.url);
       if (!url || seen.has(url)) continue;
       seen.add(url);
       results.push({
-        title: textArgument(row, ["title"]) || new URL(url).hostname,
+        title: textArgument(row, ["title"]) || website(url)?.host || new URL(url).hostname,
         url,
         description: typeof row.description === "string" ? row.description : undefined,
         published_at: typeof row.published_at === "string" ? row.published_at : undefined,
       });
+      if (results.length >= maxResults) break;
     }
     return { query: textArgument(record, ["query"]) || textArgument(step.arguments, ["query"]), results };
   } catch {

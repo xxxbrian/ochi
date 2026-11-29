@@ -1,382 +1,258 @@
-import { isToolFailure, toolNeedsUser } from "../../../shared/conversation/projection";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, View, type NativeScrollEvent, type ScrollViewInstance } from "react-native";
+import type { ProcessEntry, Step } from "../lib/types";
 import { computerQueueProgress } from "../../../shared/conversation/computerQueue";
-import { computerQueueLabel } from "../../../shared/i18n/process";
-import { t, useI18n, type MessageKey } from "../lib/i18n";
-import { memo, useMemo, useState } from "react";
-import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, View } from "react-native";
-import { Brain, ChevronDown, ChevronRight, FileText, Globe, Monitor, Terminal, Wrench, type LucideIcon } from "lucide-react-native";
-import type { Artifact, Step } from "../lib/types";
-import { imageSource } from "../lib/api";
-import { searchResults, stepTarget, website, type SearchResult } from "../lib/processTimeline";
-import { useTheme } from "../providers/AppProvider";
+import { formatReasoningText, isToolFailure, toolNeedsUser } from "../../../shared/conversation/projection";
+import type { EntryClock, EntryTime } from "../../../shared/conversation/entryClock";
+import { formatStepDuration, lastMatching, stepFamilies, stepState, toolInfo, toolSubject, type ToolFamily } from "../../../shared/conversation/tools";
+import { computerQueueLabel, formatProcessElapsed, processT } from "../../../shared/i18n/process";
+import { t, useI18n } from "../lib/i18n";
+import { haptics } from "../lib/haptics";
+import { EdgeFade, uiFont, useTokens } from "../ui/Primitives";
 import { AppText } from "./ScreenChrome";
 import { Markdown } from "./Markdown";
-import { ArtifactCards } from "./Artifacts";
 import { ComputerQueueDetails } from "./ComputerQueueDetails";
+import { Appear, Disclosure, RollingLabel } from "./ProcessBars";
+import { FamilyChip, ProcessToolTile, RowWash } from "./ProcessToolTile";
+import { ToolBody } from "./ProcessToolBodies";
 
-const names: Record<string, [MessageKey, LucideIcon]> = {
-  exec: ["process.runCode", Terminal],
-  files_read: ["process.readFile", FileText],
-  files_write: ["process.writeFile", FileText],
-  files_list: ["process.listFiles", FileText],
-  files_copy: ["process.transferFile", FileText],
-  computer_queue: ["process.computerQueue", Monitor],
-  computer_release: ["process.releaseComputer", Monitor],
-  publish_file: ["process.publishFile", FileText],
-  web_search: ["process.search", Globe],
-  web_fetch: ["process.readPage", Globe],
-  request_user_input: ["status.waitingReply", Wrench],
-  request_computer_permission: ["process.requestComputer", Monitor],
-  memory_search: ["process.findMemory", Brain],
-  memory_save: ["process.saveMemory", Brain],
-  memory_delete: ["process.deleteMemory", Brain],
-  schedule_create: ["process.createTask", Wrench],
-  schedule_update: ["process.updateTask", Wrench],
-  schedule_list: ["process.listTasks", Wrench],
-  generate_image: ["process.generateImage", FileText],
-};
-function info(step: Step): [string, LucideIcon] {
-  const named = names[step.name];
-  if (named) return [t(named[0]), named[1]];
-  return (
-    (step.name.startsWith("browser_")
-      ? [t("process.browse"), Globe]
-      : step.name.startsWith("computer_")
-        ? [t("process.useComputer"), Monitor]
-        : step.name.startsWith("mcp_")
-          ? [step.name.replace(/^mcp_/, "").replace(/_/g, " "), Wrench]
-          : step.name.startsWith("skills_")
-            ? [t("process.useSkill"), Wrench]
-            : [step.name.replace(/_/g, " "), Wrench])
-  );
-}
-function text(
-  object: Record<string, unknown> | null | undefined,
-  keys: string[],
-): string {
-  for (const key of keys)
-    if (typeof object?.[key] === "string" && (object[key] as string).trim())
-      return object[key] as string;
-  return "";
-}
+/* One owner for process rows: a tool step, a group of executed steps, a thinking row and an interim reply inside a
+   folded rail. Rows read shared presentation (tools.ts, processRows.ts) and keep their own disclosure in the caller's
+   store, so a recycled or regrouped row reopens exactly as the reader left it. */
 
 export type StepExpansion = { open: boolean; technical: boolean };
+const collapsedStep: StepExpansion = { open: false, technical: false };
 
-export const StepRow = memo(function StepRow({ step, expansion, onExpansionChange }: {
+export type RowDisclosure = {
+  /** Steps' body/technical state, keyed by step id. */
+  stepExpansion: Record<string, StepExpansion>;
+  onStepExpansionChange: (id: string, expansion: StepExpansion) => void;
+  /** Group/reasoning open state, keyed by row id; undefined means "follow the automatic policy". */
+  rowOpen: Record<string, boolean | undefined>;
+  onRowOpenChange: (id: string, open: boolean) => void;
+};
+
+/** Shared props of every bounded scroller in the process area (they must never take the composer's keyboard). */
+export const nestedScrollProps = {
+  nestedScrollEnabled: true,
+  directionalLockEnabled: true,
+  keyboardShouldPersistTaps: "always",
+  keyboardDismissMode: "none",
+} as const;
+
+// ---- durations -------------------------------------------------------------------------------------------------------
+
+function StepDuration({ step, time }: { step: Step; time?: EntryTime }) {
+  const theme = useTokens();
+  const running = step.status === "running";
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!running || !time) return;
+    const timer = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [running, time]);
+  const ms = running ? (time ? now - time.t0 : null) : step.duration_ms ?? (time?.t1 !== undefined ? time.t1 - time.t0 : null);
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return null;
+  return (
+    <AppText size={theme.type.xs} style={{ color: theme.colors.subtle, fontFamily: uiFont(theme), fontVariant: ["tabular-nums"] }}>
+      {formatStepDuration(ms)}
+    </AppText>
+  );
+}
+
+// ---- tool step -------------------------------------------------------------------------------------------------------
+
+export const StepRow = memo(function StepRow({ step, expansion, onExpansionChange, time, enter = false, maxHeight }: {
   step: Step;
   expansion?: StepExpansion;
   onExpansionChange?: (id: string, expansion: StepExpansion) => void;
+  time?: EntryTime;
+  enter?: boolean;
+  maxHeight?: number;
 }) {
   useI18n();
-  const { colors, fonts } = useTheme();
-  const [localExpansion, setLocalExpansion] = useState<StepExpansion>({ open: false, technical: false });
-  const currentExpansion = expansion ?? localExpansion;
-  const { open, technical } = currentExpansion;
-  function changeExpansion(change: Partial<StepExpansion>) {
-    const next = { ...currentExpansion, ...change };
-    if (!expansion) setLocalExpansion(next);
+  const theme = useTokens();
+  const [local, setLocal] = useState<StepExpansion>(collapsedStep);
+  const current = expansion ?? local;
+  const change = (patch: Partial<StepExpansion>) => {
+    const next = { ...current, ...patch };
+    if (!expansion) setLocal(next);
     onExpansionChange?.(step.id, next);
-  }
-  const [toolLabel, Icon] = info(step);
+  };
+  const info = toolInfo(step.name);
   const queue = computerQueueProgress(step);
-  const label = queue ? computerQueueLabel(queue) : toolLabel;
-  const search = useMemo(() => searchResults(step), [step.name, step.output, step.arguments]);
-  const target = search?.query || stepTarget(step);
-  const result = useMemo<Record<string, unknown> | null>(() => {
-    if (!open || !step.output) return null;
-    try {
-      const parsed: unknown = JSON.parse(step.output);
-      if (parsed && typeof parsed === "object")
-        return Array.isArray(parsed)
-          ? { results: parsed }
-          : (parsed as Record<string, unknown>);
-    } catch {
-      /* Plain command output remains plain text. */
-    }
-    return null;
-  }, [open, step.output]);
-  const stdout = result
-    ? text(result, [
-        "stdout",
-        "output",
-        "content",
-        "text",
-        "message",
-        "instructions",
-      ])
-    : (step.output ?? "");
-  const stderr = result ? text(result, ["stderr", "error"]) : "";
-  const collection =
-    result?.files ??
-    result?.entries ??
-    result?.results ??
-    result?.tabs ??
-    result?.sources ??
-    result?.memories ??
-    result?.skills;
-  const url = text(result, ["url"]);
-  const title = text(result, ["title", "name"]);
-  const deliveredArtifact =
-    result?.artifact && typeof result.artifact === "object"
-      ? (result.artifact as Artifact)
-      : null;
+  const state = stepState(step);
+  const running = state === "running";
+  const needsUser = toolNeedsUser(step);
+  const failed = isToolFailure(step);
+  const label = queue ? computerQueueLabel(queue) : running ? info.running : info.label;
+  const subject = queue ? "" : toolSubject(step);
   return (
-    <View collapsable={false} style={styles.step}>
-      <View style={styles.stepRail}>
-        {step.status === "running" ? (
-          <ActivityIndicator size="small" color={colors.muted} />
-        ) : (
-          <Icon
-            size={16}
-            color={isToolFailure(step) ? colors.error : colors.muted}
-            strokeWidth={1.7}
-          />
-        )}
-      </View>
-      <View style={{ flex: 1 }}>
+    <Appear animate={enter}>
+      <View collapsable={false} style={styles.step}>
+        <RowWash active={running} />
         <Pressable
-          onPress={() => changeExpansion({ open: !open })}
+          onPress={() => { void haptics.tap(); change({ open: !current.open }); }}
           accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
-          style={styles.stepHeader}
+          accessibilityState={{ expanded: current.open }}
+          style={[styles.stepHeader, { gap: theme.space["2"], minHeight: theme.control.touch }]}
         >
-          <View style={{ flex: 1 }}>
-            <View style={styles.heading}>
-              <AppText size={13}>{label}</AppText>
-              {toolNeedsUser(step) && <AppText size={11} style={{ color: colors.muted }}>{t("process.needsUser")}</AppText>}
-              {isToolFailure(step) && (
-                <AppText size={11} style={{ color: colors.error }}>{t("common.failed")}</AppText>
-              )}
+          <View style={styles.tileSlot}><ProcessToolTile family={info.kind} state={state} name={step.name} /></View>
+          <View style={styles.stepText}>
+            <View style={[styles.heading, { gap: theme.space["2"] }]}>
+              <AppText size={theme.type.ui} numberOfLines={1} style={{ flexShrink: 1, color: running ? theme.colors.ink : theme.colors.ink2, fontFamily: uiFont(theme, "medium") }}>{label}</AppText>
+              {needsUser ? <AppText size={theme.type.xs} style={{ color: theme.colors.warnInk }}>{t("process.needsUser")}</AppText> : null}
+              {failed ? <AppText size={theme.type.xs} style={{ color: theme.colors.danger }}>{t("common.failed")}</AppText> : null}
             </View>
-            {queue && <ComputerQueueDetails progress={queue} live={step.status === "running"} />}
-            {!queue && target && (
-              <AppText muted size={12} numberOfLines={1}>
-                {target}
+            {queue ? <ComputerQueueDetails progress={queue} live={step.status === "running"} /> : null}
+            {subject ? (
+              <AppText size={theme.type.xs} numberOfLines={1} ellipsizeMode="middle" style={{ color: theme.colors.muted, fontFamily: theme.fonts.monoRegular }}>
+                {subject}
               </AppText>
-            )}
-            {search && <SearchSummary results={search.results} />}
+            ) : null}
           </View>
-          {open ? (
-            <ChevronDown size={14} color={colors.muted} />
-          ) : (
-            <ChevronRight size={14} color={colors.subtle} />
-          )}
+          <StepDuration step={step} time={time} />
+          <Disclosure open={current.open} size={12} />
         </Pressable>
-        {open && (
-          <View
-            style={[styles.stepOutput, { backgroundColor: colors.surface }]}
-          >
-            {step.screenshot && (
-              <Image
-                source={imageSource(step.screenshot)}
-                style={{ width: "100%", height: 160, borderRadius: 8 }}
-                resizeMode="contain"
-              />
-            )}
-            {step.name === "files_write" &&
-              typeof step.arguments?.content === "string" && (
-                <Markdown
-                  compact
-                  content={
-                    /\.md$/i.test(target)
-                      ? step.arguments.content
-                      : `\`\`\`\n${step.arguments.content.slice(0, 18000)}\n\`\`\``
-                  }
-                />
-              )}
-            {search ? (
-              <SearchLinks results={search.results} />
-            ) : deliveredArtifact ? (
-              <ArtifactCards files={[deliveredArtifact]} />
-            ) : step.name === "publish_file" &&
-              result &&
-              typeof result.url === "string" ? (
-              <ArtifactCards files={[result as unknown as Artifact]} />
-            ) : (
-              <>
-                {url && (
-                  <Pressable
-                    onPress={() => {
-                      if (/^https?:/.test(url)) void Linking.openURL(url);
-                    }}
-                  >
-                    <AppText size={14} weight="medium">
-                      {title || url}
-                    </AppText>
-                    <AppText muted size={12} numberOfLines={2}>
-                      {url}
-                    </AppText>
-                  </Pressable>
-                )}
-                {Array.isArray(collection) &&
-                  collection.slice(0, 40).map((item, index) => {
-                    const row =
-                      item && typeof item === "object"
-                        ? (item as Record<string, unknown>)
-                        : { name: String(item) };
-                    return (
-                      <View key={index} style={styles.resultRow}>
-                        <FileText size={14} color={colors.muted} />
-                        <View style={{ flex: 1 }}>
-                          <AppText size={13}>
-                            {text(row, [
-                              "title",
-                              "name",
-                              "path",
-                              "content",
-                              "text",
-                              "url",
-                            ])}
-                          </AppText>
-                          {typeof row.description === "string" && (
-                            <AppText muted size={12}>
-                              {row.description}
-                            </AppText>
-                          )}
-                        </View>
-                      </View>
-                    );
-                  })}
-                {stdout && (!queue || queue.status === "acquired") && (
-                  <AppText
-                    selectable
-                    size={12}
-                    style={{ fontFamily: fonts.mono, lineHeight: 20 }}
-                  >
-                    {stdout.slice(0, 24000)}
-                  </AppText>
-                )}
-                {stderr && (
-                  <AppText
-                    selectable
-                    size={12}
-                    style={{ color: colors.error, fontFamily: fonts.mono }}
-                  >
-                    {stderr.slice(0, 12000)}
-                  </AppText>
-                )}
-                {typeof result?.exit_code === "number" && (
-                  <AppText muted size={12}>
-                    {t("process.exit")}{result.exit_code}
-                  </AppText>
-                )}
-              </>
-            )}
-            <Pressable
-              onPress={() => changeExpansion({ technical: !technical })}
-              style={{ paddingVertical: 4 }}
-            >
-              <AppText muted size={12}>
-                {technical ? t("process.hideTechnical") : t("process.technical")}
-              </AppText>
-            </Pressable>
-            {technical && (
-              <AppText selectable size={11} style={{ fontFamily: fonts.mono }}>
-                {JSON.stringify(
-                  { arguments: step.arguments, result: result ?? step.output },
-                  null,
-                  2,
-                ).slice(0, 24000)}
-              </AppText>
-            )}
+        {current.open ? (
+          <View style={[styles.stepBody, { paddingLeft: 22 + theme.space["2"] }]}>
+            <ToolBody step={step} family={info.kind} queue={queue} needsUser={needsUser} failed={failed}
+              technical={current.technical} onTechnicalChange={(technical) => change({ technical })} maxHeight={maxHeight} />
           </View>
-        )}
+        ) : null}
       </View>
-    </View>
+    </Appear>
   );
 });
 
-const SiteIcon = memo(function SiteIcon({ url }: { url: string }) {
-  const { colors } = useTheme();
-  const site = website(url);
-  const [failed, setFailed] = useState(false);
-  return (
-    <View style={[styles.siteIcon, { backgroundColor: colors.hover }]} accessibilityElementsHidden>
-      {site?.favicon && !failed ? (
-        <Image
-          // Website icons never use the API's authenticated image source.
-          source={{ uri: site.favicon }}
-          onError={() => setFailed(true)}
-          style={styles.favicon}
-          resizeMode="contain"
-        />
-      ) : (
-        <AppText muted size={10} weight="medium">{site?.host.slice(0, 1).toUpperCase() || "·"}</AppText>
-      )}
-    </View>
-  );
-});
+// ---- group -----------------------------------------------------------------------------------------------------------
 
-const SearchSummary = memo(function SearchSummary({ results }: { results: SearchResult[] }) {
+export const ToolGroupRow = memo(function ToolGroupRow({ id, entries, live, peek, enter, clock, maxHeight, ...disclosure }: {
+  id: string; entries: ProcessEntry[]; live: boolean; peek: boolean; enter: boolean; clock: EntryClock; maxHeight?: number;
+} & RowDisclosure) {
   useI18n();
-  const sites = useMemo(() => {
-    const seen = new Set<string>();
-    return results.filter((result) => {
-      const host = website(result.url)?.host;
-      if (!host || seen.has(host)) return false;
-      seen.add(host);
-      return true;
-    }).slice(0, 5);
-  }, [results]);
+  const theme = useTokens();
+  const steps = useMemo(() => entries.flatMap((entry) => entry.step ? [entry.step] : []), [entries]);
+  const running = live ? lastMatching(steps, (step) => step.status === "running") : undefined;
+  const chosen = disclosure.rowOpen[id];
+  // A new step joining the group must not fold the detail the reader already opened inside it.
+  const open = chosen ?? (steps.some((step) => disclosure.stepExpansion[step.id]?.open) || (peek && Boolean(running)));
+  const newestOnly = chosen === undefined && peek;
+  const families: ToolFamily[] = stepFamilies(steps, Infinity);
+  const label = running ? processT("process.group.running", { count: steps.length }) : processT("process.group.done", { count: steps.length });
+  const visible = newestOnly ? entries.slice(-1) : entries;
   return (
-    <View style={styles.searchSummary}>
-      <View style={styles.siteStack}>
-        {sites.map((site) => <SiteIcon key={website(site.url)?.host} url={site.url} />)}
-      </View>
-      <AppText muted size={11}>{results.length ? t("search.resultCount", { count: results.length }) : t("search.noResults")}</AppText>
-    </View>
-  );
-});
-
-const SearchLinks = memo(function SearchLinks({ results }: { results: SearchResult[] }) {
-  useI18n();
-  const { colors } = useTheme();
-  return (
-    <View style={styles.searchLinks}>
-      {results.length === 0 && <AppText muted size={12}>{t("search.noResults")}</AppText>}
-      {results.map((result) => (
+    <Appear animate={enter}>
+      <View collapsable={false} style={styles.step}>
+        <RowWash active={Boolean(running)} />
         <Pressable
-          key={result.url}
-          accessibilityRole="link"
-          onPress={() => void Linking.openURL(result.url).catch(() => undefined)}
-          style={({ pressed }) => [styles.searchLink, pressed && { backgroundColor: colors.hover }]}
+          onPress={() => { void haptics.tap(); disclosure.onRowOpenChange(id, !open); }}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={{ expanded: open }}
+          style={[styles.stepHeader, { gap: theme.space["2"], minHeight: theme.control.touch }]}
         >
-          <SiteIcon url={result.url} />
-          <View style={{ flex: 1, gap: 2 }}>
-            <AppText muted size={11} numberOfLines={1}>{website(result.url)?.host}</AppText>
-            <AppText size={13} numberOfLines={2}>{result.title}</AppText>
-            {result.description && <AppText muted size={12} numberOfLines={3}>{result.description}</AppText>}
-            {result.publishedAt && <AppText muted size={11}>{result.publishedAt}</AppText>}
+          <View style={styles.tileSlot}><ProcessToolTile family="group" state={running ? "running" : "done"} /></View>
+          <View style={styles.stepText}>
+            <AppText size={theme.type.ui} numberOfLines={1} style={{ color: running ? theme.colors.ink : theme.colors.ink2, fontFamily: uiFont(theme, "medium") }}>{label}</AppText>
+            {running ? (
+              <AppText size={theme.type.xs} numberOfLines={1} ellipsizeMode="middle" style={{ color: theme.colors.muted, fontFamily: theme.fonts.monoRegular }}>
+                {toolSubject(running) || toolInfo(running.name).running}
+              </AppText>
+            ) : !open ? (
+              <View style={[styles.heading, { gap: 4, paddingTop: 2 }]}>
+                {families.slice(0, 4).map((family) => <FamilyChip key={family} family={family} />)}
+                {families.length > 4 ? <AppText size={theme.type.xs} style={{ color: theme.colors.subtle, fontVariant: ["tabular-nums"] }}>{`+${families.length - 4}`}</AppText> : null}
+              </View>
+            ) : null}
           </View>
+          <Disclosure open={open} size={12} />
         </Pressable>
-      ))}
-    </View>
+        {open ? (
+          <View style={[styles.groupBody, { borderLeftColor: theme.colors.line, marginLeft: 10, paddingLeft: theme.space["2"] }]}>
+            <ScrollView {...nestedScrollProps} style={{ maxHeight: Math.min(360, maxHeight ?? 360), flexGrow: 0 }}>
+              {visible.map((entry) => entry.step ? (
+                <StepRow key={entry.id} step={entry.step} time={clock.times.get(entry.id)} enter={!clock.initial.has(entry.id)} maxHeight={maxHeight}
+                  expansion={disclosure.stepExpansion[entry.step.id] ?? collapsedStep} onExpansionChange={disclosure.onStepExpansionChange} />
+              ) : null)}
+            </ScrollView>
+          </View>
+        ) : null}
+      </View>
+    </Appear>
+  );
+});
+
+// ---- thinking --------------------------------------------------------------------------------------------------------
+
+export const ThinkingRow = memo(function ThinkingRow({ entry, active, time, enter, maxHeight }: {
+  entry: ProcessEntry; active: boolean; time?: EntryTime; enter: boolean; maxHeight?: number;
+}) {
+  useI18n();
+  const theme = useTokens();
+  const reasoning = entry.reasoning;
+  const content = reasoning ? formatReasoningText(reasoning.text) : "";
+  const streaming = active && Boolean(reasoning && !reasoning.done);
+  const lineHeight = Math.round(theme.type.sm * 1.62);
+  const liveHeight = lineHeight * 5 + 4;
+  const scroll = useRef<ScrollViewInstance>(null);
+  const pinned = useRef(true);
+  if (!content.trim()) return null;
+  const duration = time?.t1 !== undefined ? formatProcessElapsed(time.t1 - time.t0) : "";
+  const label = streaming ? processT("process.thinking") : duration ? processT("process.thoughtFor", { duration }) : processT("process.thought");
+  const onScroll = (event: NativeScrollEvent) => {
+    pinned.current = event.contentSize.height - event.contentOffset.y - event.layoutMeasurement.height <= 12;
+  };
+  return (
+    <Appear animate={enter}>
+      <View collapsable={false} style={styles.step}>
+        <View style={[styles.stepHeader, { gap: theme.space["2"], minHeight: theme.control.row }]}>
+          <View style={styles.tileSlot}><ProcessToolTile family="reasoning" state={streaming ? "running" : "done"} name="" /></View>
+          <RollingLabel id={streaming ? "thinking" : "thought"} height={lineHeight}>
+            <AppText size={theme.type.ui} style={{ color: streaming ? theme.colors.ink : theme.colors.ink2, fontFamily: uiFont(theme, "medium") }}>{label}</AppText>
+          </RollingLabel>
+        </View>
+        <View style={[styles.thinkBox, { marginLeft: 10, paddingLeft: theme.space["3"], borderLeftColor: streaming ? theme.colors.accentLine : theme.colors.lineStrong }]}>
+          <ScrollView
+            ref={scroll}
+            {...nestedScrollProps}
+            style={streaming ? { height: liveHeight, maxHeight: Math.min(liveHeight, maxHeight ?? liveHeight), flexGrow: 0 } : { maxHeight: Math.min(340, maxHeight ?? 340), flexGrow: 0 }}
+            scrollEventThrottle={32}
+            onScroll={(event) => onScroll(event.nativeEvent)}
+            onContentSizeChange={() => { if (streaming && pinned.current) scroll.current?.scrollToEnd({ animated: false }); }}
+            showsVerticalScrollIndicator={!streaming}
+          >
+            <Markdown compact content={content} streaming={streaming} />
+          </ScrollView>
+          {streaming ? <EdgeFade edge="top" height={Math.round(liveHeight * 0.38)} /> : null}
+        </View>
+      </View>
+    </Appear>
+  );
+});
+
+// ---- interim reply inside a folded rail ------------------------------------------------------------------------------
+
+export const ProgressRow = memo(function ProgressRow({ entry, enter }: { entry: ProcessEntry; enter: boolean }) {
+  const theme = useTokens();
+  if (!entry.text?.trim()) return null;
+  return (
+    <Appear animate={enter}>
+      <View collapsable={false} style={[styles.progress, { marginLeft: 10, paddingLeft: theme.space["3"], borderLeftColor: theme.colors.line }]}>
+        <Markdown compact content={entry.text} />
+      </View>
+    </Appear>
   );
 });
 
 const styles = StyleSheet.create({
-  step: { flexDirection: "row", gap: 8 },
-  stepRail: { width: 18, paddingTop: 11, alignItems: "center" },
-  heading: { flexDirection: "row", alignItems: "center", gap: 8 },
-  stepHeader: {
-    minHeight: 42,
-    flexDirection: "row",
-    gap: 8,
-    alignItems: "center",
-    paddingVertical: 5,
-  },
-  stepOutput: {
-    padding: 10,
-    borderRadius: 9,
-    marginTop: 2,
-    marginBottom: 4,
-    gap: 7,
-  },
-  resultRow: { flexDirection: "row", gap: 8, alignItems: "flex-start" },
-  siteIcon: { width: 20, height: 20, borderRadius: 5, alignItems: "center", justifyContent: "center" },
-  favicon: { width: 14, height: 14 },
-  searchSummary: { flexDirection: "row", alignItems: "center", gap: 7, paddingTop: 4 },
-  siteStack: { flexDirection: "row", gap: 3 },
-  searchLinks: { gap: 4 },
-  searchLink: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 7, paddingHorizontal: 2, borderRadius: 6 },
+  step: { position: "relative" },
+  stepHeader: { flexDirection: "row", alignItems: "center", paddingVertical: 4, paddingRight: 4 },
+  tileSlot: { width: 26, height: 26, alignItems: "center", justifyContent: "center" },
+  stepText: { flex: 1, minWidth: 0, justifyContent: "center" },
+  heading: { flexDirection: "row", alignItems: "center" },
+  stepBody: { paddingRight: 2 },
+  groupBody: { borderLeftWidth: StyleSheet.hairlineWidth },
+  thinkBox: { borderLeftWidth: 2, marginBottom: 6, position: "relative" },
+  progress: { borderLeftWidth: StyleSheet.hairlineWidth, paddingVertical: 2, marginBottom: 4 },
 });

@@ -1,4 +1,5 @@
 const { testI18n } = require('./helpers/i18n.cjs');
+const viewer = require('./helpers/viewer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -17,7 +18,7 @@ function harness(file, name, props, { width = 393, height = 852, insets = { top:
   let keyboardHandler;
   const keyboard = { height: { value: -keyboardHeight }, progress: { value: keyboardHeight > 0 ? 1 : 0 } };
   const keyboardCalls = [];
-  const theme = { fonts: { medium: 'medium', regular: 'regular', semibold: 'semibold' }, colors: { surface: '#fff', text: '#111', muted: '#777' } };
+  const theme = { ...viewer.appTheme(), fonts: { medium: 'medium', regular: 'regular', semibold: 'semibold' }, colors: { surface: '#fff', text: '#111', muted: '#777' } };
   const navigation = { setParams() {}, isFocused: () => true };
   const chat = { messages: [], pending: [], session: { id: 'test', title: 'Test' }, refresh() {} };
   const instructions = { items: [] };
@@ -62,8 +63,8 @@ function harness(file, name, props, { width = 393, height = 852, insets = { top:
       }
       return item.current;
     },
-    withTiming: (target, _options, callback) => ({ animation: true, target, callback }), withSpring: (target) => ({ animation: true, target }), cancelAnimation() {},
-    Easing: { out: (value) => value, cubic: 'cubic' },
+    withTiming: (target, _options, callback) => ({ animation: true, target, callback }), withSpring: (target) => ({ animation: true, target }), withDelay: (_delay, animation) => animation, withRepeat: (animation) => animation, cancelAnimation() {}, useAnimatedReaction() {}, interpolate: (_v, _i, out) => out[0], interpolateColor: (_v, _i, out) => out[0],
+    Easing: { out: (value) => value, cubic: 'cubic', bezier: () => 'bezier' },
   };
   const chain = () => new Proxy({}, { get: (_target, method) => method === 'then' ? undefined : () => chain() });
   function load(relative) {
@@ -82,7 +83,7 @@ function harness(file, name, props, { width = 393, height = 852, insets = { top:
         if (imported === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
         if (imported === 'react-native') return {
           ...Object.fromEntries(['View', 'Text', 'Image', 'Modal', 'ScrollView', 'Pressable', 'ActivityIndicator'].map((name) => [name, name])),
-          Platform: { OS: platform }, Dimensions: { get: () => dimensions }, Keyboard: { dismiss() { keyboardCalls.push('dismiss'); } }, useWindowDimensions: () => dimensions,
+          Platform: { OS: platform }, AccessibilityInfo: { isScreenReaderEnabled: async () => false, addEventListener: () => ({ remove() {} }) }, Dimensions: { get: () => dimensions }, Keyboard: { dismiss() { keyboardCalls.push('dismiss'); } }, useWindowDimensions: () => dimensions,
           Animated: nativeAnimated, PanResponder: { create: () => ({ panHandlers: {} }) },
           StyleSheet: { create: (value) => value, absoluteFill: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }, hairlineWidth: 0.5 },
         };
@@ -90,17 +91,21 @@ function harness(file, name, props, { width = 393, height = 852, insets = { top:
         if (imported === 'react-native-gesture-handler') return { GestureDetector: 'GestureDetector', GestureHandlerRootView: 'GestureHandlerRootView', Gesture: new Proxy({}, { get: () => chain }) };
         if (imported === 'react-native-safe-area-context') return { SafeAreaListener: 'SafeAreaListener', useSafeAreaInsets: () => insets };
         if (imported === 'react-native-keyboard-controller') return { KeyboardAvoidingView: 'KeyboardAvoidingView', useKeyboardState: (select) => select({ isVisible: keyboard.height.value < 0 }), useGenericKeyboardHandler(handler) { keyboardHandler = handler; }, useKeyboardContext: () => ({ reanimated: keyboard }) };
-        if (imported === '../providers/AppProvider') return { useTheme: () => theme, useApp: () => app };
+        if (imported === '../providers/AppProvider') return { useTheme: () => theme, useApp: () => app, useSessionList: () => ({ page: null, cache: { updateSession() {} } }) };
         if (imported === 'expo-router') return { router: {}, useNavigation: () => navigation, useIsFocused: () => true };
         if (imported === '../hooks/useSessionChat') return { useSessionChat: () => ({ ...chat, instructions }) };
         if (imported === '../hooks/useChatSpeech') return { useChatSpeech: () => ({}) };
         if (imported === '../hooks/useRunInstructions') return { useRunInstructions: () => instructions };
         if (imported === '../hooks/useDrawerNavigation') return { useDrawerNavigation: () => ({ canHandleInput: () => true }) };
-        if (imported === '../lib/haptics') return { selectionHaptic() {} };
+        if (imported === '../lib/haptics') return { selectionHaptic() {}, ...viewer.viewerImports['../lib/haptics'] };
+        if (imported in viewer.viewerImports) return viewer.viewerImports[imported];
+        if (imported === '../lib/exportTranscript') return { exportTranscript: async () => {} };
+        if (imported === '../ui/Primitives') return viewer.primitivesStub();
+        if (imported === 'expo-file-system/legacy') return { EncodingType: { Base64: 'base64' }, readAsStringAsync: async () => '' };
         if (imported === '../../brand.config') return { brand: { displayName: 'Ochi' } };
         if (imported === '../lib/api' && file.endsWith('ChatScreen.tsx')) return { isActiveStatus: () => false, api: {}, getAPIBaseURL: () => 'https://example.invalid' };
         if (imported === '../lib/api') return { fileURL: () => '/image', resourceHeaders: () => ({}), imageSource: () => ({ uri: '/image' }) };
-        if (imported === './artifactFiles') return { fileSize: () => '100KB', shareArtifact: async () => {} };
+        if (imported === './artifactFiles') return { fileSize: () => '100KB', shareArtifact: async () => {}, downloadArtifact: async () => ({ uri: 'file:///cache/image', dispose: async () => {} }) };
         if (imported === '../ui/overlayGeometry' || imported === './overlayGeometry') return load('src/ui/overlayGeometry.ts');
         if (imported === './useModalTransition') return { useModalTransition: () => ({ mounted: true, backdrop: {}, surface: {} }) };
         if (['expo-status-bar', 'lucide-react-native', '../ui/IconButton', './IconButton', './ZoomImage', './AnchoredMenu', '../ui/GlassSurface', '../ui/AnchoredMenu', '../ui/Sheet', '../ui/SessionTitleDialog'].includes(imported) || imported.startsWith('../components/')) return new Proxy({}, { get: (_target, key) => key });

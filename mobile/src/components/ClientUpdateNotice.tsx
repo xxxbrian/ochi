@@ -11,7 +11,7 @@ import { AppText } from "./ScreenChrome";
 
 export function ClientUpdateNotice() {
   useI18n();
-  const { user, colors } = useApp();
+  const { user, colors, resolvedTheme } = useApp();
   const { state, controller } = useClientUpdates();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
@@ -24,7 +24,7 @@ export function ClientUpdateNotice() {
       top: insets.top + (height < 500 ? 48 : 58),
       left: insets.left + 12, right: insets.right + 12,
     }]}>
-      <View style={[styles.notice, { backgroundColor: colors.raised, borderColor: colors.border }]}>
+      <View style={[styles.notice, { backgroundColor: colors.raised, borderColor: colors.border, borderRadius: resolvedTheme.radius.lg }]}>
         <Pressable accessibilityRole="button" onPress={() => router.push("/settings/updates")} style={styles.body}>
           <Download size={19} color={colors.text} />
           <View style={styles.copy}>
@@ -42,7 +42,7 @@ export function ClientUpdateNotice() {
 
 const styles = StyleSheet.create({
   position: { position: "absolute", zIndex: 20, alignItems: "center" },
-  notice: { width: "100%", maxWidth: 440, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center" },
+  notice: { width: "100%", maxWidth: 440, borderWidth: StyleSheet.hairlineWidth, flexDirection: "row", alignItems: "center" },
   body: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, padding: 14 },
   copy: { flex: 1, gap: 2 },
   close: { width: 44, minHeight: 48, alignItems: "center", justifyContent: "center" },

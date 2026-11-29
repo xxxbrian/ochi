@@ -1,54 +1,34 @@
-import { projectRun } from "../../../shared/conversation/projection";
-import { isCompletedStep, isExecutedStep, latestComputerQueue } from "../../../shared/conversation/computerQueue";
-import { computerQueueLabel } from "../../../shared/i18n/process";
-import { t, useI18n, type MessageKey } from "../lib/i18n";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  ActivityIndicator,
-  LayoutAnimation,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-  type NativeScrollEvent,
-  type ScrollViewInstance,
-  useWindowDimensions,
-} from "react-native";
-import {
-  ArrowDown,
-  Check,
-  CircleAlert,
-  FileText,
-  Globe,
-  Monitor,
-  Square,
-  Terminal,
-  Wrench,
-  type LucideIcon,
-} from "lucide-react-native";
+import { Pressable, ScrollView, StyleSheet, View, type NativeScrollEvent, type ScrollViewInstance } from "react-native";
+import { ArrowDown, Check, CircleAlert, Hourglass, MonitorPlay, Square } from "lucide-react-native";
+import { projectRun } from "../../../shared/conversation/projection";
+import { isLiveRunStatus } from "../../../shared/conversation/events";
+import { planTranscript, stabiliseTranscript, type TranscriptItem } from "../../../shared/conversation/transcriptPlan";
+import { describeHeader, type HeaderModel, type HeaderState } from "../../../shared/conversation/processHeader";
+import { groupProcessEntries, processHasContent } from "../../../shared/conversation/processRows";
+import { stepFamilies } from "../../../shared/conversation/tools";
+import { blockTimeRange, createEntryClock, updateEntryClock, type EntryClock } from "../../../shared/conversation/entryClock";
+import { formatProcessElapsed, processElapsedMilliseconds } from "../../../shared/conversation/timing";
+import { t, useI18n } from "../lib/i18n";
 import type { Artifact, ProcessEntry, Snapshot } from "../lib/types";
-import { isActiveStatus, userFacingRunError } from "../lib/api";
-import {
-  detailLabel,
-  formatReasoningText,
-  timelineSegments,
-  processNearBottom,
-  processPanelLimit,
-  processRows,
-  stepTarget,
-  type ProcessRow,
-  type ToolFamily,
-} from "../lib/processTimeline";
-import { useTheme } from "../providers/AppProvider";
+import { userFacingRunError } from "../lib/api";
+import { processNearBottom, processPanelLimit } from "../lib/processTimeline";
+import { haptics } from "../lib/haptics";
+import { announce, ErrorBanner, uiFont, useTokens } from "../ui/Primitives";
 import { AppText } from "./ScreenChrome";
-import { Markdown } from "./Markdown";
-import { StepRow, type StepExpansion } from "./ActivityStep";
-import { ProcessElapsed } from "./ProcessElapsed";
 import { ArtifactMarkdown } from "./ArtifactMarkdown";
-import { ActivityDisclosure, ActivityStatusText, OchiActivityMark, useReducedMotion } from "./OchiActivityMark";
 import { ComputerQueueDetails } from "./ComputerQueueDetails";
+import { Disclosure, Pop, ProcessBars, RollingLabel } from "./ProcessBars";
+import { FamilyChip } from "./ProcessToolTile";
+import { nestedScrollProps, ProgressRow, StepRow, ThinkingRow, ToolGroupRow, type RowDisclosure, type StepExpansion } from "./ActivityStep";
 
 export { StepRow } from "./ActivityStep";
+export type { StepExpansion } from "./ActivityStep";
+
+/* A run's transcript on native: interim replies as prose, every stretch of thinking and tool calls as its own process
+   block, and — once a completed run has its answer — one folded block above that answer (shared transcriptPlan).
+   Each block owns a header (bars + rolling phase label while live, "Processed · N tool calls" when settled) and a
+   disclosure whose automatic policy opens while working and closes 0.7s after completion, unless the reader chose. */
 
 export function runLabel(snapshot: Snapshot) {
   if (snapshot.status === "completed") return t("status.completed");
@@ -80,6 +60,10 @@ export function runLabel(snapshot: Snapshot) {
 
 type ReadingChange = (reading: boolean, interaction?: boolean) => void;
 
+const AUTO_COLLAPSE_MS = 700;
+const STRIP_LIMIT = 2;
+const announced = new Set(["completed", "failed", "interrupted", "cancelled", "waiting_user", "waiting_resource"]);
+
 export const Activity = memo(function Activity({
   snapshot,
   defaultExpanded = false,
@@ -87,6 +71,9 @@ export const Activity = memo(function Activity({
   onReadingChange,
   readingTranscript = false,
   onViewAnswer,
+  onOpenComputer,
+  disclosure,
+  onDisclosureChange,
 }: {
   snapshot: Snapshot;
   defaultExpanded?: boolean;
@@ -94,245 +81,372 @@ export const Activity = memo(function Activity({
   onReadingChange?: ReadingChange;
   readingTranscript?: boolean;
   onViewAnswer?: (offset: number) => void;
+  /** Opens the live Computer view; shown as a pill while a computer step runs. */
+  onOpenComputer?: () => void;
+  /** Optional external owner of block/group disclosure (survives list recycling); keyed by block or row id. */
+  disclosure?: Record<string, boolean | undefined>;
+  onDisclosureChange?: (id: string, open: boolean | undefined) => void;
 }) {
   useI18n();
-  const { colors } = useTheme();
-  const reducedMotion = useReducedMotion();
+  const status = snapshot.status;
+  const completed = status === "completed";
+  const live = isLiveRunStatus(status);
   const view = useMemo(() => projectRun(snapshot), [snapshot]);
-  const completed = snapshot.status === "completed";
-  const active = isActiveStatus(snapshot.status);
-  const working = snapshot.status === "running";
-  const [open, setOpen] = useState(defaultExpanded);
-  const [openGroup, setOpenGroup] = useState<string | null>(() => defaultExpanded
-    ? view.plan.rows.find((row) => row.kind === "process")?.id ?? null : null);
+  const entries = view.entries;
+
+  // Reading retention: an explicit reading choice made before completion holds the unfolded layout.
   const [manualReading, setManualReading] = useState(defaultExpanded);
   const [heldAtCompletion, setHeldAtCompletion] = useState(false);
-  const [finishedLayout, setFinishedLayout] = useState(completed);
   const wasCompleted = useRef(completed);
-  const answerOffset = useRef(0);
-  const answerRequested = useRef(false);
-  const [stepExpansion, setStepExpansion] = useState<Record<string, StepExpansion>>({});
-  const changeStepExpansion = useCallback((id: string, next: StepExpansion) => {
-    setStepExpansion((previous) => previous[id]?.open === next.open && previous[id]?.technical === next.technical
-      ? previous : { ...previous, [id]: next });
-  }, []);
-  const timeline = view.entries;
-  const segments = useMemo(() => timelineSegments(timeline), [timeline]);
-  const history = useMemo(() => timeline.filter((entry) => !entry.final), [timeline]);
-  const hasHistory = view.plan.hasWork;
-  const firstFinal = timeline.find((entry) => entry.kind === "progress" && entry.final && entry.text?.trim())?.id;
-  const canFold = view.plan.canRollUp;
-  // Lock in an explicit reading choice before removing earlier native views.
   const retainHistory = heldAtCompletion || (completed && !wasCompleted.current && (manualReading || readingTranscript));
   useEffect(() => {
-    if (completed && !wasCompleted.current) {
-      setHeldAtCompletion(manualReading || readingTranscript);
-      if (!manualReading && !readingTranscript && !reducedMotion) LayoutAnimation.configureNext({
-        duration: 220, update: { type: "easeInEaseOut" }, delete: { type: "easeInEaseOut", property: "opacity" },
-      });
-      setFinishedLayout(true);
-    }
+    if (completed && !wasCompleted.current) setHeldAtCompletion(manualReading || readingTranscript);
     wasCompleted.current = completed;
-  }, [completed, manualReading, readingTranscript, reducedMotion]);
+  }, [completed, manualReading, readingTranscript]);
+
+  const plan = useMemo(() => planTranscript(entries, status), [entries, status]);
+  // Held: keep each block and interim reply where it was (no fold, no live tail) until the reader asks for the answer.
+  const layout = useMemo(() => retainHistory ? planTranscript(entries, undefined) : plan, [entries, plan, retainHistory]);
+  const known = useRef(new Map<string, TranscriptItem>());
+  const items = useMemo(() => stabiliseTranscript(layout.items, known.current), [layout.items]);
+  useEffect(() => { known.current = new Map(items.map((item) => [item.key, item])); }, [items]);
+  const canFold = plan.canRollUp;
+
+  // One clock per run, so a row keeps its timing when the plan regroups it into another block.
+  const clockRef = useRef<EntryClock | null>(null);
+  const clock = useMemo(() => {
+    clockRef.current ??= createEntryClock(entries);
+    return updateEntryClock(clockRef.current, entries);
+  }, [entries]);
+
+  // Disclosure store: blocks and groups (external when provided) and step bodies.
+  const [ownDisclosure, setOwnDisclosure] = useState<Record<string, boolean | undefined>>({});
+  const rowOpen = disclosure ?? ownDisclosure;
+  const setRowOpen = useCallback((id: string, open: boolean | undefined) => {
+    setOwnDisclosure((previous) => previous[id] === open ? previous : { ...previous, [id]: open });
+    onDisclosureChange?.(id, open);
+  }, [onDisclosureChange]);
+  const [stepExpansion, setStepExpansion] = useState<Record<string, StepExpansion>>({});
+  const changeStepExpansion = useCallback((id: string, next: StepExpansion) => {
+    setStepExpansion((previous) => previous[id]?.open === next.open && previous[id]?.technical === next.technical ? previous : { ...previous, [id]: next });
+  }, []);
+  const onRowOpenChange = useCallback((id: string, open: boolean) => {
+    setRowOpen(id, open);
+    setManualReading(open);
+    onReadingChange?.(open, open);
+  }, [onReadingChange, setRowOpen]);
+  const rowDisclosure: RowDisclosure = useMemo(() => ({ stepExpansion, onStepExpansionChange: changeStepExpansion, rowOpen, onRowOpenChange }),
+    [changeStepExpansion, onRowOpenChange, rowOpen, stepExpansion]);
+
   const onDetailReading = useCallback<ReadingChange>((reading, interaction) => {
     if (interaction) setManualReading(true);
     onReadingChange?.(reading, interaction);
   }, [onReadingChange]);
-  const collapse = canFold && finishedLayout && hasHistory && !retainHistory;
-  const executedSteps = view.steps.filter(isExecutedStep);
-  const completedSteps = view.steps.filter(isCompletedStep).length;
-  const queue = snapshot.status === "waiting_resource" ? latestComputerQueue(timeline) : null;
-  const label = queue ? computerQueueLabel(queue) : runLabel(snapshot);
-  function toggleHistory() {
-    const next = !open;
-    setOpen(next);
-    setManualReading(next);
-    onReadingChange?.(next, next);
-  }
-  function viewAnswer() {
-    if (!reducedMotion) LayoutAnimation.configureNext({ duration: 220, update: { type: "easeInEaseOut" } });
+
+  // Major status transitions are announced once; history mounts silently.
+  const lastStatus = useRef(status);
+  useEffect(() => {
+    if (lastStatus.current === status) return;
+    lastStatus.current = status;
+    if (announced.has(status)) announce(runLabel(snapshot));
+  }, [snapshot, status]);
+
+  const answerOffset = useRef(0);
+  const answerRequested = useRef(false);
+  const firstAnswer = plan.answers[0]?.id;
+  const viewAnswer = useCallback(() => {
+    void haptics.tap();
     setHeldAtCompletion(false);
     setManualReading(false);
-    setOpen(false);
-    setOpenGroup(null);
+    for (const [id, open] of Object.entries(rowOpen)) if (open !== undefined) setRowOpen(id, undefined);
     onReadingChange?.(false);
     answerRequested.current = true;
     onViewAnswer?.(answerOffset.current);
-  }
+  }, [onReadingChange, onViewAnswer, rowOpen, setRowOpen]);
+
+  const primary = [...items].reverse().find((item) => item.kind === "process")?.key;
+  const firstBlock = items.find((item) => item.kind === "process")?.key;
+  const failureMessage = snapshot.error || snapshot.error_code || status === "failed" || status === "interrupted"
+    ? userFacingRunError(snapshot.error, Boolean(snapshot.artifacts?.length), snapshot.error_code) : "";
+  const maxHeight = processPanelLimit(availableHeight);
+
   return (
     <View style={styles.activity}>
-      {(active || hasHistory || snapshot.error || !completed) && <View style={styles.headerRow}>
-        <Pressable
-          disabled={!hasHistory || !canFold || retainHistory}
-          onPress={toggleHistory}
-          accessibilityRole={hasHistory && canFold ? "button" : undefined}
-          accessibilityState={hasHistory && canFold ? { expanded: open || retainHistory } : undefined}
-          accessibilityLabel={label}
-          style={styles.activityHeader}
-        >
-          {active ? <OchiActivityMark working={working} /> : completed
-            ? <Check size={16} color={colors.muted} /> : snapshot.status === "cancelled"
-              ? <Square size={14} color={colors.muted} /> : <CircleAlert size={16} color={colors.error} />}
-          <ActivityStatusText working={working}>{label}</ActivityStatusText>
-          {queue ? <ComputerQueueDetails progress={queue} live={active} /> : executedSteps.length > 0 && <AppText muted size={12}>{completed ? t("process.steps", { count: completedSteps }) : `· ${t("process.completedSteps", { count: completedSteps })}`}</AppText>}
-          {!queue && <ProcessElapsed createdAt={snapshot.created_at} updatedAt={snapshot.updated_at} active={active} />}
-          {hasHistory && canFold && !retainHistory && <ActivityDisclosure color={colors.subtle} open={open} />}
-        </Pressable>
-        {canFold && retainHistory && <Pressable accessibilityRole="button" accessibilityLabel={t("process.viewAnswer")} onPress={viewAnswer} style={styles.answerLink}>
-          <AppText muted size={12}>{t("process.viewAnswer")}</AppText><ArrowDown size={12} color={colors.muted} />
-        </Pressable>}
-      </View>}
-      {collapse && open && <ProcessViewport maxHeight={processPanelLimit(availableHeight)} onReadingChange={onDetailReading}>
-        {processRows(history).map((row) => <ProcessRowView key={row.id} row={row} active={false} stepExpansion={stepExpansion} onStepExpansionChange={changeStepExpansion} />)}
-      </ProcessViewport>}
-      {segments.map((segment) => segment.kind === "text" ? (
-        <PublicText key={segment.id} entry={segment.entry} hidden={collapse && !segment.entry.final}
-          active={working && segment.id === timeline.at(-1)?.id} files={snapshot.artifacts} onReadingChange={onDetailReading}
-          onLayout={segment.id === firstFinal ? (offset) => {
-            answerOffset.current = offset;
-            if (answerRequested.current) { answerRequested.current = false; onViewAnswer?.(offset); }
-          } : undefined} />
-      ) : (
-        <DetailSection key={segment.id} id={segment.id} entries={segment.entries} hidden={collapse}
-          open={openGroup === segment.id} active={working} availableHeight={availableHeight}
-          onToggle={() => {
-            const next = openGroup !== segment.id;
-            setOpenGroup(next ? segment.id : null);
-            setManualReading(next);
-            onReadingChange?.(next, next);
-          }} onReadingChange={onDetailReading} stepExpansion={stepExpansion} onStepExpansionChange={changeStepExpansion} />
-      ))}
-      {snapshot.error && <AppText size={13} style={{ color: colors.error, paddingVertical: 6 }}>{userFacingRunError(snapshot.error, Boolean(snapshot.artifacts?.length), snapshot.error_code)}</AppText>}
+      {items.map((item) => {
+        if (item.kind === "prose") {
+          return <PublicText key={item.key} entry={item.entry} active={item.streaming} files={snapshot.artifacts} onReadingChange={onDetailReading}
+            onLayout={item.entry.id === firstAnswer ? (offset) => {
+              answerOffset.current = offset;
+              if (answerRequested.current) { answerRequested.current = false; onViewAnswer?.(offset); }
+            } : undefined} />;
+        }
+        const tail = item.role === "tail";
+        const blockLive = (item.role === "live" || tail) && live;
+        const wholeRun = item.role === "folded" || tail || (item.role === "live" && item.key === firstBlock);
+        const range = wholeRun ? { createdAt: snapshot.created_at, updatedAt: snapshot.updated_at } : blockTimeRange(item.entries, clock);
+        return (
+          <ProcessBlock
+            key={item.key}
+            id={item.key}
+            entries={item.entries}
+            headerEntries={tail ? plan.ordered : undefined}
+            status={item.role === "settled" ? "completed" : status}
+            active={blockLive}
+            waitingKind={snapshot.waiting_input?.kind}
+            resource={snapshot.resource}
+            createdAt={range.createdAt}
+            updatedAt={range.updatedAt}
+            clock={clock}
+            maxHeight={maxHeight}
+            chosen={rowOpen[item.key] ?? (defaultExpanded && item.key === primary ? true : undefined)}
+            onToggle={(open) => {
+              void haptics.tap();
+              setRowOpen(item.key, open);
+              setManualReading(open);
+              onReadingChange?.(open, open);
+            }}
+            onReadingChange={onDetailReading}
+            rows={rowDisclosure}
+            onOpenComputer={onOpenComputer}
+            accessory={item.key === firstBlock && canFold && retainHistory ? <ViewAnswer onPress={viewAnswer} /> : null}
+          />
+        );
+      })}
+      {failureMessage ? <ErrorBanner message={failureMessage} style={styles.error} /> : null}
     </View>
   );
 });
 
-const PublicText = memo(function PublicText({ entry, hidden, active, files, onReadingChange, onLayout }: {
-  entry: ProcessEntry; hidden: boolean; active: boolean; files?: Artifact[]; onReadingChange?: ReadingChange; onLayout?: (offset: number) => void;
-}) {
+// ---- view answer -----------------------------------------------------------------------------------------------------
+
+function ViewAnswer({ onPress }: { onPress: () => void }) {
   useI18n();
+  const theme = useTokens();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("process.viewAnswer")}
+      onPress={onPress}
+      hitSlop={{ top: 4, bottom: 4 }}
+      style={({ pressed }) => [styles.answerLink, { gap: theme.space["1"], minHeight: theme.control.touch, paddingHorizontal: theme.space["2"], borderRadius: theme.radius.md, backgroundColor: pressed ? theme.colors.hover : undefined }]}
+    >
+      <AppText size={theme.type.sm} style={{ color: theme.colors.muted, fontFamily: uiFont(theme) }}>{t("process.viewAnswer")}</AppText>
+      <ArrowDown size={12} strokeWidth={2} color={theme.colors.muted} />
+    </Pressable>
+  );
+}
+
+// ---- public prose ----------------------------------------------------------------------------------------------------
+
+const PublicText = memo(function PublicText({ entry, active, files, onReadingChange, onLayout }: {
+  entry: ProcessEntry; active: boolean; files?: Artifact[]; onReadingChange?: ReadingChange; onLayout?: (offset: number) => void;
+}) {
   const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (hold.current !== null) clearTimeout(hold.current); }, []);
+  const release = () => { if (hold.current !== null) clearTimeout(hold.current); hold.current = null; };
   return (
-    <View collapsable={false} style={[styles.publicText, hidden && styles.hidden]} onLayout={onLayout ? (event) => onLayout(event.nativeEvent.layout.y) : undefined}
+    <View collapsable={false} style={styles.publicText} onLayout={onLayout ? (event) => onLayout(event.nativeEvent.layout.y) : undefined}
       onTouchStart={() => {
-        if (hold.current !== null) clearTimeout(hold.current);
+        release();
         hold.current = setTimeout(() => { hold.current = null; onReadingChange?.(true, true); }, 350);
       }}
-      onTouchEnd={() => { if (hold.current !== null) clearTimeout(hold.current); hold.current = null; }}
-      onTouchCancel={() => { if (hold.current !== null) clearTimeout(hold.current); hold.current = null; }}>
+      onTouchEnd={release}
+      onTouchCancel={release}>
       <ArtifactMarkdown content={entry.text ?? ""} files={files} streaming={active} />
     </View>
   );
 });
 
-const DetailSection = memo(function DetailSection({ id, entries, hidden, open, active, availableHeight, onToggle, onReadingChange, ...expansion }: {
-  id: string; entries: ProcessEntry[]; hidden: boolean; open: boolean; active: boolean;
-  availableHeight?: number; onToggle: () => void; onReadingChange?: ReadingChange;
-} & ToolExpansionProps) {
+// ---- process block ---------------------------------------------------------------------------------------------------
+
+type BlockProps = {
+  id: string;
+  entries: ProcessEntry[];
+  headerEntries?: ProcessEntry[];
+  status: Snapshot["status"];
+  active: boolean;
+  waitingKind?: NonNullable<Snapshot["waiting_input"]>["kind"];
+  resource?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  clock: EntryClock;
+  maxHeight: number;
+  /** The reader's own choice for this block; undefined follows the automatic policy. */
+  chosen?: boolean;
+  onToggle: (open: boolean) => void;
+  onReadingChange: ReadingChange;
+  rows: RowDisclosure;
+  onOpenComputer?: () => void;
+  accessory?: ReactNode;
+};
+
+const ProcessBlock = memo(function ProcessBlock({
+  id, entries, headerEntries, status, active, waitingKind, resource, createdAt, updatedAt, clock, maxHeight,
+  chosen, onToggle, onReadingChange, rows: disclosure, onOpenComputer, accessory,
+}: BlockProps) {
   useI18n();
-  const { colors } = useTheme();
-  const rows = useMemo(() => processRows(entries), [entries]);
-  if (!entries.some((entry) => entry.step || entry.reasoning?.text.trim())) return null;
-  return <View collapsable={false} style={[styles.details, hidden && styles.hidden]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={detailLabel(entries)} accessibilityState={{ expanded: open }} onPress={onToggle} style={styles.detailHeader}>
-      <ActivityDisclosure color={colors.subtle} open={open} />
-      <AppText muted size={13} numberOfLines={1} style={{ flexShrink: 1 }}>{detailLabel(entries)}</AppText>
+  const theme = useTokens();
+  const rows = useMemo(() => groupProcessEntries(entries.filter((entry) => processHasContent([entry]))), [entries]);
+  const hasRows = rows.length > 0;
+  const terminal = status === "failed" || status === "interrupted" || status === "cancelled";
+  // Failed and stopped headers carry their status sentence only: no duration, no count.
+  const durationMs = terminal ? null : processElapsedMilliseconds(createdAt, updatedAt, false, 0);
+  const header = useMemo(() => describeHeader({ status, active, entries: headerEntries ?? entries, waitingKind, resource, durationMs }),
+    [active, durationMs, entries, headerEntries, resource, status, waitingKind]);
+
+  // Automatic policy: open while working; a completed block closes 0.7s later; terminal blocks never fold away.
+  const wantOpen = active && hasRows;
+  const [auto, setAuto] = useState(wantOpen);
+  useEffect(() => {
+    if (wantOpen) { setAuto(true); return; }
+    if (!auto || status !== "completed") return;
+    const timer = setTimeout(() => setAuto(false), AUTO_COLLAPSE_MS);
+    return () => clearTimeout(timer);
+  }, [wantOpen, status]); // eslint-disable-line react-hooks/exhaustive-deps
+  const open = hasRows && (chosen ?? auto);
+  const peek = active && chosen !== true;
+  const visibleRows = peek ? rows.slice(-1) : rows;
+  const computerRunning = active && Boolean(onOpenComputer) && entries.some((entry) => entry.step?.status === "running" && entry.step.name.startsWith("computer_"));
+
+  return (
+    <View style={styles.block}>
+      <View style={[styles.headerRow, { gap: theme.space["2"] }]}>
+        <BlockHeader header={header} active={active} open={open} hasRows={hasRows} createdAt={createdAt} updatedAt={updatedAt}
+          onPress={hasRows ? () => onToggle(!open) : undefined} />
+        {accessory}
+      </View>
+      {computerRunning ? <ComputerPill onPress={onOpenComputer!} /> : null}
+      {open ? (
+        <ProcessViewport maxHeight={maxHeight} onReadingChange={onReadingChange}>
+          {visibleRows.map((row) => {
+            const enter = !clock.initial.has(row.id);
+            if (row.kind === "tools") {
+              return <ToolGroupRow key={row.id} id={row.id} entries={row.entries} live={active} peek={peek} enter={enter} clock={clock} maxHeight={maxHeight} {...disclosure} />;
+            }
+            const entry = row.entry;
+            if (entry.kind === "reasoning") return <ThinkingRow key={row.id} entry={entry} active={active} time={clock.times.get(entry.id)} enter={enter} maxHeight={maxHeight} />;
+            if (entry.kind === "tool" && entry.step) {
+              return <StepRow key={row.id} step={entry.step} time={clock.times.get(entry.id)} enter={enter} maxHeight={maxHeight}
+                expansion={disclosure.stepExpansion[entry.step.id] ?? { open: false, technical: false }} onExpansionChange={disclosure.onStepExpansionChange} />;
+            }
+            return <ProgressRow key={row.id} entry={entry} enter={enter} />;
+          })}
+        </ProcessViewport>
+      ) : null}
+    </View>
+  );
+});
+
+// ---- header ----------------------------------------------------------------------------------------------------------
+
+function Indicator({ state }: { state: HeaderState }) {
+  const theme = useTokens();
+  if (state === "running") return <ProcessBars />;
+  const icon = state === "done"
+    ? <Check size={14} strokeWidth={2.2} color={theme.colors.muted} />
+    : state === "failed"
+      ? <CircleAlert size={14} strokeWidth={2} color={theme.colors.danger} />
+      : state === "stopped"
+        ? <Square size={11} strokeWidth={2} color={theme.colors.muted} fill={theme.colors.muted} />
+        : <Hourglass size={13} strokeWidth={2} color={theme.colors.warn} />;
+  return <View style={styles.indicator}><Pop key={state} animate={state === "done"}>{icon}</Pop></View>;
+}
+
+/** The running header clock ticks on its own, so the timeline never rerenders for it. */
+function HeaderClock({ createdAt, updatedAt }: { createdAt?: string; updatedAt?: string }) {
+  const theme = useTokens();
+  const [mounted] = useState(Date.now);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+  const elapsed = processElapsedMilliseconds(createdAt, updatedAt, true, now) ?? now - mounted;
+  const label = formatProcessElapsed(elapsed);
+  return (
+    <AppText size={theme.type.xs} accessibilityLabel={t("process.elapsed", { duration: label })}
+      style={{ color: theme.colors.subtle, fontFamily: uiFont(theme), fontVariant: ["tabular-nums"] }}>{label}</AppText>
+  );
+}
+
+function BlockHeader({ header, active, open, hasRows, createdAt, updatedAt, onPress }: {
+  header: HeaderModel; active: boolean; open: boolean; hasRows: boolean; createdAt?: string; updatedAt?: string; onPress?: () => void;
+}) {
+  const theme = useTokens();
+  const lineHeight = Math.round(theme.type.ui * 1.5);
+  const strip = header.state === "done" && !open ? stepFamilies(header.counted, Infinity) : [];
+  const emphasis = header.state === "running" || header.state === "waiting";
+  const settledSub = header.state === "done" && header.sub && !header.mono;
+  const content = (
+    <>
+      <Indicator state={header.state} />
+      <RollingLabel id={header.id} height={lineHeight} style={styles.labelSlot}>
+        <AppText size={theme.type.ui} numberOfLines={1} style={{ flexShrink: 0, color: emphasis ? theme.colors.ink : theme.colors.ink2, fontFamily: uiFont(theme, "medium") }}>{header.label}</AppText>
+        {settledSub ? <AppText size={theme.type.ui} style={{ color: theme.colors.subtle, marginHorizontal: theme.space["1"] + 1 }}>·</AppText> : null}
+        {header.sub ? (
+          <AppText size={header.mono ? theme.type.xs : theme.type.ui} numberOfLines={1} ellipsizeMode="middle"
+            style={{ flexShrink: 1, marginLeft: settledSub ? 0 : theme.space["2"], color: settledSub ? theme.colors.ink2 : theme.colors.muted, fontFamily: header.mono ? theme.fonts.monoRegular : uiFont(theme) }}>
+            {header.sub}
+          </AppText>
+        ) : null}
+      </RollingLabel>
+      {strip.length ? (
+        <View style={[styles.strip, { gap: 4 }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          {strip.slice(0, STRIP_LIMIT).map((family) => <FamilyChip key={family} family={family} />)}
+          {strip.length > STRIP_LIMIT ? <AppText size={theme.type.xs} style={{ color: theme.colors.subtle, fontVariant: ["tabular-nums"], fontFamily: uiFont(theme, "medium") }}>{`+${strip.length - STRIP_LIMIT}`}</AppText> : null}
+        </View>
+      ) : null}
+      <View style={styles.spacer} />
+      {header.queue
+        ? <ComputerQueueDetails progress={header.queue} live={active} />
+        : active
+          ? <HeaderClock createdAt={createdAt} updatedAt={updatedAt} />
+          : header.duration
+            ? <AppText size={theme.type.xs} style={{ color: theme.colors.subtle, fontFamily: uiFont(theme), fontVariant: ["tabular-nums"] }}>{header.duration}</AppText>
+            : null}
+      {hasRows ? <Disclosure open={open} size={13} /> : null}
+    </>
+  );
+  const style = [styles.header, { gap: theme.space["2"], minHeight: theme.control.touch, borderRadius: theme.radius.md }];
+  if (!onPress) return <View accessibilityRole={active ? "summary" : undefined} style={style}>{content}</View>;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={[header.label, header.sub].filter(Boolean).join(" · ")}
+      accessibilityState={{ expanded: open }}
+      style={({ pressed }) => [...style, pressed && { backgroundColor: theme.colors.hover }]}
+    >
+      {content}
     </Pressable>
-    {open && !hidden && <ProcessViewport key={id} maxHeight={processPanelLimit(availableHeight)} onReadingChange={onReadingChange}>
-      {rows.map((row) => <ProcessRowView key={row.id} row={row} active={active} {...expansion} />)}
-    </ProcessViewport>}
-  </View>;
-});
-
-const ProcessText = memo(function ProcessText({ entry, active }: { entry: ProcessEntry; active: boolean }) {
-  useI18n();
-  const { colors } = useTheme();
-  const { fontScale } = useWindowDimensions();
-  const reasoning = entry.kind === "reasoning" ? entry.reasoning : undefined;
-  const content = reasoning ? formatReasoningText(reasoning.text) : entry.text ?? "";
-  const [expanded, setExpanded] = useState(false);
-  const [height, setHeight] = useState(0);
-  const limit = Math.ceil(22 * Math.max(1, fontScale) * 4);
-  if (!content.trim()) return null;
-  const canExpand = Boolean(reasoning && height > limit + 1);
-  return (
-    <View collapsable={false} style={[styles.processText, { borderLeftColor: colors.border }]}>
-      <View style={styles.textHeading}>
-        <AppText muted size={11}>{entry.kind === "progress" ? t("process.progress") : reasoning?.kind === "summary" ? t("process.reasoningSummary") : t("process.reasoning")}</AppText>
-      </View>
-      <View style={reasoning ? { height: expanded ? height || limit : Math.min(height || limit, limit), overflow: "hidden" } : undefined}>
-        <View collapsable={false} style={reasoning ? styles.reasoningContent : undefined}
-          onLayout={(event) => {
-            const measuredHeight = event.nativeEvent.layout.height;
-            setHeight((previous) => Math.abs(previous - measuredHeight) < 1 ? previous : measuredHeight);
-          }}>
-          <Markdown compact content={content} streaming={active && Boolean(entry.pending || (reasoning && !reasoning.done))} />
-        </View>
-      </View>
-      {canExpand && <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)} style={styles.reasoningToggle}>
-        <AppText muted size={12}>{expanded ? t("process.hideReasoning") : t("process.showReasoning")}</AppText>
-        <ActivityDisclosure size={12} color={colors.muted} open={expanded} />
-      </Pressable>}
-    </View>
   );
-});
+}
 
-const familyInfo: Record<ToolFamily, [MessageKey, LucideIcon]> = {
-  commands: ["process.runCommands", Terminal],
-  files: ["process.handleFiles", FileText],
-  browser: ["process.browse", Globe],
-  computer: ["process.useComputer", Monitor],
-  integration: ["process.callTools", Wrench],
-};
-
-type ToolExpansionProps = {
-  stepExpansion: Record<string, StepExpansion>;
-  onStepExpansionChange: (id: string, expansion: StepExpansion) => void;
-};
-const collapsedStep: StepExpansion = { open: false, technical: false };
-
-const ProcessRowView = memo(function ProcessRowView({ row, active, ...expansion }: { row: ProcessRow; active: boolean } & ToolExpansionProps) {
-  if (row.kind === "entry") return <ProcessText entry={row.entry} active={active} />;
-  return <ToolGroup row={row} {...expansion} />;
-});
-
-const ToolGroup = memo(function ToolGroup({ row, stepExpansion, onStepExpansionChange }: { row: Extract<ProcessRow, { kind: "tools" }> } & ToolExpansionProps) {
+function ComputerPill({ onPress }: { onPress: () => void }) {
   useI18n();
-  const { colors } = useTheme();
-  const [chosenOpen, setOpen] = useState<boolean | undefined>();
-  // A new adjacent tool must not fold the detail the user was already reading.
-  const open = chosenOpen ?? row.steps.some((step) => stepExpansion[step.id]?.open);
-  const stepRows = row.steps.map((step) => <StepRow key={step.id} step={step} expansion={stepExpansion[step.id] ?? collapsedStep} onExpansionChange={onStepExpansionChange} />);
-  if (row.steps.length === 1 || !row.family) return <View collapsable={false} style={styles.group}>{stepRows}</View>;
-  const [labelKey, Icon] = familyInfo[row.family];
-  const label = t(labelKey);
-  const completed = row.steps.filter(isCompletedStep).length;
-  const running = row.steps.findLast((step) => step.status === "running");
+  const theme = useTokens();
   return (
-    <View collapsable={false} style={styles.group}>
-      <Pressable
-        onPress={() => setOpen(!open)}
-        accessibilityRole="button"
-        accessibilityLabel={t("process.actionCount", { label, count: row.steps.length })}
-        accessibilityState={{ expanded: open }}
-        style={styles.groupHeader}
-      >
-        <View style={styles.groupIcon}>{running ? <ActivityIndicator size="small" color={colors.muted} /> : <Icon size={15} color={colors.muted} strokeWidth={1.7} />}</View>
-        <View style={{ flex: 1 }}>
-          <AppText size={13}>{row.family === "commands" ? t("process.commandCount", { count: row.steps.length }) : t("process.actionCount", { label, count: row.steps.length })}</AppText>
-          <AppText muted size={11} numberOfLines={1}>{running ? stepTarget(running) || t("status.working") : t("process.completedActions", { count: completed })}</AppText>
-        </View>
-        <ActivityDisclosure color={colors.subtle} open={Boolean(open)} />
-      </Pressable>
-      {open && <View style={[styles.groupBody, { borderLeftColor: colors.border }]}>{stepRows}</View>}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("computer.title")}
+      onPress={() => { void haptics.tap(); onPress(); }}
+      hitSlop={{ top: 6, bottom: 6 }}
+      style={({ pressed }) => [styles.computer, {
+        gap: theme.space["2"], paddingHorizontal: theme.space["3"], borderRadius: theme.radius.pill,
+        borderColor: theme.colors.line, backgroundColor: pressed ? theme.colors.hover : theme.colors.raised, marginLeft: 26,
+      }]}
+    >
+      <MonitorPlay size={13} strokeWidth={2} color={theme.colors.ink2} />
+      <AppText size={theme.type.sm} style={{ color: theme.colors.ink2, fontFamily: uiFont(theme, "medium") }}>{t("computer.title")}</AppText>
+    </Pressable>
   );
-});
+}
 
-function ProcessViewport({ maxHeight, children, onReadingChange }: { maxHeight: number; children: ReactNode; onReadingChange?: (reading: boolean, interaction?: boolean) => void }) {
+// ---- viewport --------------------------------------------------------------------------------------------------------
+
+function ProcessViewport({ maxHeight, children, onReadingChange }: { maxHeight: number; children: ReactNode; onReadingChange?: ReadingChange }) {
   useI18n();
-  const { colors } = useTheme();
+  const theme = useTokens();
   const scroll = useRef<ScrollViewInstance>(null);
   const follow = useRef(true);
   const interacting = useRef(false);
@@ -397,15 +511,12 @@ function ProcessViewport({ maxHeight, children, onReadingChange }: { maxHeight: 
     });
   };
   return (
-    <View style={[styles.viewport, { maxHeight, borderColor: colors.border }]}>
+    <View style={[styles.viewport, { maxHeight }]}>
       <ScrollView
         ref={scroll}
+        {...nestedScrollProps}
         style={{ maxHeight, flexGrow: 0 }}
-        contentContainerStyle={styles.activityBody}
-        nestedScrollEnabled
-        directionalLockEnabled
-        keyboardShouldPersistTaps="always"
-        keyboardDismissMode="none"
+        contentContainerStyle={[styles.viewportBody, { gap: 2 }]}
         showsVerticalScrollIndicator
         scrollEventThrottle={32}
         maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
@@ -430,41 +541,42 @@ function ProcessViewport({ maxHeight, children, onReadingChange }: { maxHeight: 
       >
         {children}
       </ScrollView>
-      {showTail && <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("process.latestProgress")}
-        onPress={() => {
-          follow.current = true;
-          interacting.current = false;
-          notifyReading(false);
-          setShowTail(false);
-          scroll.current?.scrollToEnd({ animated: false });
-        }}
-        style={[styles.tail, { backgroundColor: colors.raised, borderColor: colors.border }]}
-      ><ArrowDown size={13} color={colors.text} /></Pressable>}
+      {showTail ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("process.latestProgress")}
+          hitSlop={7}
+          onPress={() => {
+            void haptics.tap();
+            follow.current = true;
+            interacting.current = false;
+            notifyReading(false);
+            setShowTail(false);
+            scroll.current?.scrollToEnd({ animated: false });
+          }}
+          style={[styles.tail, { backgroundColor: theme.colors.raised, borderColor: theme.colors.line, borderRadius: theme.radius.pill, boxShadow: theme.shadow.card }]}
+        >
+          <ArrowDown size={13} strokeWidth={2} color={theme.colors.ink} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   activity: { marginBottom: 10 },
-  activityHeader: { flexDirection: "row", gap: 7, alignItems: "center", minHeight: 34, flexShrink: 1, flexWrap: "wrap" },
-  headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  answerLink: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 4 },
   publicText: { paddingTop: 4 },
-  hidden: { display: "none" },
-  details: { marginBottom: 7 },
-  detailHeader: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 6 },
-  reasoningToggle: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 4 },
-  // The intrinsic native Markdown height must not inherit the preview's cap.
-  reasoningContent: { position: "absolute", top: 0, left: 0, right: 0 },
-  viewport: { marginTop: 3, borderTopWidth: StyleSheet.hairlineWidth },
-  activityBody: { paddingVertical: 6, paddingRight: 6, gap: 4 },
-  processText: { borderLeftWidth: 1, paddingLeft: 10, paddingVertical: 2 },
-  textHeading: { flexDirection: "row", alignItems: "center", gap: 5, marginBottom: 3 },
-  group: { paddingVertical: 1 },
-  groupHeader: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 },
-  groupIcon: { width: 18, alignItems: "center" },
-  groupBody: { borderLeftWidth: 1, paddingLeft: 9, marginLeft: 8, paddingVertical: 2 },
-  tail: { position: "absolute", bottom: 7, right: 8, width: 30, height: 30, borderRadius: 15, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  block: { marginBottom: 6 },
+  headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  header: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", marginLeft: -5, paddingLeft: 5, paddingRight: 6 },
+  indicator: { width: 18, height: 18, alignItems: "center", justifyContent: "center" },
+  labelSlot: { flexShrink: 1 },
+  strip: { flexDirection: "row", alignItems: "center" },
+  spacer: { flex: 1, minWidth: 4 },
+  answerLink: { flexDirection: "row", alignItems: "center" },
+  computer: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", minHeight: 32, borderWidth: StyleSheet.hairlineWidth, marginBottom: 4 },
+  viewport: { position: "relative" },
+  viewportBody: { paddingVertical: 4, paddingRight: 4 },
+  tail: { position: "absolute", bottom: 7, right: 8, width: 30, height: 30, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  error: { marginTop: 8 },
 });

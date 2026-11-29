@@ -27,24 +27,33 @@ function setup(run = async () => { throw new Error('unexpected run load'); }) {
   });
   const host = (type) => (props) => { React.useEffect(() => { if (type === 'MarkdownBlock') calls.mounts.push(props.content); }, []); return React.createElement(type, props, props.children); };
   const colors = new Proxy({}, { get: () => '#777' });
+  const passthrough = ({ children }) => React.createElement(React.Fragment, null, children);
+  const viewer = require('./helpers/viewer.cjs');
+  const resolvedTokens = () => viewer.theme.resolveTheme({ dark: false });
   const load = createLoader(require('typescript'), require, {
     'react-native': { ...Object.fromEntries(['View', 'Pressable', 'ScrollView', 'ActivityIndicator', 'TextInput', 'Image'].map((name) => [name, name])),
-      StyleSheet: { create: (value) => value, hairlineWidth: 0.5 }, LayoutAnimation: { configureNext() {} },
+      StyleSheet: { create: (value) => value, hairlineWidth: 0.5, absoluteFill: {} }, LayoutAnimation: { configureNext() {} }, Platform: { OS: 'ios' },
       useWindowDimensions: () => ({ width: 402, height: 874, fontScale: 1 }), Share: { share: async () => {} }, Linking: { openURL: async () => {} } },
+    'react-native-reanimated': viewer.reanimatedStub,
     'lucide-react-native': new Proxy({}, { get: (_, name) => host(String(name)) }),
     '@shopify/flash-list': { FlashList }, 'expo-clipboard': { setStringAsync: async (value) => calls.copy.push(value) },
     [path.join(root, 'mobile/src/lib/api.ts')]: api,
     [path.join(root, 'mobile/src/lib/i18n.ts')]: testI18n.native,
     [path.join(root, 'shared/i18n/process.ts')]: testI18n.load('../shared/i18n/process.ts'),
     [path.join(root, 'mobile/src/lib/errors.ts')]: testI18n.load('src/lib/errors.ts'),
-    [path.join(root, 'mobile/src/providers/AppProvider.tsx')]: { useTheme: () => ({ colors, fonts: { mono: 'monospace' } }) },
+    [path.join(root, 'mobile/src/lib/haptics.ts')]: viewer.viewerImports['../lib/haptics'],
+    [path.join(root, 'mobile/src/lib/reducedMotion.ts')]: { useReducedMotion: () => true },
+    [path.join(root, 'mobile/src/providers/AppProvider.tsx')]: { useTheme: () => ({ colors, fonts: { mono: 'monospace' }, resolvedTheme: resolvedTokens() }) },
     [path.join(root, 'mobile/src/components/ScreenChrome.tsx')]: { AppText: host('AppText'), ActionIcon: host('ActionIcon'), Button: host('Button'), ErrorNotice: host('ErrorNotice') },
     [path.join(root, 'mobile/src/components/Markdown.tsx')]: { Markdown: host('Markdown') },
     [path.join(root, 'mobile/src/components/ArtifactMarkdown.tsx')]: { ArtifactMarkdown: host('MarkdownBlock') },
     [path.join(root, 'mobile/src/components/Artifacts.tsx')]: { ArtifactCards: host('ArtifactCards') },
     [path.join(root, 'mobile/src/components/ProcessElapsed.tsx')]: { ProcessElapsed: () => null },
     [path.join(root, 'mobile/src/ui/LongPressMenu.tsx')]: { LongPressMenu: host('LongPressMenu') },
-    [path.join(root, 'mobile/src/components/OchiActivityMark.tsx')]: { ActivityDisclosure: host('Disclosure'), ActivityStatusText: host('StatusText'), OchiActivityMark: () => null, useReducedMotion: () => true },
+    [path.join(root, 'mobile/src/ui/Primitives.tsx')]: { ...viewer.primitivesStub(), ErrorBanner: host('ErrorBanner'), SkelRows: host('SkelRows'), LoadingDots: host('LoadingDots') },
+    [path.join(root, 'mobile/src/components/ProcessBars.tsx')]: { ProcessBars: () => null, Disclosure: () => null, Pop: passthrough, Appear: passthrough, RollingLabel: passthrough },
+    [path.join(root, 'mobile/src/components/ProcessToolTile.tsx')]: { ProcessToolTile: () => null, RowWash: () => null, FamilyChip: () => null },
+    [path.join(root, 'mobile/src/components/ProcessToolBodies.tsx')]: { ToolBody: host('ToolBody') },
   });
   return { ...load(path.join(root, 'mobile/src/components/Activity.tsx')), ...load(path.join(root, 'mobile/src/components/ChatMessages.tsx')), calls };
 }
@@ -143,12 +152,11 @@ test('native queue rows show real waiting information and paused/admitted calls 
     const paused = queueItem('paused', 'completed');
     await act(async () => tree.update(React.createElement(Activity, { snapshot: snapshot([tool('one'), paused]), defaultExpanded: true, availableHeight: 200 })));
     assert.ok(labels().includes('已暂停等待电脑'));
-    assert.ok(labels().includes('· 已完成 1 步'));
     const acquired = { ...queueItem('acquired', 'completed'), id: 'admitted', step: { ...queueItem('acquired', 'completed').step, id: 'admitted' } };
     await act(async () => tree.update(React.createElement(Activity, { snapshot: snapshot([tool('one'), paused, acquired], 'completed'), defaultExpanded: true, availableHeight: 200 })));
-    assert.ok(labels().includes('1 步'));
+    assert.ok(labels().includes('1 个工具调用'));
     assert.ok(labels().includes('电脑已就绪'));
-    assert.ok(!labels().includes('3 步'));
+    assert.ok(!labels().includes('3 个工具调用'));
     const projectWaiting = { ...snapshot([tool('one'), queueItem('waiting', 'running', 'project')], 'waiting_resource'), resource: 'project:fixture' };
     await act(async () => tree.update(React.createElement(Activity, { snapshot: projectWaiting, defaultExpanded: true, availableHeight: 200 })));
     assert.ok(labels().includes('等待工作空间'));

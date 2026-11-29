@@ -65,6 +65,12 @@ function harness({ restoredUser = '', optionalReadFailure = false } = {}) {
     return moduleValue.exports;
   }
   const selection = load('shared/conversation/models.ts');
+  const preferencesOwner = load('shared/conversation/preferences.ts');
+  const conversationCache = load('mobile/src/lib/conversationCache.ts');
+  const appearancePrefs = load('mobile/src/lib/appearancePrefs.ts', {
+    'expo-secure-store': optionalStore,
+    './theme': { DEFAULT_LOOK: 'mono' },
+  });
   const { AppProvider } = load('mobile/src/providers/AppProvider.tsx', {
     react,
     'react/jsx-runtime': { jsx: (type, props) => ({ type, props }) },
@@ -73,9 +79,13 @@ function harness({ restoredUser = '', optionalReadFailure = false } = {}) {
     'expo-system-ui': { setBackgroundColorAsync: async () => {} },
     'expo-localization': { getLocales: () => systemLocales, useLocales: () => systemLocales },
     '../lib/api': { api, getAPIBaseURL: () => origin, setAPIBaseURL: async (next) => { origin = next; }, clearCredentials: async () => {}, restoreCredentials: async () => Boolean(restoredUser), setUnauthorizedHandler() {} },
+    '../lib/appearancePrefs': appearancePrefs,
+    '../lib/conversationCache': conversationCache,
+    '../lib/reducedMotion': { setReducedMotionOverride() {} },
     '../lib/sessionList': { createSessionListCache: () => ({ refresh: async () => {}, cancel() {} }) },
-    '../lib/theme': { fonts: {}, themeColors: () => ({ canvas: '#fff' }) },
+    '../lib/theme': { fonts: {}, resolveTheme: () => ({ colors: { canvas: '#fff' }, radius: {}, shadow: {} }), themeColors: () => ({ canvas: '#fff' }) },
     '../../../shared/conversation/models': selection,
+    '../../../shared/conversation/preferences': preferencesOwner,
   });
   function render() {
     for (let count = 0; dirty || !tree; count++) {

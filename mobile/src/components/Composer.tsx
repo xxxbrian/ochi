@@ -1,9 +1,7 @@
 import { errorForDisplay, type DisplayError } from "../lib/errors";
 import { t, useI18n, getLocale, thinkingLevelLabel } from "../lib/i18n";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
-  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -13,11 +11,23 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type AccessibilityActionEvent,
   type TextInputInstance,
   type ViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import {
+  AlertCircle,
   ArrowUp,
   BookUser,
   Brain,
@@ -30,6 +40,7 @@ import {
   Monitor,
   Plus,
   RotateCw,
+  SkipForward,
   Square,
   X,
 } from "lucide-react-native";
@@ -37,11 +48,15 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import * as SecureStore from "expo-secure-store";
 import { api } from "../lib/api";
+import { haptics } from "../lib/haptics";
+import { useReducedMotion } from "../lib/reducedMotion";
+import { DEFAULT_LOOK, resolveTheme, type ResolvedTheme } from "../lib/theme";
 import type { InstructionAcceptance } from "../../../shared/conversation/instructions";
-import type { Artifact, Message, Model, RunOptions } from "../lib/types";
+import { contextLabel } from "../../../shared/conversation/models";
+import type { Artifact, Message, Model, PendingRun, RunOptions } from "../lib/types";
 import { useTheme } from "../providers/AppProvider";
 import { GlassSurface } from "../ui/GlassSurface";
-import { AnchoredMenu } from "../ui/AnchoredMenu";
+import { AnchoredMenu, type MenuItem } from "../ui/AnchoredMenu";
 import { Sheet } from "../ui/Sheet";
 import { IconButton } from "../ui/IconButton";
 import {
@@ -53,6 +68,7 @@ import {
 } from "./ScreenChrome";
 import { ArtifactCards } from "./Artifacts";
 import { ModelIcon } from "./ModelIcon";
+import { QueuedTray, QUEUED_ROW_HEIGHT } from "./QueuedTray";
 import { anchorGeometryKey } from "../ui/overlayGeometry";
 import { appendDictation } from "../../../shared/speech";
 import type { DictationActions } from "../hooks/useChatSpeech";
@@ -70,7 +86,12 @@ type Props = {
   onModel: (id: string) => void;
   onEffort: (value: string) => void;
   computerEnabled: boolean;
+  /** A Computer permission change is in flight; the switch is locked. */
   computerBusy?: boolean;
+  /** The current run holds a one-run Computer grant without the session default. */
+  computerOnce?: boolean;
+  /** The current run is working with Computer access. */
+  computerActive?: boolean;
   onComputer: (enabled: boolean) => void;
   memoryEnabled: boolean;
   memoryGloballyEnabled: boolean;
@@ -86,13 +107,34 @@ type Props = {
   supplementAccepted?: InstructionAcceptance;
   freshDraft?: boolean;
   initialDraft?: string;
+  /** Replaces the ordinary draft and focuses the mounted input once per nonce. */
+  prefillRequest?: { text: string; nonce: number } | null;
   editingMessage?: Message | null;
   onCancelEdit?: () => void;
   availableHeight?: number;
   dictation?: DictationActions;
+  pendingRuns?: PendingRun[];
+  onEditQueued?: (item: PendingRun) => void;
+  onDeleteQueued?: (item: PendingRun) => void;
 };
 type Rect = { x: number; y: number; width: number; height: number };
 type InputMeasurement = { key: string; scope: string; height: number };
+type NativeFile = { uri: string; name: string; mimeType?: string; size?: number };
+type PendingUpload = {
+  id: number;
+  scope: string;
+  target: "draft" | "edit";
+  file: NativeFile;
+  status: "uploading" | "error";
+  error?: DisplayError;
+  controller: AbortController;
+};
+type MenuKind = "attachments" | "models" | "efforts" | "memory" | "send";
+type PrimaryMode = "idle" | "send" | "stop" | "stopping" | "hidden";
+
+const TOOLBAR_GAP = 2;
+const PRIMARY_SIZE = 38;
+const noop = () => undefined;
 
 export const Composer = memo(function Composer({
   draftKey,
@@ -103,6 +145,8 @@ export const Composer = memo(function Composer({
   onEffort,
   computerEnabled,
   computerBusy,
+  computerOnce,
+  computerActive,
   onComputer,
   memoryEnabled,
   memoryGloballyEnabled,
@@ -118,16 +162,24 @@ export const Composer = memo(function Composer({
   supplementAccepted,
   freshDraft = false,
   initialDraft,
+  prefillRequest,
   editingMessage,
   onCancelEdit,
   availableHeight,
   dictation,
+  pendingRuns,
+  onEditQueued,
+  onDeleteQueued,
 }: Props) {
   useI18n();
-  const { colors, fonts, dark } = useTheme();
-  const computerTrack = dark
-    ? { false: "#474b52", true: "#808690" }
-    : { false: "#c1c5cd", true: "#5b616b" };
+  const { fonts, dark, look, resolvedTheme } = useTheme();
+  const theme = useMemo(
+    () => resolvedTheme ?? resolveTheme({ dark, look: look ?? DEFAULT_LOOK }),
+    [resolvedTheme, dark, look],
+  );
+  const c = theme.colors;
+  const reducedMotion = useReducedMotion();
+  const computerTrack = { false: c.lineStrong, true: c.accent };
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const shortViewport = width > height && height < 600;
@@ -150,13 +202,12 @@ export const Composer = memo(function Composer({
     edit?: InputMeasurement;
   }>({});
   const [posting, setPosting] = useState(false);
-  const [uploadOperation, setUploadOperation] = useState<{ scope: string; id: number } | null>(null);
-  const uploading = uploadOperation?.scope === inputScope;
+  const [uploads, setUploads] = useState<PendingUpload[]>([]);
+  const [focused, setFocused] = useState(false);
+  const [voiceDone, setVoiceDone] = useState(0);
   const [error, setError] = useState<DisplayError>("");
-  const [menu, setMenu] = useState<"attachments" | "models" | "efforts" | "memory" | null>(
-    null,
-  );
-  const lastMenuKind = useRef<NonNullable<typeof menu>>("models");
+  const [menu, setMenu] = useState<MenuKind | null>(null);
+  const lastMenuKind = useRef<MenuKind>("models");
   if (menu) lastMenuKind.current = menu;
   // Closing keeps the current menu geometry/content until its exit finishes.
   const menuKind = menu ?? lastMenuKind.current;
@@ -171,21 +222,36 @@ export const Composer = memo(function Composer({
   const attachmentRef = useRef<ViewInstance>(null);
   const modelRef = useRef<ViewInstance>(null);
   const effortRef = useRef<ViewInstance>(null);
+  const memoryRef = useRef<ViewInstance>(null);
+  const sendRef = useRef<ViewInstance>(null);
   const inputRef = useRef<TextInputInstance>(null);
   const draftVersion = useRef(0);
+  const hydrationEpoch = useRef(0);
   const mounted = useRef(true);
   const uploadSequence = useRef(0);
+  const uploadsRef = useRef(uploads);
+  uploadsRef.current = uploads;
+  const progressListeners = useRef(new Map<number, (progress: number) => void>());
+  const progressLatest = useRef(new Map<number, number>());
   const editReady = initializedEditId === editingMessage?.id;
   const displayedDraft = editingMessage ? (editReady ? editDraft : editingMessage.content) : draft;
   const displayedFiles = editingMessage ? (editReady ? editFiles : editingMessage.attachments ?? []) : files;
-  const changeDraft = editingMessage ? setEditDraft : setDraft;
+  const updateDraft = (next: string | ((current: string) => string)) => {
+    hydrationEpoch.current += 1;
+    setDraft(next);
+  };
+  const changeDraft = editingMessage ? setEditDraft : updateDraft;
   const changeFiles = editingMessage ? setEditFiles : setFiles;
+  const scopeUploads = uploads.filter((item) => item.scope === inputScope);
+  const uploading = scopeUploads.some((item) => item.status === "uploading");
   const currentInputScope = useRef(inputScope);
   currentInputScope.current = inputScope;
   const latestInput = useRef({ text: displayedDraft, files: displayedFiles });
   latestInput.current = { text: displayedDraft, files: displayedFiles };
+  const queuedRows = pendingRuns?.length ? Math.min(pendingRuns.length, shortViewport ? 1 : 3) : 0;
   const inputLimit = shortViewport ? 72 : editingMessage ? 224 : 136;
-  const accessoryHeight = (editingMessage ? 40 : 0) + (displayedFiles.length ? 88 : 0);
+  const accessoryHeight = (editingMessage ? 40 : 0) +
+    (displayedFiles.length || scopeUploads.length ? 88 : 0) + queuedRows * QUEUED_ROW_HEIGHT;
   const maximumInputHeight = availableHeight && availableHeight > 0
     ? Math.max(32, Math.min(inputLimit, availableHeight - accessoryHeight - (shortViewport ? 30 : 100)))
     : inputLimit;
@@ -219,6 +285,7 @@ export const Composer = memo(function Composer({
   }
   const model = models.find((item) => item.id === modelId);
   const busy = posting || uploading || Boolean(unavailable) || Boolean(supplementBusy) || Boolean(voice);
+  const pickerBusy = posting || Boolean(unavailable) || Boolean(voice);
   const memoryStatus = !memoryEnabled ? t("sessionMemory.off")
     : !memoryGloballyEnabled ? t("sessionMemory.globalOff") : t("sessionMemory.on");
   const canThink =
@@ -229,19 +296,44 @@ export const Composer = memo(function Composer({
   const budgetValue = effort.startsWith("budget:")
     ? effort.slice(7)
     : String(model?.reasoning_budget_default ?? 2048);
+  const groupedModels = useMemo(() => {
+    const order: string[] = [];
+    const groups = new Map<string, Model[]>();
+    for (const item of models) {
+      const key = item.provider_id || item.provider_name || "";
+      if (!groups.has(key)) { groups.set(key, []); order.push(key); }
+      groups.get(key)!.push(item);
+    }
+    return order.flatMap((key, group) => groups.get(key)!.map((item, index) => ({
+      item, groupStart: group > 0 && index === 0,
+    })));
+  }, [models]);
+  function abortUploads(predicate: (item: PendingUpload) => boolean) {
+    const removed = uploadsRef.current.filter(predicate);
+    if (!removed.length) return;
+    for (const item of removed) {
+      item.controller.abort();
+      progressListeners.current.delete(item.id);
+      progressLatest.current.delete(item.id);
+    }
+    setUploads((current) => current.filter((item) => !removed.some((gone) => gone.id === item.id)));
+  }
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       draftVersion.current += 1;
+      for (const item of uploadsRef.current) item.controller.abort();
     };
   }, []);
   useEffect(() => {
     const version = ++draftVersion.current;
+    const hydration = ++hydrationEpoch.current;
     setFiles([]);
     setError("");
     setPosting(false);
-    setUploadOperation(null);
+    // Changing conversations cancels the old composer's uploads.
+    abortUploads(() => true);
     setDraft(initialDraft ?? "");
     const key = `draft.${draftKey.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
     const startsFresh = freshDraft && draftKey.startsWith("new-");
@@ -249,10 +341,14 @@ export const Composer = memo(function Composer({
     else if (!initialDraft)
       void SecureStore.getItemAsync(key)
         .then((value) => {
-          if (version === draftVersion.current && value) setDraft(value);
+          if (version === draftVersion.current && hydration === hydrationEpoch.current && value) setDraft(value);
         })
         .catch(() => undefined);
   }, [draftKey, initialDraft, freshDraft]);
+  useEffect(() => {
+    // Draft uploads continue under an edit; a replaced revision's uploads do not.
+    abortUploads((item) => item.target === "edit" && item.scope !== inputScope);
+  }, [inputScope]);
   useEffect(() => {
     setInitializedEditId(editingMessage?.id);
     if (!editingMessage) return;
@@ -271,6 +367,14 @@ export const Composer = memo(function Composer({
     return () => clearTimeout(timer);
   }, [editingMessage?.id]);
   useEffect(() => {
+    if (!prefillRequest || editingMessage) return;
+    // Starter prompts fill the same mounted input; focus is never cycled.
+    hydrationEpoch.current += 1;
+    setDraft(prefillRequest.text);
+    const input = inputRef.current;
+    if (input && !input.isFocused()) input.focus();
+  }, [prefillRequest?.nonce]);
+  useEffect(() => {
     const timer = setTimeout(() => {
       const key = `draft.${draftKey.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
       void (
@@ -286,8 +390,16 @@ export const Composer = memo(function Composer({
     if (supplementAccepted && !editingMessage && !current.files.length && current.text.trim() === supplementAccepted.content)
       setDraft("");
   }, [supplementAccepted?.id]);
+  useEffect(() => {
+    if (voice?.phase === "failed") void haptics.error();
+  }, [voice?.phase]);
+  useEffect(() => {
+    if (!voiceDone) return;
+    const timer = setTimeout(() => { if (mounted.current) setVoiceDone(0); }, 1200);
+    return () => clearTimeout(timer);
+  }, [voiceDone]);
   function openMenu(
-    kind: NonNullable<typeof menu>,
+    kind: MenuKind,
     ref: React.RefObject<ViewInstance | null>,
   ) {
     const measuredGeometry = menuGeometry.current;
@@ -297,21 +409,60 @@ export const Composer = memo(function Composer({
       setMenu(kind);
     });
   }
+  function subscribeProgress(id: number, listener: (progress: number) => void) {
+    progressListeners.current.set(id, listener);
+    listener(progressLatest.current.get(id) ?? 0);
+    return () => {
+      if (progressListeners.current.get(id) === listener) progressListeners.current.delete(id);
+    };
+  }
+  async function runUpload(entry: PendingUpload) {
+    const { id, controller } = entry;
+    progressLatest.current.set(id, 0);
+    try {
+      const uploaded = await api.upload(entry.file, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          progressLatest.current.set(id, progress);
+          progressListeners.current.get(id)?.(progress);
+        },
+      });
+      if (!mounted.current || controller.signal.aborted) return;
+      progressLatest.current.delete(id);
+      progressListeners.current.delete(id);
+      setUploads((current) => current.filter((item) => item.id !== id));
+      if (entry.target === "draft") setFiles((current) => [...current, uploaded]);
+      else if (entry.scope === currentInputScope.current) setEditFiles((current) => [...current, uploaded]);
+    } catch (reason) {
+      if (!mounted.current || controller.signal.aborted || (reason as Error | undefined)?.name === "AbortError") return;
+      // One failure stays on its own tile; sibling files continue.
+      const display = errorForDisplay(reason, "error.upload");
+      setUploads((current) => current.map((item) => item.id === id ? { ...item, status: "error", error: display } : item));
+      if (currentInputScope.current === entry.scope) setError(display);
+      void haptics.error();
+    }
+  }
+  function removeUpload(id: number) {
+    void haptics.select();
+    abortUploads((item) => item.id === id);
+  }
+  function retryUpload(id: number) {
+    const previous = uploadsRef.current.find((item) => item.id === id);
+    if (!previous || previous.status !== "error") return;
+    const next: PendingUpload = { ...previous, status: "uploading", error: undefined, controller: new AbortController() };
+    setUploads((current) => current.map((item) => item.id === id ? next : item));
+    setError("");
+    void haptics.tap();
+    void runUpload(next);
+  }
   async function pick(kind: "camera" | "photos" | "files") {
     if (currentInputScope.current !== inputScope) return;
     const version = draftVersion.current;
     const isCurrent = () => version === draftVersion.current && currentInputScope.current === inputScope;
     setMenu(null);
     setError("");
-    const operation = { scope: inputScope, id: ++uploadSequence.current };
-    setUploadOperation(operation);
     try {
-      let chosen: {
-        uri: string;
-        name: string;
-        mimeType?: string;
-        size?: number;
-      }[] = [];
+      let chosen: NativeFile[] = [];
       if (kind === "files") {
         const result = await DocumentPicker.getDocumentAsync({
           multiple: true,
@@ -352,25 +503,40 @@ export const Composer = memo(function Composer({
           size: file.fileSize,
         }));
       }
-      for (const file of chosen) {
-        const uploaded = await api.upload(file);
-        if (!isCurrent()) return;
-        changeFiles((current) => [...current, uploaded]);
+      const target = editingMessage ? "edit" : "draft";
+      const entries: PendingUpload[] = chosen.map((file) => ({
+        id: ++uploadSequence.current, scope: inputScope, target, file,
+        status: "uploading", controller: new AbortController(),
+      }));
+      // Draft batches belong to the conversation so entering edit mode never strands remaining files.
+      const isBatchCurrent = () =>
+        mounted.current &&
+        version === draftVersion.current &&
+        (target === "draft" || currentInputScope.current === inputScope);
+      setUploads((current) => [...current, ...entries]);
+      // Additions upload in order; each file owns its abort and failure state.
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index]!;
+        if (!isBatchCurrent()) {
+          const remaining = new Set(entries.slice(index).map((item) => item.id));
+          abortUploads((item) => remaining.has(item.id));
+          return;
+        }
+        if (entry.controller.signal.aborted) continue;
+        await runUpload(entry);
       }
     } catch (reason) {
       if (isCurrent()) setError(errorForDisplay(reason, "error.upload"));
-    } finally {
-      // A draft upload must not lock editing or clear a newer upload's busy state.
-      setUploadOperation((current) => current?.id === operation.id ? null : current);
     }
   }
-  async function submit() {
+  async function submit(stopCurrent = false) {
     const text = displayedDraft.trim();
     if ((!text && !displayedFiles.length) || busy) return;
     const version = draftVersion.current;
     const revising = Boolean(editingMessage);
     setPosting(true);
     setError("");
+    void (stopCurrent || running ? haptics.confirm() : haptics.tap());
     try {
       const accepted = await onSubmit({
         text,
@@ -379,6 +545,7 @@ export const Composer = memo(function Composer({
           model_id: modelId,
           effort,
           attachment_ids: displayedFiles.map((file) => file.id),
+          ...(stopCurrent ? { stop_current: true } : {}),
           ...(model?.reasoning_kind === "budget"
             ? { budget_tokens: Number(budgetValue) }
             : {}),
@@ -410,8 +577,10 @@ export const Composer = memo(function Composer({
         setFiles([]);
       }
     } catch (reason) {
-      if (mounted.current && version === draftVersion.current && currentInputScope.current === inputScope)
+      if (mounted.current && version === draftVersion.current && currentInputScope.current === inputScope) {
         setError(errorForDisplay(reason, "error.send"));
+        void haptics.error();
+      }
     } finally {
       if (mounted.current && version === draftVersion.current) setPosting(false);
     }
@@ -429,28 +598,41 @@ export const Composer = memo(function Composer({
       if (mounted.current && version === draftVersion.current && currentInputScope.current === inputScope) setPosting(false);
     }
   }
-  const menuItems =
+  function stop() {
+    void haptics.confirm();
+    onStop();
+  }
+  const hasContent = Boolean(displayedDraft.trim() || displayedFiles.length);
+  // Stop stays one tap while running; a draft adds a separate queue arrow beside it.
+  const showSecondary = hasContent && (Boolean(editingMessage) || Boolean(running));
+  const primaryMode: PrimaryMode = running
+    ? (stopping ? "stopping" : "stop")
+    : showSecondary ? "hidden" : hasContent ? "send" : "idle";
+  const canStopAndSend = Boolean(running) && !stopping && hasContent && !editingMessage && !busy;
+  const memoryChip = !voice && !running && !supplementAvailable && width >= 360;
+  const computerLabel = !compactSupplementTools && !compactVoiceTools && toolbarWidth >= 400;
+  const menuItems: MenuItem[] =
     menuKind === "attachments"
       ? [
           {
             key: "camera",
             title: t("attachment.camera"),
             icon: Camera,
-            disabled: busy,
+            disabled: pickerBusy,
             onPress: () => void pick("camera"),
           },
           {
             key: "photos",
             title: t("attachment.photos"),
             icon: ImageIcon,
-            disabled: busy,
+            disabled: pickerBusy,
             onPress: () => void pick("photos"),
           },
           {
             key: "files",
             title: t("attachment.file"),
             icon: File,
-            disabled: busy,
+            disabled: pickerBusy,
             onPress: () => void pick("files"),
           },
           ...(supplementAvailable && !inlineSupplement ? [{
@@ -477,28 +659,45 @@ export const Composer = memo(function Composer({
             disabled: busy,
             onPress: () => {
               if (currentInputScope.current !== inputScope) return;
+              void haptics.select();
               onMemory(enabled);
               setMenu(null);
             },
           }))
       : menuKind === "models"
-        ? models.map((item) => ({
+        ? groupedModels.map(({ item, groupStart }) => ({
             key: item.id,
             title: item.name,
-            subtitle: item.provider_name,
+            subtitle: [
+              item.provider_name || item.provider_id,
+              Number.isFinite(item.context_window) && item.context_window > 0 ? contextLabel(item.context_window) : "",
+            ].filter(Boolean).join(" · "),
             leading: <ModelIcon model={item} size={22} />,
             selected: item.id === modelId,
+            separatorBefore: groupStart,
             onPress: () => {
+              void haptics.select();
               onModel(item.id);
               setMenu(null);
             },
           }))
+      : menuKind === "send"
+        ? [{
+            key: "stopAndSend",
+            title: t("composer.stopAndSend"),
+            icon: SkipForward,
+            disabled: !canStopAndSend,
+            onPress: () => {
+              if (currentInputScope.current === inputScope) void submit(true);
+            },
+          }]
         : [
             {
               key: "default",
               title: t("common.default"),
               selected: !effort,
               onPress: () => {
+                void haptics.select();
                 onEffort("");
                 setMenu(null);
               },
@@ -508,34 +707,60 @@ export const Composer = memo(function Composer({
               title: thinkingLevelLabel(value),
               selected: effort === value,
               onPress: () => {
+                void haptics.select();
                 onEffort(value);
                 setMenu(null);
               },
             })),
           ];
+  const chipText = { fontFamily: theme.uiFonts.regular, color: c.muted, fontSize: theme.scaledType.sm };
   return (
     <View style={styles.outer}>
       <ErrorNotice error={error} />
       <ErrorNotice error={voice?.phase === "failed" ? voice.error : undefined} />
+      {pendingRuns && pendingRuns.length > 0 && (
+        <QueuedTray
+          items={pendingRuns}
+          visibleRows={shortViewport ? 1 : 3}
+          onEdit={onEditQueued ?? noop}
+          onDelete={onDeleteQueued ?? noop}
+        />
+      )}
+      <View style={[styles.card, { borderRadius: theme.radius.composer, boxShadow: theme.shadow.composer }]}>
       <GlassSurface
         interactive
-        style={[styles.composer, shortViewport && styles.composerCompact, { borderColor: colors.border }]}
+        style={[styles.composer, shortViewport && styles.composerCompact, { borderRadius: theme.radius.composer }]}
       >
         {editingMessage && (
-          <View style={[styles.editHeading, { borderBottomColor: colors.border }]}>
-            <AppText muted size={12}>{t("chat.editMessage")}</AppText>
-            <ActionIcon icon={X} label={t("chat.cancelEdit")} size={17} disabled={posting || uploading} onPress={onCancelEdit ?? (() => undefined)} style={{ width: 36, height: 32 }} />
+          <View style={[styles.editHeading, { borderBottomColor: c.line }]}>
+            <AppText muted size={12} maxFontSizeMultiplier={1.35}>{t("chat.editMessage")}</AppText>
+            <ActionIcon icon={X} label={t("chat.cancelEdit")} size={17} disabled={posting || uploading} onPress={onCancelEdit ?? noop} style={styles.editCancel} />
           </View>
         )}
-        {displayedFiles.length > 0 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <ArtifactCards
-              files={displayedFiles}
-              compact
-              onRemove={(id) =>
-                changeFiles((current) => current.filter((file) => file.id !== id))
-              }
-            />
+        {(displayedFiles.length > 0 || scopeUploads.length > 0) && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always">
+            <View style={styles.attachments}>
+              {displayedFiles.length > 0 && (
+                <ArtifactCards
+                  files={displayedFiles}
+                  compact
+                  onRemove={(id) =>
+                    changeFiles((current) => current.filter((file) => file.id !== id))
+                  }
+                />
+              )}
+              {scopeUploads.map((entry) => (
+                <UploadTile
+                  key={entry.id}
+                  entry={entry}
+                  theme={theme}
+                  reducedMotion={reducedMotion}
+                  subscribe={subscribeProgress}
+                  onRemove={removeUpload}
+                  onRetry={retryUpload}
+                />
+              ))}
+            </View>
           </ScrollView>
         )}
         <View style={[styles.entry, shortViewport && styles.entryCompact]}>
@@ -545,14 +770,18 @@ export const Composer = memo(function Composer({
           testID="chat-input"
           placeholder={supplementAvailable ? t("chat.supplementPlaceholder") : t("chat.placeholder")}
           accessibilityHint={supplementAvailable ? t("chat.busyHint") : undefined}
-          placeholderTextColor={colors.subtle}
-          selectionColor={colors.text}
+          placeholderTextColor={c.subtle}
+          selectionColor={c.accent}
+          cursorColor={c.accent}
           textBreakStrategy="simple"
           lineBreakStrategyIOS="none"
+          maxFontSizeMultiplier={1.5}
           multiline
           disableFullscreenUI
           value={displayedDraft}
           onChangeText={changeDraft}
+          onFocus={() => { if (mounted.current) setFocused(true); }}
+          onBlur={() => { if (mounted.current) setFocused(false); }}
           onLayout={(event) => {
             if (mounted.current && currentInputScope.current === inputScope)
               setInputWidth(event.nativeEvent.layout.width);
@@ -563,7 +792,7 @@ export const Composer = memo(function Composer({
             {
               maxHeight: maximumInputHeight,
               height: inputHeight,
-              color: colors.text,
+              color: c.ink,
               fontFamily: fonts.regular,
             },
           ]}
@@ -583,6 +812,7 @@ export const Composer = memo(function Composer({
               testID="chat-input-measure"
               textBreakStrategy="simple"
               lineBreakStrategyIOS="none"
+              maxFontSizeMultiplier={1.5}
               style={[styles.input, { width: inputWidth, fontFamily: fonts.regular }]}
               // Native frame height includes an empty caret line that iOS glyph metrics omit.
               onLayout={(event) => measureInputHeight(event.nativeEvent.layout.height)}
@@ -603,22 +833,23 @@ export const Composer = memo(function Composer({
               <View style={styles.dictationStatus} accessibilityLiveRegion="polite">
                 {voice.phase === "recording" ? (
                   <>
-                    <View style={[styles.recordingDot, { backgroundColor: colors.error }]} />
-                    <AppText muted size={12} numberOfLines={1} style={styles.dictationLabel}>{t("speech.recording")}</AppText>
+                    <View style={[styles.recordingDot, { backgroundColor: c.danger, borderRadius: theme.radius.pill }]} />
+                    <AppText muted size={12} numberOfLines={1} maxFontSizeMultiplier={1.35} style={styles.dictationLabel}>{t("speech.recording")}</AppText>
                     <RecordingClock startedAt={voice.startedAt} maxSeconds={voice.maxSeconds} />
                   </>
                 ) : voice.phase === "failed" ? null : (
                   <>
-                    <ActivityIndicator size="small" color={colors.muted} />
-                    <AppText muted size={12} numberOfLines={1} style={styles.dictationLabel}>
+                    <DictationWave theme={theme} reducedMotion={reducedMotion} />
+                    <AppText muted size={12} numberOfLines={1} maxFontSizeMultiplier={1.35} style={styles.dictationLabel}>
                       {t(voice.phase === "starting" ? "speech.starting" : "speech.transcribing")}
                     </AppText>
                   </>
                 )}
               </View>
-              <ActionIcon icon={X} label={t(voice.phase === "failed" ? "common.close" : "speech.cancelRecording")} size={18} onPress={dictation.cancel} />
+              <ActionIcon icon={X} label={t(voice.phase === "failed" ? "common.close" : "speech.cancelRecording")} size={18}
+                onPress={() => { if (voice.phase !== "failed") void haptics.warning(); dictation.cancel(); }} />
               {voice.phase === "recording" && (
-                <ActionIcon icon={Check} label={t("speech.finishRecording")} size={20} onPress={dictation.finish} />
+                <ActionIcon icon={Check} label={t("speech.finishRecording")} size={20} onPress={() => { void haptics.tap(); dictation.finish(); }} />
               )}
               {voice.phase === "failed" && voice.retry && (
                 <ActionIcon icon={RotateCw} label={t("speech.retryTranscription")} size={18} onPress={dictation.retry} />
@@ -631,17 +862,9 @@ export const Composer = memo(function Composer({
             accessibilityRole="button"
             accessibilityLabel={t("chat.composerOptions")}
             accessibilityValue={{ text: memoryStatus }}
+            style={styles.iconTarget}
           >
-            <View
-              style={{
-                width: 44,
-                height: 44,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Plus size={22} color={colors.text} strokeWidth={1.8} />
-            </View>
+            <Plus size={22} color={c.ink} strokeWidth={1.8} />
           </Pressable>
           </View>}
           {!voice && <View ref={modelRef} collapsable={false} style={{ minWidth: 0, flexShrink: 1 }}>
@@ -653,7 +876,7 @@ export const Composer = memo(function Composer({
               hitSlop={2}
               style={({ pressed }) => [
                 styles.modelTrigger,
-                { backgroundColor: pressed ? colors.hover : "transparent" },
+                { borderRadius: theme.radius.md, backgroundColor: pressed ? c.hover : "transparent" },
               ]}
             >
               <ModelIcon model={model} size={18} />
@@ -663,11 +886,12 @@ export const Composer = memo(function Composer({
                     size={13}
                     weight="medium"
                     numberOfLines={1}
-                    style={{ maxWidth: 88, minWidth: 0, flexShrink: 1 }}
+                    maxFontSizeMultiplier={1.35}
+                    style={{ maxWidth: 88, minWidth: 0, flexShrink: 1, fontFamily: theme.uiFonts.medium }}
                   >
                     {model?.name ?? t("model.label")}
                   </AppText>
-                  <ChevronDown size={12} color={colors.muted} />
+                  <ChevronDown size={12} color={c.muted} />
                 </>
               )}
             </Pressable>
@@ -685,34 +909,53 @@ export const Composer = memo(function Composer({
                 accessibilityLabel={t("model.currentThinkingLevel", { level: thinkingLevelLabel(effort) })}
                 disabled={busy}
                 hitSlop={2}
-                style={styles.effortTrigger}
+                style={({ pressed }) => [styles.effortTrigger, { borderRadius: theme.radius.md, backgroundColor: pressed ? c.hover : "transparent" }]}
               >
-                <Brain size={17} color={colors.muted} />
-                {!compactSupplementTools && !compactVoiceTools && <AppText size={12} muted>
+                <Brain size={17} color={c.muted} />
+                {!compactSupplementTools && !compactVoiceTools && <Text maxFontSizeMultiplier={1.35} numberOfLines={1} style={chipText}>
                   {model?.reasoning_kind === "budget"
                     ? Number(budgetValue).toLocaleString(getLocale())
                     : thinkingLevelLabel(effort)}
-                </AppText>}
+                </Text>}
+              </Pressable>
+            </View>
+          )}
+          {memoryChip && (
+            <View ref={memoryRef} collapsable={false}>
+              <Pressable
+                onPress={() => openMenu("memory", memoryRef)}
+                accessibilityRole="button"
+                accessibilityLabel={memoryStatus}
+                style={({ pressed }) => [styles.iconTarget, { borderRadius: theme.radius.md, backgroundColor: pressed ? c.hover : "transparent" }]}
+              >
+                <BookUser size={17} color={memoryEnabled && memoryGloballyEnabled ? c.ink2 : c.subtle} />
               </Pressable>
             </View>
           )}
           {!voice && <View style={{ flex: shortViewport ? 0 : 1, minWidth: 2 }} />}
           {!voice && <View style={styles.computer}>
-            <Monitor size={16} color={colors.muted} />
+            <Monitor size={16} color={computerEnabled || computerOnce ? c.ink2 : c.muted} />
+            {computerLabel && (
+              <Text maxFontSizeMultiplier={1.35} numberOfLines={1} style={[chipText, computerOnce && { color: c.ink2 }]}>
+                {computerOnce ? t("computer.once") : computerEnabled ? t("model.on") : t("model.off")}
+              </Text>
+            )}
             <View style={styles.switchTarget}>
               <Switch
                 testID="computer-toggle"
                 accessibilityLabel={t("permission.allowComputer")}
+                accessibilityHint={computerOnce ? t("computer.once") : undefined}
                 value={computerEnabled}
                 disabled={computerBusy || Boolean(unavailable)}
-                onValueChange={onComputer}
+                onValueChange={(value) => { void haptics.select(); onComputer(value); }}
                 trackColor={computerTrack}
-                thumbColor={Platform.OS === "ios" ? undefined : "#ffffff"}
+                thumbColor={Platform.OS === "ios" ? undefined : computerEnabled ? c.accentInk : c.raised}
                 hitSlop={{ top: 20, bottom: 20, left: 12, right: 12 }}
                 ios_backgroundColor={computerTrack.false}
                 style={styles.switch}
               />
             </View>
+            {(computerBusy || computerActive) && <SweepLine theme={theme} reducedMotion={reducedMotion} />}
           </View>}
           {!voice && inlineSupplement && (
             <Pressable accessibilityRole="button" accessibilityLabel={t("chat.addInstructions")}
@@ -720,55 +963,58 @@ export const Composer = memo(function Composer({
               accessibilityState={{ disabled: !displayedDraft.trim() || displayedFiles.length > 0 || busy }}
               disabled={!displayedDraft.trim() || displayedFiles.length > 0 || busy}
               onPress={() => void supplement()} style={({ pressed }) => [styles.supplement,
-                { backgroundColor: pressed ? colors.hover : "transparent", opacity: !displayedDraft.trim() || displayedFiles.length || busy ? 0.4 : 1 }]}>
-              <AppText muted size={12} numberOfLines={1}>{t("chat.addDetails")}</AppText>
+                { borderRadius: theme.radius.md, backgroundColor: pressed ? c.hover : "transparent", opacity: !displayedDraft.trim() || displayedFiles.length || busy ? 0.4 : 1 }]}>
+              <Text maxFontSizeMultiplier={1.35} numberOfLines={1} style={chipText}>{t("chat.addDetails")}</Text>
             </Pressable>
           )}
           {!voice && dictation?.enabled && (
-            <ActionIcon icon={Mic} label={t("speech.voiceInput")} size={18} disabled={busy || Boolean(editingMessage && !editReady)}
-              onPress={() => dictation.start((text) => {
-                if (mounted.current && currentInputScope.current === inputScope)
+            <ActionIcon icon={Mic} label={t("speech.voiceInput")} size={18} color={voiceDone ? c.accent : undefined}
+              disabled={busy || Boolean(editingMessage && !editReady)}
+              onPress={() => {
+                void haptics.tap();
+                dictation.start((text) => {
+                  if (!mounted.current || currentInputScope.current !== inputScope) return;
                   changeDraft((current) => appendDictation(current, text));
-              })}
+                  void haptics.success();
+                  setVoiceDone(Date.now());
+                });
+              }}
             />
           )}
-          {posting || uploading ? (
-            <View style={[styles.send, { backgroundColor: colors.text }]}>
-              <ActivityIndicator size="small" color={colors.canvas} />
-            </View>
-          ) : displayedDraft.trim() || displayedFiles.length ? (
+          {showSecondary && (
             <IconButton
               icon={ArrowUp}
-              label={editingMessage ? t("chat.resend") : running ? t("chat.queue") : t("common.send")}
+              label={editingMessage ? t("chat.resend") : t("chat.queue")}
               size={40}
               iconSize={21}
-              variant="filled"
+              variant={editingMessage ? "filled" : "plain"}
               disabled={busy}
               onPress={() => void submit()}
             />
-          ) : running ? (
-            stopping ? (
-              <View style={[styles.send, { backgroundColor: colors.text }]}>
-                <ActivityIndicator size="small" color={colors.canvas} />
-              </View>
-            ) : (
-              <IconButton
-                icon={Square}
-                label={t("common.stop")}
-                size={40}
-                iconSize={16}
-                variant="filled"
-                onPress={onStop}
-              />
-            )
-          ) : (
-            <View style={[styles.send, { backgroundColor: colors.border }]}>
-              <ArrowUp size={21} color={colors.canvas} />
-            </View>
           )}
+          <View ref={sendRef} collapsable={false}>
+            <PrimaryButton
+              mode={primaryMode}
+              pending={posting || uploading}
+              theme={theme}
+              reducedMotion={reducedMotion}
+              label={running ? t("common.stop") : editingMessage ? t("chat.resend") : t("common.send")}
+              disabled={primaryMode === "idle" || primaryMode === "stopping" || primaryMode === "hidden" ||
+                (primaryMode === "send" && busy)}
+              onPress={() => {
+                if (primaryMode === "stop") stop();
+                else if (primaryMode === "send") void submit();
+              }}
+              onLongPress={canStopAndSend ? () => { void haptics.longPress(); openMenu("send", sendRef); } : undefined}
+              stopAndSendLabel={canStopAndSend ? t("composer.stopAndSend") : undefined}
+              onStopAndSend={() => void submit(true)}
+            />
+          </View>
         </View>
         </View>
       </GlassSurface>
+      <FocusRing focused={focused} theme={theme} reducedMotion={reducedMotion} />
+      </View>
       <AnchoredMenu
         visible={Boolean(menu)}
         anchor={anchor}
@@ -816,13 +1062,206 @@ export const Composer = memo(function Composer({
   );
 });
 
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+/** One persistent control that morphs between muted send, filled send and stop. */
+const PrimaryButton = memo(function PrimaryButton({
+  mode, pending, theme, reducedMotion, label, disabled, onPress, onLongPress, stopAndSendLabel, onStopAndSend,
+}: {
+  mode: PrimaryMode; pending: boolean; theme: ResolvedTheme; reducedMotion: boolean; label: string; disabled: boolean;
+  onPress: () => void; onLongPress?: () => void; stopAndSendLabel?: string; onStopAndSend: () => void;
+}) {
+  const c = theme.colors;
+  const isStop = mode === "stop" || mode === "stopping";
+  const filled = useSharedValue(mode === "idle" ? 0 : 1);
+  const stopness = useSharedValue(isStop ? 1 : 0);
+  const presence = useSharedValue(mode === "hidden" ? 0 : 1);
+  const scale = useSharedValue(1);
+  const sweep = useSharedValue(0);
+  const sweeping = mode === "stopping" || (pending && mode !== "hidden");
+  useEffect(() => {
+    const spring = theme.motion.springs.press;
+    const settle = (value: { value: number }, target: number) => {
+      value.value = reducedMotion ? target : withSpring(target, spring);
+    };
+    settle(filled, mode === "idle" ? 0 : 1);
+    settle(stopness, isStop ? 1 : 0);
+    settle(presence, mode === "hidden" ? 0 : 1);
+  }, [mode, reducedMotion]);
+  useEffect(() => {
+    cancelAnimation(sweep);
+    if (!sweeping) { sweep.value = 0; return; }
+    if (reducedMotion) { sweep.value = 0.5; return; }
+    sweep.value = 0;
+    sweep.value = withRepeat(
+      withTiming(1, { duration: theme.motion.slower * 2, easing: Easing.bezier(...theme.motion.easeInOut) }),
+      -1,
+      false,
+    );
+    return () => cancelAnimation(sweep);
+  }, [sweeping, reducedMotion]);
+  const idle = c.hover, ink = c.accent;
+  const wrapper = useAnimatedStyle(() => ({
+    width: (PRIMARY_SIZE + 4) * presence.value,
+    opacity: presence.value,
+  }));
+  const surface = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(filled.value, [0, 1], [idle, ink]),
+    transform: [{ scale: scale.value * (0.7 + 0.3 * presence.value) }],
+  }));
+  const idleArrow = useAnimatedStyle(() => ({ opacity: (1 - filled.value) * (1 - stopness.value) }));
+  const sendArrow = useAnimatedStyle(() => ({
+    opacity: filled.value * (1 - stopness.value),
+    transform: [{ translateY: 4 * stopness.value }, { scale: 1 - 0.3 * stopness.value }],
+  }));
+  const stopIcon = useAnimatedStyle(() => ({
+    opacity: stopness.value,
+    transform: [{ scale: 0.6 + 0.4 * stopness.value }],
+  }));
+  const bar = useAnimatedStyle(() => ({ left: `${-40 + sweep.value * 140}%` }));
+  const press = (value: number) => {
+    if (!reducedMotion && !disabled) scale.value = withSpring(value, theme.motion.springs.press);
+  };
+  return (
+    <Animated.View style={[styles.primarySlot, wrapper]} pointerEvents={mode === "hidden" ? "none" : "auto"}
+      accessibilityElementsHidden={mode === "hidden"} importantForAccessibility={mode === "hidden" ? "no-hide-descendants" : "auto"}>
+      <AnimatedPressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ disabled, busy: sweeping }}
+        accessibilityActions={stopAndSendLabel ? [{ name: "stopAndSend", label: stopAndSendLabel }] : undefined}
+        onAccessibilityAction={(event: AccessibilityActionEvent) => {
+          if (event.nativeEvent.actionName === "stopAndSend" && stopAndSendLabel) onStopAndSend();
+        }}
+        disabled={disabled}
+        onPress={onPress}
+        onLongPress={onLongPress}
+        delayLongPress={380}
+        onPressIn={() => press(0.92)}
+        onPressOut={() => press(1)}
+        hitSlop={3}
+        style={[styles.primary, { borderRadius: theme.radius.pill }, surface]}
+      >
+        <Animated.View style={[styles.layer, idleArrow]}><ArrowUp size={20} color={c.subtle} /></Animated.View>
+        <Animated.View style={[styles.layer, sendArrow]}><ArrowUp size={20} color={c.accentInk} /></Animated.View>
+        <Animated.View style={[styles.layer, stopIcon]}><Square size={13} color={c.accentInk} fill={c.accentInk} /></Animated.View>
+        {sweeping && (
+          <View style={[styles.sweepTrack, { borderRadius: theme.radius.pill }]}>
+            <Animated.View style={[styles.sweepBar, { backgroundColor: mode === "idle" ? c.muted : c.accentInk }, bar]} />
+          </View>
+        )}
+      </AnimatedPressable>
+    </Animated.View>
+  );
+});
+
+/** Hairline 2pt progress that travels along a control's bottom edge. */
+function SweepLine({ theme, reducedMotion }: { theme: ResolvedTheme; reducedMotion: boolean }) {
+  const sweep = useSharedValue(reducedMotion ? 0.5 : 0);
+  useEffect(() => {
+    if (reducedMotion) { sweep.value = 0.5; return; }
+    sweep.value = withRepeat(withTiming(1, { duration: theme.motion.slower * 2, easing: Easing.bezier(...theme.motion.easeInOut) }), -1, false);
+    return () => cancelAnimation(sweep);
+  }, [reducedMotion]);
+  const bar = useAnimatedStyle(() => ({ left: `${-40 + sweep.value * 140}%` }));
+  return (
+    <View pointerEvents="none" style={[styles.computerTrack, { borderRadius: theme.radius.pill }]}>
+      <Animated.View style={[styles.sweepBar, { backgroundColor: theme.colors.accent }, bar]} />
+    </View>
+  );
+}
+
+function FocusRing({ focused, theme, reducedMotion }: { focused: boolean; theme: ResolvedTheme; reducedMotion: boolean }) {
+  const progress = useSharedValue(focused ? 1 : 0);
+  useEffect(() => {
+    progress.value = reducedMotion
+      ? (focused ? 1 : 0)
+      : withTiming(focused ? 1 : 0, { duration: theme.motion.base, easing: Easing.bezier(...theme.motion.easeOut) });
+  }, [focused, reducedMotion]);
+  const rest = theme.colors.line, active = theme.colors.lineStrong, hairline = StyleSheet.hairlineWidth;
+  const style = useAnimatedStyle(() => ({
+    borderColor: interpolateColor(progress.value, [0, 1], [rest, active]),
+    borderWidth: hairline + progress.value * (1 - hairline),
+  }));
+  return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: theme.radius.composer }, style]} />;
+}
+
+/** Three-dot wave shown while speech is prepared or transcribed. */
+function DictationWave({ theme, reducedMotion }: { theme: ResolvedTheme; reducedMotion: boolean }) {
+  const phase = useSharedValue(0);
+  useEffect(() => {
+    if (reducedMotion) { phase.value = 0; return; }
+    phase.value = withRepeat(withTiming(1, { duration: theme.motion.slower * 2, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(phase);
+  }, [reducedMotion]);
+  const dot = (offset: number) => () => {
+    "worklet";
+    const wave = Math.max(0, Math.sin(((phase.value + offset) % 1) * Math.PI * 2));
+    return { opacity: 0.35 + 0.65 * wave, transform: [{ translateY: -3 * wave }] };
+  };
+  const first = useAnimatedStyle(dot(0));
+  const second = useAnimatedStyle(dot(2 / 3));
+  const third = useAnimatedStyle(dot(1 / 3));
+  const base = [styles.waveDot, { backgroundColor: theme.colors.muted, borderRadius: theme.radius.pill }];
+  return (
+    <View style={styles.wave} accessible={false}>
+      <Animated.View style={[base, first]} />
+      <Animated.View style={[base, second]} />
+      <Animated.View style={[base, third]} />
+    </View>
+  );
+}
+
+/** A file still uploading or failed; ready files render as ArtifactCards. */
+function UploadTile({ entry, theme, reducedMotion, subscribe, onRemove, onRetry }: {
+  entry: PendingUpload; theme: ResolvedTheme; reducedMotion: boolean;
+  subscribe: (id: number, listener: (progress: number) => void) => () => void;
+  onRemove: (id: number) => void; onRetry: (id: number) => void;
+}) {
+  const c = theme.colors;
+  const progress = useSharedValue(0);
+  const failed = entry.status === "error";
+  useEffect(() => {
+    if (failed) return;
+    return subscribe(entry.id, (value) => {
+      progress.value = reducedMotion ? value : withTiming(value, { duration: theme.motion.fast });
+    });
+  }, [entry.id, failed, reducedMotion]);
+  const bar = useAnimatedStyle(() => ({ transform: [{ scaleX: progress.value }] }));
+  return (
+    <View
+      accessibilityLabel={`${entry.file.name}, ${failed ? (typeof entry.error === "string" && entry.error ? entry.error : t("error.upload")) : t("composer.uploading")}`}
+      style={[styles.tile, { borderRadius: theme.radius.md, borderColor: failed ? c.dangerLine : c.line, backgroundColor: c.sunken }]}
+    >
+      <View style={styles.tileBody}>
+        {failed ? <AlertCircle size={16} color={c.danger} /> : <File size={16} color={c.muted} />}
+        <View style={styles.tileText}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.35} style={{ color: c.ink, fontFamily: theme.uiFonts.medium, fontSize: theme.scaledType.sm }}>
+            {entry.file.name}
+          </Text>
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.35} style={{ color: failed ? c.danger : c.muted, fontFamily: theme.fonts.monoRegular, fontSize: theme.scaledType.xs }}>
+            {failed ? t("error.upload") : t("composer.uploading")}
+          </Text>
+        </View>
+        {failed && <ActionIcon icon={RotateCw} size={16} label={t("composer.retryUpload")} onPress={() => onRetry(entry.id)} style={styles.tileAction} />}
+        <ActionIcon icon={X} size={16} label={t("file.removeNamed", { name: entry.file.name })} onPress={() => onRemove(entry.id)} style={styles.tileAction} />
+      </View>
+      {!failed && (
+        <View style={[styles.tileTrack, { backgroundColor: c.line }]}>
+          <Animated.View style={[styles.tileBar, { backgroundColor: c.accent }, bar]} />
+        </View>
+      )}
+    </View>
+  );
+}
+
 function RecordingClock({ startedAt, maxSeconds }: { startedAt: number; maxSeconds: number }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setSeconds(Math.min(maxSeconds, Math.max(0, Math.floor((Date.now() - startedAt) / 1_000)))), 250);
     return () => clearInterval(timer);
   }, [startedAt, maxSeconds]);
-  return <AppText muted size={12} style={styles.recordingClock}>
+  return <AppText muted size={12} maxFontSizeMultiplier={1.35} style={styles.recordingClock}>
     {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
   </AppText>;
 }
@@ -835,15 +1274,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingTop: 5,
   },
+  card: { position: "relative" },
   composer: {
-    borderRadius: 28,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 5,
     paddingTop: 12,
     paddingBottom: 5,
     overflow: "hidden",
   },
-  composerCompact: { paddingTop: 5, borderRadius: 24 },
+  composerCompact: { paddingTop: 5 },
+  attachments: { flexDirection: "row", alignItems: "center", gap: 6 },
   entry: { minWidth: 0 },
   entryCompact: { flexDirection: "row", alignItems: "center" },
   inputCompact: { flex: 1, minWidth: 64 },
@@ -861,30 +1300,34 @@ const styles = StyleSheet.create({
   },
   // Android Text ignores pointerEvents; a real View gates the invisible probe.
   inputProbe: { position: "absolute", top: 0, left: 0, opacity: 0 },
-  toolbar: { flexDirection: "row", alignItems: "center", gap: 2 },
+  toolbar: { flexDirection: "row", alignItems: "center", gap: TOOLBAR_GAP },
   toolbarCompact: { flexShrink: 0 },
+  iconTarget: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   dictationControls: { flex: 1, flexDirection: "row", alignItems: "center", minHeight: 44 },
   dictationControlsCompact: { flex: 0, width: 200 },
   dictationStatus: { flex: 1, minWidth: 0, paddingLeft: 10, flexDirection: "row", gap: 6, alignItems: "center" },
   dictationLabel: { flexShrink: 1, minWidth: 0 },
   recordingClock: { fontVariant: ["tabular-nums"] },
-  recordingDot: { width: 7, height: 7, borderRadius: 4 },
-  supplement: { minWidth: 40, minHeight: 44, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  editHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: -7, marginBottom: 8, paddingLeft: 10, paddingRight: 1, borderBottomWidth: StyleSheet.hairlineWidth },
+  recordingDot: { width: 7, height: 7 },
+  wave: { flexDirection: "row", alignItems: "center", gap: 3, height: 16, paddingHorizontal: 2 },
+  waveDot: { width: 4, height: 4 },
+  supplement: { minWidth: 40, minHeight: 44, paddingHorizontal: 6, alignItems: "center", justifyContent: "center" },
+  editHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: -10, marginBottom: 6, paddingLeft: 10, paddingRight: 1, borderBottomWidth: StyleSheet.hairlineWidth },
+  editCancel: { width: 44, height: 44 },
   modelTrigger: {
     minHeight: 40,
     minWidth: 40,
-    borderRadius: 18,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
     paddingHorizontal: 10,
   },
   effortTrigger: {
-    minHeight: 40,
-    minWidth: 40,
+    minHeight: 44,
+    minWidth: 44,
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 4,
     paddingHorizontal: 5,
   },
@@ -892,17 +1335,28 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     minHeight: 44,
-    gap: 2,
+    gap: TOOLBAR_GAP,
   },
+  computerTrack: { position: "absolute", left: 0, right: 0, bottom: 4, height: 2, overflow: "hidden" },
   switchTarget: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   // iOS Switch defaults to flex-start, overriding its parent's alignItems.
   switch: { alignSelf: "center", transform: [{ scale: 0.65 }] },
-  send: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  primarySlot: { height: 44, alignItems: "flex-end", justifyContent: "center", overflow: "visible" },
+  primary: {
+    width: PRIMARY_SIZE,
+    height: PRIMARY_SIZE,
     alignItems: "center",
     justifyContent: "center",
     marginRight: 2,
+    overflow: "hidden",
   },
+  layer: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
+  sweepTrack: { position: "absolute", left: 9, right: 9, bottom: 7, height: 2, overflow: "hidden" },
+  sweepBar: { position: "absolute", top: 0, bottom: 0, width: "40%" },
+  tile: { width: 196, minHeight: 64, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", justifyContent: "center" },
+  tileBody: { flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 10 },
+  tileText: { flex: 1, minWidth: 0 },
+  tileAction: { width: 44, height: 44 },
+  tileTrack: { position: "absolute", left: 0, right: 0, bottom: 0, height: 2 },
+  tileBar: { height: 2, width: "100%", transformOrigin: "left" },
 });

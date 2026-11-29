@@ -30,11 +30,13 @@ export function useDrawerNavigation(open: boolean, sessionId?: string) {
     appeared: true,
   });
   const state = lifecycle.current;
-  if (state.open !== open || state.sessionId !== sessionId) {
+  const sessionChanged = state.sessionId !== sessionId;
+  if (state.open !== open || sessionChanged) {
     state.open = open;
     state.sessionId = sessionId;
     state.epoch += 1;
-    if (!open && state.pending === "session") state.pending = null;
+    // Release the session lock either when a compact drawer closes or when the requested session commits in wide mode.
+    if ((!open || sessionChanged) && state.pending === "session") state.pending = null;
   }
 
   useLayoutEffect(() => {
@@ -134,6 +136,8 @@ export function useDrawerNavigation(open: boolean, sessionId?: string) {
   const selectSession = useCallback(
     (id: string) => {
       if (!canAct()) return false;
+      // Tapping the already-open session must not arm a pending lock that can never be released by a sessionId change.
+      if (id === lifecycle.current.sessionId) return true;
       lifecycle.current.pending = "session";
       try {
         navigation.setParams({ sessionId: id });

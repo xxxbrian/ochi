@@ -3,10 +3,8 @@ import { t, useI18n } from "../lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
-  Animated,
   BackHandler,
   Keyboard,
-  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -17,14 +15,17 @@ import {
   type ViewInstance,
 } from "react-native";
 import {
+  Check,
+  Download,
+  Folder,
   Menu,
+  Monitor,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   SquarePen,
   Trash2,
-  X,
-  Clock3,
-  SkipForward,
   type LucideIcon,
 } from "lucide-react-native";
 import {
@@ -39,9 +40,21 @@ import {
   useKeyboardContext,
   useKeyboardState,
 } from "react-native-keyboard-controller";
-import Reanimated, { useAnimatedStyle, useReducedMotion } from "react-native-reanimated";
+import Reanimated, {
+  cancelAnimation,
+  interpolate,
+  interpolateColor,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { api, getAPIBaseURL, isActiveStatus } from "../lib/api";
-import { useApp } from "../providers/AppProvider";
+import { exportTranscript } from "../lib/exportTranscript";
+import { haptics } from "../lib/haptics";
+import { useReducedMotion } from "../lib/reducedMotion";
+import { useApp, useSessionList } from "../providers/AppProvider";
 import { useChatSpeech } from "../hooks/useChatSpeech";
 import { useSessionChat } from "../hooks/useSessionChat";
 import { useDrawerNavigation } from "../hooks/useDrawerNavigation";
@@ -50,8 +63,8 @@ import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { Sheet } from "../ui/Sheet";
 import { SessionTitleDialog } from "../ui/SessionTitleDialog";
 import { anchorGeometryKey } from "../ui/overlayGeometry";
+import { bezier, toast, uiFont, useTokens, withAlpha } from "../ui/Primitives";
 import {
-  ActionIcon,
   AppText,
   Button,
   ErrorNotice,
@@ -62,8 +75,21 @@ import { Composer, type ComposerSubmission } from "../components/Composer";
 import { RunInstructionStatus } from "../components/RunInstructionStatus";
 import { ChatMessages } from "../components/ChatMessages";
 import { SessionDrawer } from "../components/SessionDrawer";
+import { EmptyChat } from "../components/EmptyChat";
+import { ComputerEmbed } from "../components/ComputerEmbed";
 import { brand } from "../../brand.config";
-import type { Message, PendingRun } from "../lib/types";
+import type { Message, PendingRun, Session } from "../lib/types";
+
+/** Wide shell geometry (pt). Mirrors Web's >=720 layout: persistent sidebar or icon rail beside the canvas. */
+const WIDE_BREAKPOINT = 720;
+const SIDEBAR_WIDTH = 264;
+const RAIL_WIDTH = 56;
+const PANE_MIN = 320;
+const COMPUTER_MAX = 520;
+const EDGE_WIDTH = 22;
+
+// Project names for the header breadcrumb, scoped by account so a sign-in switch never shows a stale name.
+const projectNames = new Map<string, string>();
 
 export function ChatScreen({
   sessionId,
@@ -80,8 +106,10 @@ export function ChatScreen({
         "c/[sessionId]"
       >
     >();
-  const { user, colors, dark, models, preferredModel, selectPreferredModel, preferences, refreshPreferences, invalidateLists } =
+  const { user, colors, models, preferredModel, selectPreferredModel, preferences, refreshPreferences, invalidateLists } =
     useApp();
+  const theme = useTokens();
+  const sessionList = useSessionList();
   const focused = useIsFocused();
   const [composerGeneration, setComposerGeneration] = useState(0);
   const chat = useSessionChat(sessionId, focused, `${projectId ?? ""}:${composerGeneration}`);
@@ -95,10 +123,30 @@ export function ChatScreen({
     paddingBottom: Math.max(0, -keyboard.height.value),
   }));
   const reducedMotion = useReducedMotion();
+  const wide = viewport.width >= WIDE_BREAKPOINT;
   const drawerWidth = Math.min(320 + insets.left, viewport.width * 0.84);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerDisplayed, setDrawerDisplayed] = useState(false);
-  const drawerNavigation = useDrawerNavigation(drawerOpen, sessionId);
+  // The wide sidebar preference is independent of the compact drawer's open state.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [computerOpen, setComputerOpen] = useState(false);
+  const [prefillRequest, setPrefillRequest] = useState<{ text: string; nonce: number } | null>(null);
+  // In wide mode the persistent sidebar is always "open" for navigation admission.
+  const drawerNavigation = useDrawerNavigation(wide || drawerOpen, sessionId);
+  const railOuter = RAIL_WIDTH + insets.left;
+  const expandedOuter = SIDEBAR_WIDTH + insets.left;
+  const fitsSplit = (sidebar: number) => viewport.width - sidebar >= PANE_MIN * 2;
+  // An expanded sidebar that would squeeze Chat or Computer below PANE_MIN yields to the rail while Computer is open.
+  const autoCollapsed = wide && computerOpen && !sidebarCollapsed && !fitsSplit(expandedOuter) && fitsSplit(railOuter);
+  const railActive = wide && (sidebarCollapsed || autoCollapsed);
+  const sidebarOuter = !wide ? 0 : railActive ? railOuter : expandedOuter;
+  const computerMode: "none" | "split" | "overlay" =
+    !computerOpen ? "none" : wide && fitsSplit(sidebarOuter) ? "split" : "overlay";
+  const computerWidth = computerMode === "split"
+    ? Math.max(PANE_MIN, Math.min(COMPUTER_MAX, Math.floor((viewport.width - sidebarOuter) / 2)))
+    : 0;
+  const leftInset = wide ? 0 : insets.left;
+  const rightInset = computerMode === "split" ? 0 : insets.right;
   const [modelId, setModelId] = useState("");
   const [effort, setEffort] = useState("");
   const [computerDraft, setComputerDraft] = useState(Boolean(projectId));
@@ -138,11 +186,12 @@ export function ChatScreen({
       composerScroll.current?.scrollToEnd({ animated: false });
     }
   }, [shortViewport]);
-  const geometry = anchorGeometryKey(viewport.width, insets);
+  const geometry = `${anchorGeometryKey(viewport.width, insets)}:${wide}:${sidebarOuter}:${computerOpen}`;
   const menuGeometry = useRef(geometry);
   menuGeometry.current = geometry;
   useEffect(() => { setMenu(false); }, [geometry]);
-  const shift = useRef(new Animated.Value(0)).current;
+  const shift = useSharedValue(0);
+  const sidebarWidth = useSharedValue(wide ? sidebarOuter : drawerWidth);
   const menuRef = useRef<ViewInstance>(null);
   const mountedSession = useRef("");
   const actionEpoch = useRef(0);
@@ -170,22 +219,39 @@ export function ChatScreen({
   }, [chat.refresh, sessionId, refreshEpoch]);
   const drawerState = useRef(drawerOpen);
   drawerState.current = drawerOpen;
-  const mainSurface = useMemo(() => {
-    const range = { inputRange: [0, drawerWidth], extrapolate: "clamp" as const };
+  const { colors: palette, radius, motion } = theme;
+  const revealBorder = withAlpha(palette.line, 0);
+  // Compact reveal card: the chat page rounds and gains a hairline as it slides off the sidebar.
+  const mainFrameStyle = useAnimatedStyle(() => {
+    const progress = drawerWidth > 0 ? Math.min(1, Math.max(0, shift.value / drawerWidth)) : 0;
     return {
-      background: shift.interpolate({
-        ...range,
-        outputRange: dark ? ["#000000", "#151515"] : ["#ffffff", "#ffffff"],
-      }),
-      radius: shift.interpolate({ ...range, outputRange: [0, 40] }),
-      border: shift.interpolate({
-        ...range,
-        outputRange: dark ? ["#ffffff00", "#ffffff12"] : ["#00000000", "#0000000c"],
-      }),
-      shadow: shift.interpolate({ ...range, outputRange: [0, dark ? 0.28 : 0.14] }),
-      elevation: shift.interpolate({ ...range, outputRange: [0, 8] }),
+      transform: [{ translateX: shift.value }],
+      borderRadius: interpolate(progress, [0, 1], [0, radius.xl]),
     };
-  }, [dark, drawerWidth, shift]);
+  });
+  const mainStyle = useAnimatedStyle(() => {
+    const progress = drawerWidth > 0 ? Math.min(1, Math.max(0, shift.value / drawerWidth)) : 0;
+    return {
+      borderRadius: interpolate(progress, [0, 1], [0, radius.xl]),
+      borderColor: interpolateColor(progress, [0, 1], [revealBorder, palette.line]),
+    };
+  });
+  const sidebarStyle = useAnimatedStyle(() => ({ width: sidebarWidth.value }));
+  const hideDrawer = useCallback(() => {
+    if (!drawerState.current) setDrawerDisplayed(false);
+  }, []);
+  const animateDrawer = useCallback((open: boolean) => {
+    const target = open ? drawerWidth : 0;
+    cancelAnimation(shift);
+    if (reducedMotion) {
+      shift.value = target;
+      if (!open) hideDrawer();
+      return;
+    }
+    shift.value = withTiming(target, { duration: motion.base, easing: bezier(motion.easeOut) }, (finished) => {
+      if (finished && !open) runOnJS(hideDrawer)();
+    });
+  }, [drawerWidth, hideDrawer, motion.base, motion.easeOut, reducedMotion, shift]);
   function openDrawer() {
     if (!drawerNavigation.canHandleInput()) return;
     setDrawerDisplayed(true);
@@ -193,6 +259,7 @@ export function ChatScreen({
   }
   function newChat() {
     actionEpoch.current += 1;
+    setPrefillRequest(null);
     setComposerGeneration((current) => current + 1);
     setMenu(false);
     setDrawerOpen(false);
@@ -239,18 +306,34 @@ export function ChatScreen({
       );
   }, [preferences?.computer_default, projectId, sessionId]);
   useEffect(() => {
-    const animation = Animated.timing(shift, {
-      toValue: drawerOpen ? drawerWidth : 0,
-      duration: reducedMotion ? 0 : 220,
-      useNativeDriver: true,
-    });
-    animation.start(({ finished }) => {
-      if (finished && !drawerState.current) setDrawerDisplayed(false);
-    });
-    return () => animation.stop();
-  }, [drawerOpen, drawerWidth, reducedMotion, shift]);
+    if (wide) return;
+    animateDrawer(drawerOpen);
+  }, [drawerOpen, animateDrawer, wide]);
   useEffect(() => {
-    if (!drawerOpen || !focused) return;
+    // Crossing into wide mode retires the compact drawer: no animation, open state, gesture or Back interception.
+    if (!wide) return;
+    cancelAnimation(shift);
+    shift.value = 0;
+    setDrawerOpen(false);
+    setDrawerDisplayed(false);
+  }, [wide, shift]);
+  useEffect(() => {
+    const target = wide ? sidebarOuter : drawerWidth;
+    cancelAnimation(sidebarWidth);
+    if (!wide || reducedMotion) sidebarWidth.value = target;
+    else sidebarWidth.value = withTiming(target, { duration: motion.base, easing: bezier(motion.easeOut) });
+  }, [wide, sidebarOuter, drawerWidth, reducedMotion, motion.base, motion.easeOut, sidebarWidth]);
+  useEffect(() => {
+    if (computerMode !== "overlay" || !focused) return;
+    const back = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (!navigation.isFocused()) return false;
+      setComputerOpen(false);
+      return true;
+    });
+    return () => back.remove();
+  }, [computerMode, focused, navigation]);
+  useEffect(() => {
+    if (!drawerOpen || !focused || wide) return;
     Keyboard.dismiss();
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (!navigation.isFocused()) return false;
@@ -258,23 +341,51 @@ export function ChatScreen({
       return true;
     });
     return () => back.remove();
-  }, [drawerOpen, focused, navigation, drawerNavigation.canHandleInput]);
-  const gesture = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (event, value) =>
-        drawerNavigation.canHandleInput() &&
-        Math.abs(value.dx) > 25 &&
-        Math.abs(value.dy) < 20 &&
-        (drawerState.current
-          ? value.dx < -35
-          : value.dx > 25 && event.nativeEvent.pageX - value.dx < 22),
-      onPanResponderRelease: (_, value) => {
-        if (!drawerNavigation.canHandleInput()) return;
-        if (value.dx > 55) openDrawer();
-        else if (drawerState.current && value.dx < -45) setDrawerOpen(false);
-      },
-    }),
-  ).current;
+  }, [drawerOpen, focused, navigation, drawerNavigation.canHandleInput, wide]);
+  // Compact edge gesture: closed it only begins in the left edge strip; open it drags the page back from anywhere.
+  const drag = useRef({ allowed: false, startOpen: false });
+  const edgeGesture = useMemo(() => {
+    const canHandleInput = drawerNavigation.canHandleInput;
+    return Gesture.Pan()
+      .runOnJS(true)
+      .enabled(!wide && focused && computerMode === "none")
+      .hitSlop(drawerOpen ? undefined : { left: 0, width: EDGE_WIDTH + insets.left })
+      .activeOffsetX(drawerOpen ? [-25, 25] : [-1000, 25])
+      .failOffsetY([-20, 20])
+      .onStart(() => {
+        drag.current = { allowed: canHandleInput(), startOpen: drawerState.current };
+        if (!drag.current.allowed) return;
+        cancelAnimation(shift);
+        if (!drag.current.startOpen) {
+          Keyboard.dismiss();
+          setDrawerDisplayed(true);
+        }
+      })
+      .onUpdate((event) => {
+        if (!drag.current.allowed) return;
+        const origin = drag.current.startOpen ? drawerWidth : 0;
+        shift.value = Math.min(drawerWidth, Math.max(0, origin + event.translationX));
+      })
+      .onEnd((event, success) => {
+        if (!drag.current.allowed) return;
+        if (!success) return;
+        drag.current.allowed = false;
+        const open = drag.current.startOpen
+          ? !(event.translationX < -45 || event.velocityX < -500)
+          : event.translationX > 55 || event.velocityX > 500;
+        if (!canHandleInput()) {
+          animateDrawer(drawerState.current);
+          return;
+        }
+        if (open !== drawerState.current) setDrawerOpen(open);
+        else animateDrawer(open);
+      })
+      .onFinalize(() => {
+        if (!drag.current.allowed) return;
+        drag.current.allowed = false;
+        animateDrawer(drawerState.current);
+      });
+  }, [wide, focused, computerMode, drawerOpen, insets.left, drawerWidth, drawerNavigation.canHandleInput, animateDrawer, shift]);
   const submit = useCallback(
     async ({ text, files, options }: ComposerSubmission) => {
       const owner = actionEpoch.current;
@@ -393,6 +504,97 @@ export function ChatScreen({
       },
     ]);
   }
+  function toggleComputer() {
+    if (!drawerNavigation.canHandleInput()) return;
+    void haptics.tap();
+    setMenu(false);
+    setComputerOpen((open) => !open);
+  }
+  const openComputer = useCallback(() => {
+    void haptics.tap();
+    setComputerOpen(true);
+  }, []);
+  function toggleSidebar() {
+    // Expanding while the rail was forced by the Computer split closes Computer instead of squeezing both panes.
+    if (autoCollapsed) {
+      setComputerOpen(false);
+      setSidebarCollapsed(false);
+    } else setSidebarCollapsed((collapsed) => !collapsed);
+  }
+  const listedSession = sessionId ? sessionList.page?.items.find((item) => item.id === sessionId) : undefined;
+  const isPinned = Boolean((chat.session ?? listedSession)?.pinned_at);
+  function togglePin() {
+    if (!sessionId) return;
+    const owner = actionEpoch.current;
+    setMenu(false);
+    void chat
+      .updateSession({ pinned: !isPinned })
+      .then((updated) => {
+        if (!updated) return;
+        sessionList.cache.updateSession(updated);
+        if (owner !== actionEpoch.current) return;
+        void haptics.select();
+        toast(t(updated.pinned_at ? "sidebar.pinnedToast" : "sidebar.unpinned"), { icon: "check" });
+      })
+      .catch((reason) => {
+        if (owner !== actionEpoch.current) return;
+        void haptics.error();
+        setError(errorForDisplay(reason, "error.action"));
+      });
+  }
+  const exportSession = useCallback((id: string, title: string) => {
+    void exportTranscript(id, title || t("chat.new"))
+      .then(() => {
+        void haptics.success();
+        toast(t("sidebar.exported"), { icon: "check" });
+      })
+      .catch(() => {
+        void haptics.error();
+        toast(t("sidebar.exportFailed"), { icon: "error" });
+      });
+  }, []);
+  // Single header status line, in the same priority order as Web's chat header.
+  const runStatus = chat.run?.status;
+  const status: { text: string; tone: "muted" | "done" | "danger" } = chat.reconnecting
+    ? { text: t("chat.reconnecting"), tone: "muted" }
+    : runStatus === "waiting_user"
+      ? { text: t(chat.run?.waiting_input?.kind === "computer_permission" ? "status.waitingPermission" : "status.waitingReply"), tone: "muted" }
+      : runStatus === "queued"
+        ? { text: t("status.queued"), tone: "muted" }
+        : runStatus === "waiting_resource"
+          ? { text: t("status.waitingWorkspace"), tone: "muted" }
+          : runStatus === "cancelling"
+            ? { text: t("status.stopping"), tone: "muted" }
+            : chat.posting || runStatus === "running"
+              ? { text: t("status.working"), tone: "muted" }
+              : runStatus === "completed"
+                ? { text: t("status.completed"), tone: "done" }
+                : runStatus === "failed"
+                  ? { text: t("status.failed"), tone: "danger" }
+                  : runStatus === "cancelled"
+                    ? { text: t("status.stopped"), tone: "muted" }
+                    : runStatus === "interrupted"
+                      ? { text: t("status.interrupted"), tone: "muted" }
+                      : { text: "", tone: "muted" };
+  const breadcrumbProject = chat.session?.project_id ?? (sessionId ? undefined : projectId);
+  const projectKey = breadcrumbProject ? `${user?.id ?? ""}:${breadcrumbProject}` : "";
+  const [projectLabel, setProjectLabel] = useState<{ key: string; name: string } | null>(null);
+  useEffect(() => {
+    if (!breadcrumbProject || projectNames.has(projectKey)) return;
+    let current = true;
+    void api.project(breadcrumbProject).then((project) => {
+      if (projectNames.size > 32) projectNames.clear();
+      projectNames.set(projectKey, project.name);
+      if (current) setProjectLabel({ key: projectKey, name: project.name });
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [breadcrumbProject, projectKey]);
+  const projectName = !breadcrumbProject
+    ? ""
+    : projectNames.get(projectKey) ??
+      (projectLabel?.key === projectKey ? projectLabel.name : "") ??
+      "";
+  const breadcrumbName = projectName || (chat.session?.project_id === breadcrumbProject ? chat.session?.project_name ?? "" : "");
   const computerOn = sessionId
     ? Boolean(
         chat.session?.computer_enabled ||
@@ -430,64 +632,12 @@ export function ChatScreen({
           revealComposerEnd();
         }}
       >
-      {chat.reconnecting && (
-        <AppText
-          muted
-          size={12}
-          style={{ textAlign: "center", paddingVertical: 4 }}
-        >
-          {t("chat.reconnecting")}</AppText>
-      )}
-      {chat.pending.length > 0 && (
-        <ScrollView
-          horizontal
-          style={styles.queue}
-          showsHorizontalScrollIndicator={false}
-        >
-          {chat.pending.map((item, index) => (
-            <View
-              key={item.run_id}
-              style={[
-                styles.queueItem,
-                { backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            >
-              <Clock3 size={14} color={colors.muted} />
-              <Pressable
-                style={{ maxWidth: 190 }}
-                onPress={() => {
-                  setEditingQueue(item);
-                  setQueueText(item.message);
-                }}
-              >
-                <AppText size={12} numberOfLines={1}>
-                  {index + 1}. {item.message}
-                </AppText>
-              </Pressable>
-              <ActionIcon
-                icon={X}
-                size={14}
-                label={t("chat.cancelQueued")}
-                style={{ width: 28, height: 30 }}
-                onPress={() =>
-                  void chat
-                    .cancelQueued(item.run_id)
-                    .catch((reason) =>
-                      setError(
-                        errorForDisplay(reason, "error.action"),
-                      ),
-                    )
-                }
-              />
-            </View>
-          ))}
-        </ScrollView>
-      )}
       <RunInstructionStatus items={instructions.items} error={instructions.error} syncError={instructions.syncError}
         retryPending={instructions.retryPending} submitting={instructions.submitting} onRetry={instructions.retry} onRefresh={instructions.refresh} />
       <Composer
         key={composerGeneration}
         freshDraft={composerGeneration > 0}
+        prefillRequest={prefillRequest}
         draftKey={sessionId ?? `new-${projectId ?? "chat"}`}
         models={models}
         modelId={modelId}
@@ -504,6 +654,8 @@ export function ChatScreen({
         onEffort={setEffort}
         computerEnabled={computerOn}
         computerBusy={computerBusy}
+        computerOnce={Boolean(sessionId && active && chat.run?.computer_granted && !chat.session?.computer_enabled)}
+        computerActive={Boolean(active && computerOn)}
         onComputer={(enabled) => void setComputer(enabled)}
         memoryEnabled={chat.session?.memory_enabled ?? memoryDraft}
         memoryGloballyEnabled={preferences?.memory_enabled ?? true}
@@ -529,13 +681,23 @@ export function ChatScreen({
         editingMessage={editingMessage}
         onCancelEdit={() => setEditingMessage(null)}
         dictation={speech.dictation}
-        availableHeight={bodyHeight ? Math.max(0, bodyHeight - 20 - (chat.pending.length ? 40 : 0) - (instructions.items.length || instructions.error || instructions.syncError ? 36 : 0)) : undefined}
+        pendingRuns={chat.pending}
+        onEditQueued={(item) => {
+          setEditingQueue(item);
+          setQueueText(item.message);
+        }}
+        onDeleteQueued={(item) =>
+          void chat
+            .cancelQueued(item.run_id)
+            .catch((reason) => setError(errorForDisplay(reason, "error.action")))
+        }
+        availableHeight={bodyHeight ? Math.max(0, bodyHeight - 20 - (instructions.items.length || instructions.error || instructions.syncError ? 36 : 0)) : undefined}
       />
       </ScrollView>
     </View>
   );
   const conversation = (
-    <View style={{ flex: 1, minHeight: 0, paddingLeft: insets.left, paddingRight: insets.right }} onLayout={(event) => {
+    <View style={{ flex: 1, minHeight: 0, paddingLeft: leftInset, paddingRight: rightInset }} onLayout={(event) => {
       const height = Math.round(event.nativeEvent.layout.height);
       setBodyHeight((current) => current === height ? current : height);
     }}>
@@ -544,6 +706,7 @@ export function ChatScreen({
           <LoadingState />
         ) : sessionId ? (
           <ChatMessages
+            sessionKey={sessionId}
             messages={chat.messages}
             run={chat.run}
             hasOlder={chat.hasOlder}
@@ -554,135 +717,185 @@ export function ChatScreen({
             resume={chat.resume}
             onRetry={retry}
             onEdit={setEditingMessage}
+            onOpenComputer={openComputer}
             readAloud={speech.readAloud}
             bottomInset={composerHeight + 20}
           />
         ) : (
           <View style={[styles.home, { paddingBottom: composerHeight }]}>
-            <AppText
-              size={48}
-              weight="medium"
-              style={{ color: colors.hover, letterSpacing: -2 }}
-            >
-              {brand.displayName}
-            </AppText>
+            <EmptyChat
+              userName={user?.display_name || user?.username}
+              compact={shortViewport}
+              onPickPrompt={(text) => setPrefillRequest((previous) => ({ text, nonce: (previous?.nonce ?? 0) + 1 }))}
+            />
           </View>
         )}
       </BlurScene>
     </View>
   );
-  return (
+  const openMenu = () => {
+    const measuredGeometry = menuGeometry.current;
+    menuRef.current?.measureInWindow((x, y, width, height) => {
+      if (measuredGeometry !== menuGeometry.current) return;
+      setAnchor({ x, y, width, height });
+      setMenu(true);
+    });
+  };
+  const statusColor = status.tone === "danger" ? palette.danger : palette.muted;
+  const header = (
     <View
-      style={[styles.root, { backgroundColor: dark ? "#000000" : "#fafafa" }]}
-      {...gesture.panHandlers}
+      style={[
+        styles.header,
+        { paddingTop: insets.top + 3, paddingLeft: leftInset + 12, paddingRight: rightInset + 12 },
+        shortViewport && { paddingBottom: 4 },
+      ]}
     >
-      <View
-        collapsable={false}
-        style={[styles.drawer, { width: drawerWidth }]}
-        pointerEvents={drawerOpen ? "auto" : "none"}
-        accessibilityElementsHidden={!drawerOpen}
-        importantForAccessibility={drawerOpen ? "auto" : "no-hide-descendants"}
-      >
-        {drawerDisplayed && (
-          <SessionDrawer
-            open={drawerOpen}
-            canAct={drawerNavigation.canAct}
-            onNavigate={drawerNavigation.pushDestination}
-            onSelectSession={(id) => {
-              if (drawerNavigation.selectSession(id)) setDrawerOpen(false);
+      {!wide && (
+        <HeaderGlassAction
+          icon={Menu}
+          label={t("chat.openSidebar")}
+          color={colors.text}
+          onPress={openDrawer}
+        />
+      )}
+      <View style={styles.titleBlock}>
+        {breadcrumbProject && breadcrumbName ? (
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={breadcrumbName}
+            hitSlop={6}
+            onPress={() => {
+              if (drawerNavigation.canHandleInput()) router.push(`/projects/${breadcrumbProject}` as never);
             }}
-            onNewChat={() => {
-              if (drawerNavigation.canAct()) newChat();
-            }}
-            onDeletedSession={(id) => {
-              if (actionSession.current === id) newChat();
-            }}
-            activeId={sessionId}
-          />
-        )}
+            style={styles.breadcrumb}
+          >
+            <Folder size={12} color={palette.muted} strokeWidth={1.8} />
+            <AppText
+              size={12}
+              numberOfLines={1}
+              style={[styles.breadcrumbText, { color: palette.muted, fontFamily: uiFont(theme) }]}
+            >
+              {breadcrumbName}
+            </AppText>
+          </Pressable>
+        ) : null}
+        <AppText weight="medium" size={sessionId ? 15 : 17} numberOfLines={1}>
+          {sessionId ? (chat.session?.title || t("chat.new")) : brand.displayName}
+        </AppText>
+        <View accessibilityLiveRegion="polite" style={styles.status}>
+          {status.text ? (
+            <>
+              {status.tone === "done" ? <Check size={11} color={palette.subtle} strokeWidth={2} /> : null}
+              <AppText
+                size={11}
+                numberOfLines={1}
+                style={{ color: statusColor, fontFamily: uiFont(theme) }}
+              >
+                {status.text}
+              </AppText>
+            </>
+          ) : null}
+        </View>
       </View>
+      <GlassSurface interactive style={[styles.headerActions, { borderRadius: radius.pill }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("computer.title")}
+          accessibilityState={{ selected: computerOpen }}
+          onPress={toggleComputer}
+          style={[
+            styles.headerAction,
+            { borderRadius: radius.pill },
+            computerOpen && { backgroundColor: palette.active },
+          ]}
+        >
+          <Monitor size={20} color={computerOpen ? palette.accent : colors.text} strokeWidth={computerOpen ? 2.1 : 1.8} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.new")}
+          onPress={requestNewChat}
+          style={styles.headerAction}
+        >
+          <SquarePen size={21} color={colors.text} strokeWidth={1.8} />
+        </Pressable>
+        {sessionId ? (
+          <View ref={menuRef} collapsable={false}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("chat.options")}
+              onPress={openMenu}
+              style={styles.headerAction}
+            >
+              <MoreHorizontal size={21} color={colors.text} strokeWidth={1.8} />
+            </Pressable>
+          </View>
+        ) : null}
+      </GlassSurface>
+    </View>
+  );
+  return (
+    <GestureDetector gesture={edgeGesture}>
+    <View style={[styles.root, { backgroundColor: palette.sidebar }]}>
+      {/* Slot 0: persistent wide sidebar/rail, or the compact drawer revealed under the chat page. */}
+      <Reanimated.View
+        collapsable={false}
+        style={[
+          wide
+            ? [styles.sidebar, { borderRightColor: palette.line }]
+            : styles.drawer,
+          sidebarStyle,
+        ]}
+        pointerEvents={wide || drawerOpen ? "auto" : "none"}
+        accessibilityElementsHidden={!wide && !drawerOpen}
+        importantForAccessibility={wide || drawerOpen ? "auto" : "no-hide-descendants"}
+      >
+        {(wide || drawerDisplayed) && (
+          // Inner content keeps its target width while only the clipped outer width animates.
+          <View style={{ width: wide ? sidebarOuter : drawerWidth, flex: 1 }}>
+            <SessionDrawer
+              open={wide || drawerOpen}
+              canAct={drawerNavigation.canAct}
+              onNavigate={drawerNavigation.pushDestination}
+              onSelectSession={(id) => {
+                if (drawerNavigation.selectSession(id) && !wide) setDrawerOpen(false);
+              }}
+              onNewChat={() => {
+                if (drawerNavigation.canAct()) newChat();
+              }}
+              onDeletedSession={(id) => {
+                if (actionSession.current === id) newChat();
+              }}
+              activeId={sessionId}
+              wide={wide}
+              collapsed={railActive}
+              onToggleCollapse={toggleSidebar}
+              computerOpen={computerOpen}
+              onToggleComputer={toggleComputer}
+              onExportSession={(item: Session) => exportSession(item.id, item.title)}
+            />
+          </View>
+        )}
+      </Reanimated.View>
+      {/* Slot 1: the single Chat column. It never remounts across breakpoints, so input focus and scroll survive. */}
       <View
         collapsable={false}
         pointerEvents="box-none"
-        accessibilityElementsHidden={drawerOpen}
-        importantForAccessibility={drawerOpen ? "no-hide-descendants" : "auto"}
-        style={{ flex: 1 }}
+        accessibilityElementsHidden={drawerOpen || computerMode === "overlay"}
+        importantForAccessibility={drawerOpen || computerMode === "overlay" ? "no-hide-descendants" : "auto"}
+        style={styles.chatColumn}
       >
-        <Animated.View
+        <Reanimated.View
           collapsable={false}
           style={[
             styles.mainFrame,
-            {
-              backgroundColor: mainSurface.background,
-              transform: [{ translateX: shift }],
-              borderRadius: mainSurface.radius,
-              shadowOpacity: mainSurface.shadow,
-              elevation: mainSurface.elevation,
-            },
+            { backgroundColor: palette.canvas },
+            drawerDisplayed && !wide && { boxShadow: theme.shadow.card },
+            mainFrameStyle,
           ]}
         >
-          <Animated.View
-            style={[
-              styles.main,
-              {
-                backgroundColor: mainSurface.background,
-                borderRadius: mainSurface.radius,
-                borderColor: mainSurface.border,
-              },
-            ]}
-          >
-            <View style={[styles.header, { paddingTop: insets.top + 3, paddingLeft: insets.left + 12, paddingRight: insets.right + 12 }, shortViewport && { paddingBottom: 4 }]}>
-              <HeaderGlassAction
-                icon={Menu}
-                label={t("chat.openSidebar")}
-                color={colors.text}
-                onPress={openDrawer}
-              />
-              <AppText
-                weight="medium"
-                size={sessionId ? 15 : 23}
-                numberOfLines={1}
-                style={styles.title}
-              >
-                {sessionId ? (chat.session?.title || t("chat.new")) : brand.displayName}
-              </AppText>
-              {sessionId ? (
-                <GlassSurface interactive style={styles.headerActions}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("chat.new")}
-                    onPress={requestNewChat}
-                    style={styles.headerAction}
-                  >
-                    <SquarePen size={21} color={colors.text} strokeWidth={1.8} />
-                  </Pressable>
-                  <View ref={menuRef} collapsable={false}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t("chat.options")}
-                      onPress={() => {
-                        const measuredGeometry = menuGeometry.current;
-                        menuRef.current?.measureInWindow((x, y, width, height) => {
-                          if (measuredGeometry !== menuGeometry.current) return;
-                          setAnchor({ x, y, width, height });
-                          setMenu(true);
-                        });
-                      }}
-                      style={styles.headerAction}
-                    >
-                      <MoreHorizontal size={21} color={colors.text} strokeWidth={1.8} />
-                    </Pressable>
-                  </View>
-                </GlassSurface>
-              ) : (
-                <HeaderGlassAction
-                  icon={SquarePen}
-                  label={t("chat.new")}
-                  color={colors.text}
-                  onPress={requestNewChat}
-                />
-              )}
-            </View>
+          <Reanimated.View style={[styles.main, { backgroundColor: palette.canvas }, mainStyle]}>
+            {header}
             <ErrorNotice
               error={error || chat.error}
               retry={
@@ -701,18 +914,11 @@ export function ChatScreen({
               </KeyboardAvoidingView>
             )}
             {!keyboardVisible && insets.bottom > 0 && (
-              <Animated.View
+              <View
                 pointerEvents="none"
                 accessibilityElementsHidden
                 importantForAccessibility="no"
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  height: insets.bottom,
-                  backgroundColor: mainSurface.background,
-                }}
+                style={[styles.bottomFill, { height: insets.bottom, backgroundColor: palette.canvas }]}
               />
             )}
             {drawerOpen && (
@@ -724,19 +930,49 @@ export function ChatScreen({
                 }}
               />
             )}
-          </Animated.View>
-        </Animated.View>
+          </Reanimated.View>
+        </Reanimated.View>
       </View>
+      {/* Slot 2: one Computer instance, docked right in a wide split or laid over Chat; changing mode never reloads it. */}
+      {computerOpen && (
+        <View
+          style={
+            computerMode === "split"
+              ? [styles.computerPane, { width: computerWidth, borderLeftColor: palette.line, backgroundColor: palette.canvas }]
+              : [styles.computerOverlay, { left: wide ? sidebarOuter : 0, backgroundColor: palette.canvas }]
+          }
+        >
+          <ComputerEmbed showHeader onClose={() => setComputerOpen(false)} applySafeBottom applySafeRight />
+        </View>
+      )}
       <AnchoredMenu
         visible={menu}
         onClose={() => setMenu(false)}
         anchor={anchor}
         items={[
           {
+            key: "pin",
+            title: t(isPinned ? "sidebar.unpin" : "sidebar.pin"),
+            icon: isPinned ? PinOff : Pin,
+            onPress: togglePin,
+          },
+          {
+            key: "export",
+            title: t("sidebar.export"),
+            icon: Download,
+            onPress: () => {
+              setMenu(false);
+              if (sessionId) exportSession(sessionId, chat.session?.title ?? "");
+            },
+          },
+          {
             key: "rename",
-            title: t("common.rename"),
+            title: t("chat.rename"),
             icon: Pencil,
-            onPress: () => setRenaming(true),
+            onPress: () => {
+              setMenu(false);
+              setRenaming(true);
+            },
           },
           {
             key: "delete",
@@ -796,6 +1032,7 @@ export function ChatScreen({
         </ScrollView>
       </Sheet>
     </View>
+    </GestureDetector>
   );
 }
 
@@ -811,8 +1048,9 @@ function HeaderGlassAction({
   color: string;
   onPress: () => void;
 }) {
+  const { radius } = useTokens();
   return (
-    <GlassSurface interactive style={styles.headerSingleAction}>
+    <GlassSurface interactive style={[styles.headerSingleAction, { borderRadius: radius.pill }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -826,47 +1064,35 @@ function HeaderGlassAction({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, overflow: "hidden" },
+  root: { flex: 1, flexDirection: "row", overflow: "hidden" },
   drawer: { position: "absolute", left: 0, top: 0, bottom: 0 },
-  mainFrame: {
-    flex: 1,
-    shadowColor: "#000000",
-    shadowOffset: { width: -4, height: 0 },
-    shadowRadius: 14,
-  },
+  sidebar: { overflow: "hidden", borderRightWidth: StyleSheet.hairlineWidth },
+  chatColumn: { flex: 1, minWidth: 0 },
+  mainFrame: { flex: 1 },
   main: { flex: 1, overflow: "hidden", borderWidth: StyleSheet.hairlineWidth },
   header: {
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 12,
-    paddingBottom: 10,
+    paddingBottom: 8,
     gap: 10,
   },
-  title: { flex: 1 },
-  headerSingleAction: { width: 44, height: 44, borderRadius: 22 },
-  headerActions: { flexDirection: "row", height: 44, borderRadius: 22 },
+  titleBlock: { flex: 1, minWidth: 0, justifyContent: "center" },
+  breadcrumb: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", maxWidth: "100%" },
+  breadcrumbText: { flexShrink: 1 },
+  status: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 0 },
+  headerSingleAction: { width: 44, height: 44 },
+  headerActions: { flexDirection: "row", height: 44 },
   headerAction: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  home: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingBottom: 75,
-  },
+  home: { flex: 1 },
+  bottomFill: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  computerPane: { borderLeftWidth: StyleSheet.hairlineWidth },
+  computerOverlay: { position: "absolute", top: 0, right: 0, bottom: 0, zIndex: 10 },
   composerArea: {
     position: "absolute",
     bottom: 0,
     left: 0,
     right: 0,
     paddingTop: 6,
-  },
-  queue: { maxHeight: 40, marginHorizontal: 12, marginBottom: 4 },
-  queueItem: {
-    flexDirection: "row",
-    gap: 7,
-    alignItems: "center",
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingLeft: 10,
-    marginRight: 8,
   },
 });

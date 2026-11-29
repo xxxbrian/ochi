@@ -1,4 +1,5 @@
 const { testI18n } = require('./helpers/i18n.cjs');
+const viewer = require('./helpers/viewer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,7 +8,13 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
-const walk = (node) => Array.isArray(node) ? node.flatMap(walk) : node && typeof node === 'object' && 'type' in node ? [node, ...walk(node.props.children)] : [];
+const walk = (node) => Array.isArray(node)
+  ? node.flatMap(walk)
+  : node && typeof node === 'object' && 'type' in node
+    ? typeof node.type === 'function'
+      ? walk(node.type(node.props))
+      : [node, ...walk(node.props.children)]
+    : [];
 const find = (tree, type) => walk(tree).find((node) => node.type === type);
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const plugin = (id, patch = {}) => ({ id, name: id, description: 'Plugin description', enabled: true, default_enabled: false, effective_enabled: false, locked: false, skill_ids: [], mcp_ids: [], ...patch });
@@ -39,21 +46,28 @@ function harness(platform = 'ios') {
   }).outputText;
   const module = { exports: {} };
   vm.runInNewContext(output, {
-    module, exports: module.exports, AbortController, Map, Error,
+    module, exports: module.exports, AbortController, Map, Set, Error, setTimeout, clearTimeout,
     require(name) {
         const translated = testI18n.importFor(name); if (translated) return translated;
 
       if (name === 'react') return hooks;
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
       if (name === 'react-native') return {
-        ...Object.fromEntries(['ActivityIndicator', 'FlatList', 'Switch', 'View'].map((name) => [name, name])),
+        ...Object.fromEntries(['ActivityIndicator', 'FlatList', 'Pressable', 'Switch', 'View'].map((name) => [name, name])),
         Platform: { OS: platform }, StyleSheet: { create: (value) => value, hairlineWidth: 0.5 },
         AppState: { addEventListener(_event, listener) { listeners.add(listener); return { remove() { listeners.delete(listener); } }; } },
       };
+      if (name === 'react-native-reanimated') return viewer.reanimatedStub;
       if (name === 'expo-router') return { useFocusEffect(callback) { hooks.useEffect(() => focused ? callback() : undefined, [callback, focused]); } };
       if (name === 'react-native-safe-area-context') return { useSafeAreaInsets: () => ({ bottom: 34 }) };
-      if (name === 'lucide-react-native') return { LockKeyhole: 'LockKeyhole', Puzzle: 'Puzzle' };
-      if (name === '../providers/AppProvider') return { useApp: () => ({ user, colors: { text: '#fff', raised: '#222', muted: '#aaa', border: '#444' }, dark: true }) };
+      if (name === 'lucide-react-native') return new Proxy({}, { get: (_target, key) => key });
+      if (name === '../lib/haptics') return viewer.viewerImports['../lib/haptics'];
+      if (name === '../lib/reducedMotion') return { useReducedMotion: () => true };
+      if (name === '../ui/Primitives') return viewer.primitivesStub({ dark: true });
+      if (name === '../providers/AppProvider') {
+        const current = () => ({ ...viewer.appTheme({ dark: true }), user, colors: { text: '#fff', raised: '#222', muted: '#aaa', border: '#444' }, dark: true });
+        return { useApp: current, useTheme: current };
+      }
       if (name === '../lib/api') return {
         getAPIBaseURL: () => server,
         api: {
@@ -72,7 +86,8 @@ function harness(platform = 'ios') {
   return {
     requests, mutations, settle,
     get list() { return find(tree, 'FlatList').props; },
-    get error() { return this.list.ListHeaderComponent.props.error; },
+    get errorBanner() { return find(this.list.ListHeaderComponent, 'ErrorBanner')?.props; },
+    get error() { return this.errorBanner?.message ?? ''; },
     row(id) { const list = this.list, index = list.data.findIndex((item) => item.id === id); return list.renderItem({ item: list.data[index], index }); },
     switch(id) { return find(this.row(id), 'Switch').props; },
     foreground() { listeners.forEach((listener) => listener('active')); },
@@ -89,7 +104,7 @@ test('mandatory plugins cannot be toggled; optional switches save optimistically
   const mandatory = h.switch('mandatory');
   assert.equal(mandatory.value, true);
   assert.equal(mandatory.disabled, true);
-  assert.equal(mandatory.thumbColor, undefined);
+  assert.notEqual(mandatory.thumbColor, mandatory.trackColor.true);
   mandatory.onValueChange(false);
   assert.equal(h.mutations.length, 0);
   const optional = h.switch('optional');
@@ -110,12 +125,12 @@ test('failed mutations roll back and retry refreshes authoritative admin policy 
   const h = harness('android');
   h.requests[0].resolve([plugin('optional')]); await h.settle();
   h.switch('optional').onValueChange(true); await h.settle();
-  assert.equal(h.switch('optional').thumbColor, '#ffffff');
+  assert.equal(h.switch('optional').thumbColor, viewer.appTheme({ dark: true }).resolvedTheme.colors.accentInk);
   h.mutations[0].reject(new Error('保存失败')); await h.settle();
   assert.equal(h.switch('optional').value, false);
   assert.equal(h.switch('optional').disabled, false);
-  assert.equal(h.error.message, '保存失败');
-  h.list.ListHeaderComponent.props.retry(); await h.settle();
+  assert.equal(h.error, '保存失败');
+  h.errorBanner.onRetry(); await h.settle();
   assert.equal(h.list.data.length, 1);
   assert.equal(h.list.refreshing, true);
   h.requests[1].resolve([plugin('optional', { default_enabled: true }), plugin('unavailable', { enabled: false })]); await h.settle();
@@ -173,6 +188,6 @@ test('stale refreshes cannot undo a switch and returning to the page or foregrou
   h.foreground(); await h.settle();
   h.requests[3].resolve([]); await h.settle();
   assert.equal(h.list.data.length, 0);
-  assert.equal(h.list.ListEmptyComponent.props.text, '暂无可用插件');
+  assert.equal(h.list.ListEmptyComponent.props.title, '暂无可用插件');
   h.unmount();
 });

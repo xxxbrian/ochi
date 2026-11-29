@@ -141,8 +141,10 @@ answer folds its earlier public updates. A turn with no final answer must not
 collapse its prose into process details.
 
 Web Markdown uses Streamdown with CJK, math/KaTeX and lazy code highlighting.
-Native Markdown uses Enriched Markdown/MD4C and RaTeX. Isolated HTML artifacts
-and the authenticated computer viewer can use WebViews; the chat itself does not.
+Native Markdown uses Enriched Markdown/MD4C and RaTeX, with a streaming-only
+delimiter/fence/math balancer (`markdownRepair`) to prevent partial-token flicker
+while live prose streams. Isolated HTML artifacts and the authenticated computer
+viewer can use WebViews; the chat itself does not.
 
 ## Web Shell
 
@@ -207,24 +209,49 @@ iOS and Android share the same visual language; Android is not a separate
 Material redesign. Native iOS materials/menus are used where supported; Android
 uses React Native/Expo surfaces with accessible opaque fallbacks.
 
-- The moving chat page separates visually from the sidebar in both themes.
-  Account/header and bottom controls may stay fixed; navigation and history
-  share one scrollable content area.
+- Compact viewports (`< 720pt`) use an edge-gesture sliding drawer whose moving
+  chat frame separates visually from the sidebar in both themes. Wide viewports
+  (`>= 720pt`, iPad and tablets in portrait or landscape) use one persistent
+  Chat tree with a collapsible `264pt` sidebar / `56pt` icon rail and an
+  optional side-by-side Computer pane (50/50 split of remaining width, capped at
+  `520pt`, auto-collapsing the sidebar to the rail when needed to keep at least
+  `320pt` per pane). Account/header and bottom controls may stay fixed;
+  navigation and history share one scrollable content area with server-side
+  pinned sessions ahead of calendar-grouped history.
 - First send expands the current conversation in place, not a second pushed
   screen. Sidebar destinations must not reveal an intermediate home frame.
-- Settings uses normal nested pages. Session search has an opaque full-screen
-  background; keyboard avoidance moves its input/results, not that background.
+- Settings uses normal nested pages (including Appearance with Light/Dark/System,
+  Mono/Quiet look, text size 85–125%, density and reduced motion; Models; Data &
+  privacy; Memory with kind/scope filters and 6-second undo delete; Plugins).
+  Session search has an opaque full-screen background; keyboard avoidance moves
+  its input/results, not that background.
 - Model/reasoning menus preserve the active composer and keyboard. Their full
-  dismissal animation completes before the menu unmounts.
+  dismissal animation completes before the menu unmounts. Queued turns sit in a
+  vertical tray above the composer card, and per-attachment uploads show real
+  progress, abort and retry.
 - Message/history actions use long press and haptics, with native iOS context
   previews. Rename uses an iOS system prompt or a centered Android dialog.
-- Images open a black full-screen viewer animated from the thumbnail. Downward
-  dismissal applies at fit scale; zoomed dragging pans instead.
-- Documents use a full-screen page, not a bottom drawer. PDFs render locally
-  with native scrolling/zoom and page counts on both platforms. Download private
-  bytes before rendering, cancel and clear previews when closed or changed, and
-  never pass bearer headers to a renderer or external artifact origin. Text and
-  HTML retain isolated previews; unsupported formats keep download/share actions.
+  Settled assistant replies show quiet monospace `model · effort · duration`
+  metadata alongside copy, share, read-aloud and retry actions.
+- Images render in a 1–4 tile photo grid (with `+N` overflow) and open a dark
+  full-screen gallery animated from the active thumbnail. Multi-image sets
+  support UI-thread horizontal paging, a thumbnail strip, zoom indicator,
+  auto-hiding chrome and clipboard/share actions. Downward dismissal applies at
+  fit scale; zoomed dragging pans instead.
+- Documents use a full-screen page, not a bottom drawer, with skeleton/progress
+  loading rather than generic spinners and an `AnchoredMenu` version switcher
+  when multiple versions share a filename. PDFs render locally with native
+  scrolling/zoom and page counts on both platforms. Code files show line-number
+  gutters, syntax colors and line-wrap toggles; CSV files render sortable
+  tables; HTML/SVG offer a desktop-width toggle; unsupported formats keep
+  download/share actions. Download private bytes before rendering, cancel and
+  clear previews when closed or changed, and never pass bearer headers to a
+  renderer or external artifact origin.
+- Native loading and motion match Web's vocabulary: four breathing bars for live
+  process headers, per-family tool tiles, skeleton rows, loading dots, hairline
+  progress bars, three-bar session waves and a single root toast host. Generic
+  `ActivityIndicator` is restricted to the pre-auth splash, pull-to-refresh,
+  WebView loading and system installer flows.
 - Landscape uses actual window size and safe areas, bounds overlays to the
   available height and accounts for keyboard, navigation and composer occlusion.
 

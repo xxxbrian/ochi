@@ -9,18 +9,30 @@ const ts = require('typescript');
 const sharedLoad = require("../../shared/conversation/test-loader.cjs").createLoader(ts, require);
 const sharedModule = (name) => name.includes("shared/conversation/") ? sharedLoad(path.resolve(__dirname, "../..", "shared/conversation", name.split("shared/conversation/")[1] + ".ts")) : undefined;
 
-function load(file, imports = {}, tail = '', globals = {}) {
-  const source = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+function loadInContext(absolutePath, imports = {}, tail = '', globals = {}) {
+  const source = fs.readFileSync(absolutePath, 'utf8');
   const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const module = { exports: {} };
   vm.runInNewContext(output + tail, {
     module, exports: module.exports, URL, ...globals,
     require(name) {
-      if (sharedModule(name)) return sharedModule(name);
-        const translated = testI18n.importFor(name); if (translated) return translated;
- if (name in imports) return imports[name]; throw new Error(`Unexpected import: ${name}`); },
-  }, { filename: file });
+      if (name.includes("shared/conversation/")) {
+        const target = path.resolve(__dirname, "../..", "shared/conversation", name.split("shared/conversation/")[1] + ".ts");
+        return globals.URL && target.endsWith("searchSources.ts") ? loadInContext(target, imports, '', globals) : sharedLoad(target);
+      }
+      if (name.startsWith('.') && absolutePath.includes('shared/conversation/')) {
+        return sharedLoad(path.resolve(path.dirname(absolutePath), `${name}.ts`));
+      }
+      const translated = testI18n.importFor(name); if (translated) return translated;
+      if (name in imports) return imports[name];
+      throw new Error(`Unexpected import: ${name}`);
+    },
+  }, { filename: absolutePath });
   return module.exports;
+}
+
+function load(file, imports = {}, tail = '', globals = {}) {
+  return loadInContext(path.resolve(__dirname, '..', file), imports, tail, globals);
 }
 
 const process = load('src/lib/processTimeline.ts');

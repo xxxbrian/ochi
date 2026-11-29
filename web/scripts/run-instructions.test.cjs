@@ -216,24 +216,32 @@ function composerHarness(native, patch = {}) {
   };
   react.useLayoutEffect = react.useEffect;
   react.useCallback = (callback) => callback;
+  react.useMemo = (factory) => factory();
+  const viewer = require('../../mobile/scripts/helpers/viewer.cjs');
   const icons = new Proxy({}, { get: (_target, key) => key });
   const chrome = new Proxy({}, { get: (_target, key) => key });
   const imports = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'lucide-react': icons, 'lucide-react-native': icons,
     '../lib/api': { api: { upload: async () => ({ id: 'file', name: 'file', mime_type: 'text/plain', url: '/file', size: 1 }) } },
     '../../../shared/speech': load('shared/speech.ts'),
+    '../../../shared/conversation/models': load('shared/conversation/models.ts'),
     '../hooks/useDictation': { useDictation: () => ({ available: false, pending: false, state: null, cancel() {} }) },
     './DictationControls': { DictationControls: 'DictationControls' },
     './ui/Select': { SelectField: 'SelectField' }, '../lib/composeEvent': { COMPOSE_EVENT: 'ochi:compose' }, './FileCards': { sizeText: String }, './BrandIcon': { BrandIcon: 'BrandIcon' }, './composer.css': {},
     '@base-ui/react/popover': { Popover: chrome }, '@base-ui/react/menu': { Menu: chrome },
     'react-native': { ...chrome, ...Object.fromEntries(['ActivityIndicator', 'Image', 'Pressable', 'ScrollView', 'Switch', 'Text', 'TextInput', 'View'].map((name) => [name, name])), Platform: { OS: 'ios' }, StyleSheet: { create: (value) => value, hairlineWidth: 0.5 }, useWindowDimensions: () => ({ width: 393, fontScale: 1 }) },
+    'react-native-reanimated': viewer.reanimatedStub,
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) },
     '../ui/overlayGeometry': load('mobile/src/ui/overlayGeometry.ts'),
+    '../lib/haptics': viewer.viewerImports['../lib/haptics'],
+    '../lib/reducedMotion': { useReducedMotion: () => true },
+    '../lib/theme': viewer.theme,
+    '../ui/Primitives': viewer.primitivesStub(),
     'expo-document-picker': { getDocumentAsync: async () => ({ canceled: false, assets: [{ uri: 'file:///qa.txt', name: 'qa.txt', mimeType: 'text/plain' }] }) }, 'expo-image-picker': {},
     'expo-secure-store': { getItemAsync: async (key) => storage.get(key), setItemAsync: async (key, value) => storage.set(key, value), deleteItemAsync: async (key) => storage.delete(key) },
-    '../providers/AppProvider': { useTheme: () => ({ colors: { text: '#111', muted: '#777', border: '#ddd', canvas: '#fff', hover: '#eee' }, fonts: { regular: 'Geist' }, dark: false }) },
+    '../providers/AppProvider': { useTheme: () => ({ ...viewer.appTheme(), colors: { text: '#111', muted: '#777', border: '#ddd', canvas: '#fff', hover: '#eee' }, fonts: { regular: 'Geist' }, dark: false }) },
     '../ui/GlassSurface': { GlassSurface: 'GlassSurface' }, '../ui/AnchoredMenu': { AnchoredMenu: 'AnchoredMenu' }, '../ui/Sheet': { Sheet: 'Sheet' }, '../ui/MenuTrigger': { MenuTrigger: 'MenuTrigger' }, '../ui/IconButton': { IconButton: 'IconButton' },
-    './ScreenChrome': chrome, './Artifacts': { ArtifactCards: 'ArtifactCards' }, './ModelIcon': { ModelIcon: 'ModelIcon' },
+    './ScreenChrome': chrome, './Artifacts': { ArtifactCards: 'ArtifactCards' }, './ModelIcon': { ModelIcon: 'ModelIcon' }, './QueuedTray': { QueuedTray: 'QueuedTray' },
   };
   const module = load(`${native ? 'mobile' : 'web'}/src/components/Composer.tsx`, imports, {
     setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,

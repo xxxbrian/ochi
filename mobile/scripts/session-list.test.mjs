@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import localeTools from './helpers/i18n.cjs';
-const { appendSessionPage, createSessionListCache, mergeFirstSessionPage, sessionActivity } = localeTools.testI18n.load('src/lib/sessionList.ts');
+const { appendSessionPage, compareSessions, createSessionListCache, mergeFirstSessionPage, sessionActivity } = localeTools.testI18n.load('src/lib/sessionList.ts');
 
 const session = (rank, patch = {}) => ({
   id: `session-${String(rank).padStart(3, '0')}`, title: `Conversation ${rank}`, computer_enabled: false,
@@ -193,4 +193,26 @@ test('run badges derive from real server state, distinguish waiting states, and 
   for (const status of ['waiting_user', 'waiting_resource', 'queued']) assert.equal(sessionActivity(session(1, { run_status: status })).spinning, false);
   assert.equal(sessionActivity(session(1, { run_status: 'completed' })), null);
   assert.equal(sessionActivity(session(1, { run_status: 'completed', queued_count: 2 })).label, '2 条待处理');
+});
+
+test('pinned sessions sort ahead of unpinned sessions by pinned_at desc and preserve tail rows across first-page merges', async () => {
+  const pinnedNew = session(50, { pinned_at: '2030-01-02T00:00:00Z' });
+  const pinnedOld = session(60, { pinned_at: '2030-01-01T12:00:00Z' });
+  const unpinnedNew = session(1);
+  const unpinnedOld = session(2);
+  const sorted = [unpinnedOld, pinnedOld, unpinnedNew, pinnedNew].sort(compareSessions);
+  assert.deepEqual(sorted.map((item) => item.id), [pinnedNew.id, pinnedOld.id, unpinnedNew.id, unpinnedOld.id]);
+
+  // Merging a first page with pinned rows at the top preserves older unpinned tail rows.
+  const current = { items: [unpinnedNew, unpinnedOld], paged: true, cursor: 'cursor-2' };
+  const merged = mergeFirstSessionPage(current, { items: [pinnedNew, unpinnedNew], next_cursor: 'cursor-1' });
+  assert.deepEqual(merged.items.map((item) => item.id), [pinnedNew.id, unpinnedNew.id, unpinnedOld.id]);
+
+  // Local pin/unpin update re-sorts the cached page immediately.
+  const cache = createSessionListCache(async () => ({ items: [unpinnedNew, unpinnedOld] }));
+  await cache.refresh();
+  cache.updateSession({ ...unpinnedOld, pinned_at: '2030-01-02T00:00:00Z' });
+  assert.deepEqual(cache.getSnapshot().page.items.map((item) => item.id), [unpinnedOld.id, unpinnedNew.id]);
+  cache.updateSession({ ...unpinnedOld, pinned_at: null });
+  assert.deepEqual(cache.getSnapshot().page.items.map((item) => item.id), [unpinnedNew.id, unpinnedOld.id]);
 });

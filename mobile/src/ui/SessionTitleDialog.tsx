@@ -1,11 +1,13 @@
 import { errorForDisplay, errorText, type DisplayError } from "../lib/errors";
 import { t, useI18n } from "../lib/i18n";
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, useWindowDimensions, type TextInputInstance } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View, useWindowDimensions, type TextInputInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated from 'react-native-reanimated';
 import { useTheme } from '../providers/AppProvider';
+import { resolveTheme } from '../lib/theme';
 import { AppText } from '../components/ScreenChrome';
+import { LoadingDots } from './Primitives';
 import { GlassSurface } from './GlassSurface';
 import { useModalTransition } from './useModalTransition';
 import { modalOrientations } from './overlayGeometry';
@@ -60,7 +62,10 @@ function NativeTitlePrompt({ visible, ...props }: SessionTitleDialogProps) {
 
 function TitlePrompt({ visible, title, onClose, onSave }: SessionTitleDialogProps) {
   useI18n();
-  const { colors, fonts } = useTheme();
+  const theme = useTheme();
+  const { colors } = theme;
+  const resolved = theme.resolvedTheme ?? resolveTheme({ dark: Boolean(theme.dark) });
+  const { radius, uiFonts, scaledType } = resolved;
   const insets = useSafeAreaInsets();
   const viewport = useWindowDimensions();
   const compact = viewport.width > viewport.height;
@@ -92,7 +97,7 @@ function TitlePrompt({ visible, title, onClose, onSave }: SessionTitleDialogProp
         }, 150);
       }}>
       <Animated.View style={[StyleSheet.absoluteFill, motion.backdrop]}>
-        <Pressable accessibilityLabel={t("chat.cancelRename")} disabled={saving} onPress={onClose} style={[StyleSheet.absoluteFill, { backgroundColor: '#00000050' }]} />
+        <Pressable accessibilityLabel={t("chat.cancelRename")} disabled={saving} onPress={onClose} style={[StyleSheet.absoluteFill, { backgroundColor: resolved.colors.scrim }]} />
       </Animated.View>
       <KeyboardAvoidingView style={styles.fill} behavior="padding" pointerEvents="box-none">
         <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="none" bounces={false} contentContainerStyle={[styles.center, {
@@ -100,20 +105,20 @@ function TitlePrompt({ visible, title, onClose, onSave }: SessionTitleDialogProp
           paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8,
         }]}>
         <Animated.View style={[styles.dialog, motion.surface]}>
-          <GlassSurface style={[styles.panel, compact && { gap: 12, padding: 14 }]}>
+          <GlassSurface style={[styles.panel, { borderRadius: radius.dialog }, compact && { gap: 12, padding: 14 }]}>
             <AppText size={18} weight="medium" style={styles.title}>{t("chat.rename")}</AppText>
             <TextInput ref={input} value={draft} onChangeText={setDraft} selectTextOnFocus editable={!saving} disableFullscreenUI
               accessibilityLabel={t("chat.title")} returnKeyType="done" onSubmitEditing={() => void save()}
-              style={[styles.input, { color: colors.text, backgroundColor: colors.hover, fontFamily: fonts.regular }]} />
+              style={[styles.input, { borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, borderColor: resolved.colors.lineStrong, color: colors.text, backgroundColor: colors.hover, fontFamily: uiFonts.regular, fontSize: scaledType.prose }]} />
             {Boolean(error) && <AppText size={13} style={{ color: colors.error }}>{errorText(error)}</AppText>}
             <View style={styles.buttons}>
               <Pressable accessibilityRole="button" onPress={onClose} disabled={saving}
-                style={({ pressed }) => [styles.button, { backgroundColor: colors.hover, opacity: pressed ? 0.7 : 1 }]}>
+                style={({ pressed }) => [styles.button, { borderRadius: radius.md, backgroundColor: colors.hover, opacity: pressed ? 0.7 : 1 }]}>
                 <AppText weight="medium">{t("common.cancel")}</AppText>
               </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => void save()} disabled={!draft.trim() || saving}
-                style={({ pressed }) => [styles.button, { backgroundColor: colors.text, opacity: !draft.trim() || pressed ? 0.5 : 1 }]}>
-                {saving ? <ActivityIndicator color={colors.canvas} /> : <AppText weight="medium" style={{ color: colors.canvas }}>{t("common.confirm")}</AppText>}
+              <Pressable accessibilityRole="button" accessibilityLabel={t("common.confirm")} accessibilityState={{ busy: saving, disabled: !draft.trim() || saving }} onPress={() => void save()} disabled={!draft.trim() || saving}
+                style={({ pressed }) => [styles.button, { borderRadius: radius.md, backgroundColor: colors.text, opacity: !draft.trim() || pressed ? 0.5 : 1 }]}>
+                {saving ? <LoadingDots color={colors.canvas} size={4} /> : <AppText weight="medium" style={{ color: colors.canvas }}>{t("common.confirm")}</AppText>}
               </Pressable>
             </View>
           </GlassSurface>
@@ -128,9 +133,9 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   center: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },
   dialog: { width: '100%', maxWidth: 350 },
-  panel: { borderRadius: 28, padding: 18, gap: 16 },
+  panel: { padding: 18, gap: 16 },
   title: { textAlign: 'center', marginVertical: 4 },
-  input: { height: 48, borderRadius: 24, paddingHorizontal: 16, fontSize: 16 },
+  input: { height: 48, paddingHorizontal: 16 },
   buttons: { flexDirection: 'row', gap: 10 },
-  button: { flex: 1, height: 46, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  button: { flex: 1, height: 46, alignItems: 'center', justifyContent: 'center' },
 });

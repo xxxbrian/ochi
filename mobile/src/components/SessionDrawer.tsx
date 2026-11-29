@@ -1,8 +1,7 @@
 import { errorForDisplay, type DisplayError } from "../lib/errors";
-import { t, useI18n } from "../lib/i18n";
-import { useEffect, useRef, useState } from "react";
+import { t, useI18n, type MessageKey } from "../lib/i18n";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   Pressable,
@@ -13,30 +12,73 @@ import {
 } from "react-native";
 import {
   CalendarClock,
+  Download,
   Folder,
   LogOut,
   Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
+  Pin,
+  PinOff,
   Search,
   Settings,
   Shield,
   SquarePen,
   Trash2,
+  type LucideIcon,
 } from "lucide-react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { brand } from "../../brand.config";
 import { api } from "../lib/api";
+import { exportTranscript } from "../lib/exportTranscript";
+import { haptics } from "../lib/haptics";
 import type { Session } from "../lib/types";
-import { useApp, useSessionList, useTheme } from "../providers/AppProvider";
-import { appendSessionPage, mergeFirstSessionPage, sessionActivity, type DrawerSessionList } from "../lib/sessionList";
+import { useApp, useSessionList } from "../providers/AppProvider";
+import {
+  appendSessionPage,
+  compareSessions,
+  mergeFirstSessionPage,
+  sessionActivity,
+  type DrawerSessionList,
+} from "../lib/sessionList";
+import { groupSessions, type SessionGroupKey } from "../../../shared/sessionGroups";
 import { GlassSurface } from "../ui/GlassSurface";
 import { IconButton } from "../ui/IconButton";
 import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { LongPressMenu } from "../ui/LongPressMenu";
 import { SessionTitleDialog } from "../ui/SessionTitleDialog";
+import { LoadingDots, SessionWave, SkelRows, toast, uiFont, useTokens } from "../ui/Primitives";
 import { AppText, ErrorNotice } from "./ScreenChrome";
-import { SessionSearch, sessionDate } from "./SessionSearch";
+import { SessionSearch } from "./SessionSearch";
+
+const groupLabels: Record<SessionGroupKey, MessageKey> = {
+  today: "sidebar.group.today",
+  yesterday: "sidebar.group.yesterday",
+  week: "sidebar.group.week",
+  older: "sidebar.group.older",
+};
+
+type DrawerRow =
+  | { type: "section"; key: string; label: string }
+  | { type: "session"; key: string; item: Session };
+
+/** Pinned rows first, then the remaining history bucketed by local day like Web's sidebar. */
+function drawerRows(items: readonly Session[]): DrawerRow[] {
+  const pinned = items.filter((item) => Boolean(item.pinned_at));
+  const unpinned = items.filter((item) => !item.pinned_at);
+  const rows: DrawerRow[] = [];
+  if (pinned.length) {
+    rows.push({ type: "section", key: "section:pinned", label: t("sidebar.pinned") });
+    pinned.forEach((item) => rows.push({ type: "session", key: item.id, item }));
+  }
+  for (const group of groupSessions(unpinned)) {
+    rows.push({ type: "section", key: `section:${group.key}`, label: t(groupLabels[group.key]) });
+    group.items.forEach((item) => rows.push({ type: "session", key: item.id, item }));
+  }
+  return rows;
+}
 
 export function SessionDrawer({
   open,
@@ -46,6 +88,12 @@ export function SessionDrawer({
   onNewChat,
   onDeletedSession,
   activeId,
+  wide = false,
+  collapsed = false,
+  onToggleCollapse,
+  computerOpen = false,
+  onToggleComputer,
+  onExportSession,
 }: {
   open: boolean;
   canAct: () => boolean;
@@ -54,19 +102,28 @@ export function SessionDrawer({
   onNewChat: () => void;
   onDeletedSession: (sessionId: string) => void;
   activeId?: string;
+  wide?: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+  computerOpen?: boolean;
+  onToggleComputer?: () => void;
+  onExportSession?: (session: Session) => void;
 }) {
   useI18n();
-  const { user, colors, dark, invalidateLists, signOut } =
-    useApp();
+  const { user, invalidateLists, signOut } = useApp();
+  const theme = useTokens();
+  const { colors, radius } = theme;
   const { page, refreshing, error: listError, cache } = useSessionList();
   const insets = useSafeAreaInsets();
   const viewport = useWindowDimensions();
-  const geometry = `${viewport.width}:${viewport.height}:${insets.left}:${insets.top}`;
+  const rail = wide && collapsed;
+  const geometry = `${viewport.width}:${viewport.height}:${insets.left}:${insets.top}:${wide}:${rail}`;
   const menuGeometry = useRef(geometry);
   menuGeometry.current = geometry;
   const [retained, setRetained] = useState(() => ({ cache, list: mergeFirstSessionPage({ items: [], paged: false }, page ?? { items: [] }) }));
   const list: DrawerSessionList = retained.cache === cache ? retained.list : { items: page?.items ?? [], cursor: page?.next_cursor, paged: false };
   const { items, cursor } = list;
+  const rows = useMemo(() => drawerRows(items), [items]);
   const loading = !page && refreshing;
   const [pulling, setPulling] = useState(false);
   const [paging, setPaging] = useState(false);
@@ -151,14 +208,74 @@ export function SessionDrawer({
       setError(errorForDisplay(reason, "error.openPage"));
     }
   }
+  function openSearch() {
+    if (!canAct()) return;
+    searchSelection.current = onSelectSession;
+    setSearch(true);
+  }
+  function openAccountMenu() {
+    if (!canAct()) return;
+    const owner = canAct;
+    const measuredGeometry = menuGeometry.current;
+    account.current?.measureInWindow((x, y, width, height) => {
+      if (!owner() || measuredGeometry !== menuGeometry.current) return;
+      setAnchor({ x, y, width, height });
+      setAccountMenu(true);
+    });
+  }
+  function patchRetained(updated: Session) {
+    setRetained((current) => {
+      const next = current.list.items.map((item) => item.id === updated.id
+        ? { ...item, title: updated.title, title_source: updated.title_source, pinned_at: updated.pinned_at ?? null }
+        : item);
+      const reorder = current.list.items.some((item) => item.id === updated.id && (item.pinned_at ?? null) !== (updated.pinned_at ?? null));
+      if (reorder) next.sort(compareSessions);
+      return { ...current, list: { ...current.list, items: next } };
+    });
+  }
   async function rename(title: string) {
     if (!renaming) return;
     const owner = sequence.current;
     const updated = await api.updateSession(renaming.id, { title });
     if (owner !== sequence.current) return;
-    setRetained((current) => ({ ...current, list: { ...current.list, items: current.list.items.map((item) => item.id === updated.id ? { ...item, title: updated.title } : item) } }));
+    patchRetained(updated);
     cache.updateSession(updated);
     invalidateLists();
+  }
+  function togglePin(item: Session) {
+    if (!canAct()) return;
+    const owner = sequence.current;
+    void api
+      .updateSession(item.id, { pinned: !item.pinned_at })
+      .then((updated) => {
+        if (owner !== sequence.current) return;
+        patchRetained(updated);
+        cache.updateSession(updated);
+        invalidateLists();
+        void haptics.select();
+        toast(t(updated.pinned_at ? "sidebar.pinnedToast" : "sidebar.unpinned"), { icon: "check" });
+      })
+      .catch((reason) => {
+        if (owner !== sequence.current) return;
+        void haptics.error();
+        setError(errorForDisplay(reason, "error.action"));
+      });
+  }
+  function exportSession(item: Session) {
+    if (!canAct()) return;
+    if (onExportSession) {
+      onExportSession(item);
+      return;
+    }
+    void exportTranscript(item.id, item.title || t("chat.new"))
+      .then(() => {
+        void haptics.success();
+        toast(t("sidebar.exported"), { icon: "check" });
+      })
+      .catch(() => {
+        void haptics.error();
+        toast(t("sidebar.exportFailed"), { icon: "error" });
+      });
   }
   function remove(item: Session) {
     Alert.alert(t("chat.deleteConfirm"), item.title || t("chat.new"), [
@@ -223,136 +340,22 @@ export function SessionDrawer({
       onPress: logout,
     },
   ];
-  return (
-    <View
-      style={[
-        styles.drawer,
-        {
-          backgroundColor: dark ? "#000000" : "#fafafa",
-          paddingTop: insets.top + 8,
-          paddingBottom: Math.max(10, insets.bottom),
-          paddingLeft: (insets.left || 0) + 14,
-        },
-      ]}
-    >
-      <Pressable
-        ref={account}
-        accessibilityRole="button"
-        accessibilityLabel={t("account.options")}
-        onPress={() => {
-          if (!canAct()) return;
-          const owner = canAct;
-          const measuredGeometry = menuGeometry.current;
-          account.current?.measureInWindow((x, y, width, height) => {
-            if (!owner() || measuredGeometry !== menuGeometry.current) return;
-            setAnchor({ x, y, width, height });
-            setAccountMenu(true);
-          });
-        }}
-        style={styles.account}
-      >
-        <View style={[styles.avatar, { backgroundColor: colors.hover }]}>
-          <AppText weight="semibold" size={18}>
-            {user?.display_name?.slice(0, 1) || "O"}
-          </AppText>
-        </View>
-        <View style={{ flex: 1 }}>
-          <AppText weight="medium" size={17} numberOfLines={1}>
-            {user?.display_name || user?.username || brand.displayName}
-          </AppText>
-          <AppText muted size={12}>
-            {brand.displayName}
-          </AppText>
-        </View>
-      </Pressable>
-      <FlatList
-        style={styles.list}
-        data={items}
-        extraData={activeId}
-        keyExtractor={(item) => item.id}
-        showsVerticalScrollIndicator={false}
-        refreshing={pulling}
-        onRefresh={() => void refresh()}
-        onEndReached={() => void more()}
-        onEndReachedThreshold={0.5}
-        contentContainerStyle={{ paddingBottom: 12 }}
-        ListHeaderComponent={
-          <View>
-            <View style={styles.destinations}>
-              {[
-                { icon: CalendarClock, title: t("schedule.title"), path: "/tasks" },
-                { icon: Folder, title: t("project.title"), path: "/projects" },
-                { icon: Monitor, title: t("computer.title"), path: "/computer" },
-              ].map((item) => (
-                <Pressable
-                  key={item.path}
-                  accessibilityRole="button"
-                  accessibilityLabel={item.title || t("chat.new")}
-                  onPress={() => navigate(item.path)}
-                  style={styles.destination}
-                >
-                  <item.icon size={22} color={colors.muted} strokeWidth={1.8} />
-                  <AppText size={16}>{item.title || t("chat.new")}</AppText>
-                </Pressable>
-              ))}
-            </View>
-            <AppText muted size={13} style={styles.label}>
-              {t("chat.chats")}</AppText>
-            <ErrorNotice error={error || listError} />
-          </View>
-        }
-        renderItem={({ item }) => (
-          <DrawerSession
-            item={item}
-            selected={activeId === item.id}
-            onPress={() => onSelectSession(item.id)}
-            onRename={() => {
-              if (canAct()) setRenaming(item);
-            }}
-            onDelete={() => remove(item)}
-          />
-        )}
-        ListEmptyComponent={
-          loading ? (
-            <ActivityIndicator color={colors.muted} style={{ padding: 20 }} />
-          ) : undefined
-        }
-        ListFooterComponent={
-          paging ? (
-            <ActivityIndicator color={colors.muted} style={{ padding: 12 }} />
-          ) : undefined
-        }
-      />
-      <View style={styles.bottom}>
-        <IconButton
-          icon={Settings}
-          label={t("settings.title")}
-          variant="glass"
-          onPress={() => navigate("/settings")}
-        />
-        <GlassSurface interactive style={styles.search}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("search.chats")}
-            onPress={() => {
-              if (!canAct()) return;
-              searchSelection.current = onSelectSession;
-              setSearch(true);
-            }}
-            style={styles.searchInner}
-          >
-            <Search size={20} color={colors.muted} />
-            <AppText muted size={15}>
-              {t("common.search")}</AppText>
-          </Pressable>
-        </GlassSurface>
-        <IconButton
-          icon={SquarePen}
-          label={t("chat.new")}
-          variant="filled"
-          onPress={onNewChat}
-        />
-      </View>
+  // Wide layouts toggle the docked Computer pane; compact layouts keep the standalone route.
+  const computerSplit = wide && Boolean(onToggleComputer);
+  const toggleComputer = () => {
+    if (!canAct()) return;
+    void haptics.tap();
+    onToggleComputer?.();
+  };
+  const avatar = (
+    <View style={[styles.avatar, { backgroundColor: colors.hover, borderRadius: radius.pill }]}>
+      <AppText weight="semibold" size={rail ? 15 : 18}>
+        {user?.display_name?.slice(0, 1) || "O"}
+      </AppText>
+    </View>
+  );
+  const overlays = (
+    <>
       <SessionSearch
         visible={search}
         onClose={() => setSearch(false)}
@@ -372,7 +375,230 @@ export function SessionDrawer({
         onClose={() => setRenaming(null)}
         onSave={rename}
       />
+    </>
+  );
+
+  if (rail) {
+    // Icon rail: history is not rendered, so it is neither hit-testable nor announced while collapsed.
+    return (
+      <View
+        style={[
+          styles.rail,
+          {
+            backgroundColor: colors.sidebar,
+            paddingTop: insets.top + 8,
+            paddingBottom: Math.max(10, insets.bottom),
+            paddingLeft: insets.left,
+          },
+        ]}
+      >
+        <RailButton icon={PanelLeftOpen} label={t("sidebar.expand")} onPress={() => onToggleCollapse?.()} />
+        <RailButton icon={SquarePen} label={t("chat.new")} onPress={onNewChat} />
+        <RailButton icon={Search} label={t("search.chats")} onPress={openSearch} />
+        <RailButton icon={Folder} label={t("project.title")} onPress={() => navigate("/projects")} />
+        <RailButton icon={CalendarClock} label={t("schedule.title")} onPress={() => navigate("/tasks")} />
+        <RailButton
+          icon={Monitor}
+          label={t("computer.title")}
+          selected={computerSplit && computerOpen}
+          onPress={computerSplit ? toggleComputer : () => navigate("/computer")}
+        />
+        <View style={{ flex: 1 }} />
+        <RailButton icon={Settings} label={t("settings.title")} onPress={() => navigate("/settings")} />
+        <Pressable
+          ref={account}
+          accessibilityRole="button"
+          accessibilityLabel={t("account.options")}
+          onPress={openAccountMenu}
+          style={styles.railButton}
+        >
+          {avatar}
+        </Pressable>
+        {overlays}
+      </View>
+    );
+  }
+
+  const destinations: { key: string; icon: LucideIcon; title: string; selected?: boolean; onPress: () => void }[] = [
+    { key: "tasks", icon: CalendarClock, title: t("schedule.title"), onPress: () => navigate("/tasks") },
+    { key: "projects", icon: Folder, title: t("project.title"), onPress: () => navigate("/projects") },
+    {
+      key: "computer",
+      icon: Monitor,
+      title: t("computer.title"),
+      selected: computerSplit && computerOpen,
+      onPress: computerSplit ? toggleComputer : () => navigate("/computer"),
+    },
+  ];
+  return (
+    <View
+      style={[
+        styles.drawer,
+        {
+          backgroundColor: colors.sidebar,
+          paddingTop: insets.top + 8,
+          paddingBottom: Math.max(10, insets.bottom),
+          paddingLeft: (insets.left || 0) + 14,
+        },
+      ]}
+    >
+      <View style={styles.accountRow}>
+        <Pressable
+          ref={account}
+          accessibilityRole="button"
+          accessibilityLabel={t("account.options")}
+          onPress={openAccountMenu}
+          style={styles.account}
+        >
+          {avatar}
+          <View style={{ flex: 1 }}>
+            <AppText weight="medium" size={17} numberOfLines={1}>
+              {user?.display_name || user?.username || brand.displayName}
+            </AppText>
+            <AppText muted size={12} numberOfLines={1}>
+              {brand.displayName}
+            </AppText>
+          </View>
+        </Pressable>
+        {wide && onToggleCollapse ? (
+          <IconButton
+            icon={PanelLeftClose}
+            label={t("sidebar.collapse")}
+            iconSize={20}
+            color={colors.muted}
+            onPress={onToggleCollapse}
+          />
+        ) : null}
+      </View>
+      <FlatList
+        style={styles.list}
+        data={rows}
+        extraData={activeId}
+        keyExtractor={(row) => row.key}
+        showsVerticalScrollIndicator={false}
+        refreshing={pulling}
+        onRefresh={() => void refresh()}
+        onEndReached={() => void more()}
+        onEndReachedThreshold={0.5}
+        contentContainerStyle={{ paddingBottom: 12 }}
+        ListHeaderComponent={
+          <View>
+            <View style={styles.destinations}>
+              {destinations.map((item) => (
+                <Pressable
+                  key={item.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.title}
+                  accessibilityState={item.selected === undefined ? undefined : { selected: item.selected }}
+                  onPress={item.onPress}
+                  style={[
+                    styles.destination,
+                    { borderRadius: radius.md },
+                    item.selected && { backgroundColor: colors.hover },
+                  ]}
+                >
+                  <item.icon size={22} color={item.selected ? colors.ink : colors.muted} strokeWidth={1.8} />
+                  <AppText size={16}>{item.title}</AppText>
+                </Pressable>
+              ))}
+            </View>
+            <ErrorNotice error={error || listError} />
+          </View>
+        }
+        renderItem={({ item: row }) =>
+          row.type === "section" ? (
+            <AppText
+              size={11}
+              accessibilityRole="header"
+              style={[
+                styles.label,
+                { color: colors.subtle, fontFamily: uiFont(theme, "medium") },
+              ]}
+            >
+              {row.label.toLocaleUpperCase()}
+            </AppText>
+          ) : (
+            <DrawerSession
+              item={row.item}
+              selected={activeId === row.item.id}
+              onPress={() => onSelectSession(row.item.id)}
+              onTogglePin={() => togglePin(row.item)}
+              onExport={() => exportSession(row.item)}
+              onRename={() => {
+                if (canAct()) setRenaming(row.item);
+              }}
+              onDelete={() => remove(row.item)}
+            />
+          )
+        }
+        ListEmptyComponent={
+          loading ? <SkelRows count={5} style={styles.skeleton} /> : undefined
+        }
+        ListFooterComponent={
+          paging ? (
+            <View style={styles.footer}>
+              <LoadingDots color={colors.muted} />
+            </View>
+          ) : undefined
+        }
+      />
+      <View style={styles.bottom}>
+        <IconButton
+          icon={Settings}
+          label={t("settings.title")}
+          variant="glass"
+          onPress={() => navigate("/settings")}
+        />
+        <GlassSurface interactive style={[styles.search, { borderRadius: radius.pill }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("search.chats")}
+            onPress={openSearch}
+            style={styles.searchInner}
+          >
+            <Search size={20} color={colors.muted} />
+            <AppText muted size={15}>
+              {t("common.search")}</AppText>
+          </Pressable>
+        </GlassSurface>
+        <IconButton
+          icon={SquarePen}
+          label={t("chat.new")}
+          variant="filled"
+          onPress={onNewChat}
+        />
+      </View>
+      {overlays}
     </View>
+  );
+}
+
+function RailButton({
+  icon: Icon,
+  label,
+  selected,
+  onPress,
+}: {
+  icon: LucideIcon;
+  label: string;
+  selected?: boolean;
+  onPress: () => void;
+}) {
+  const { colors, radius } = useTokens();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={selected === undefined ? undefined : { selected }}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.railButton,
+        { borderRadius: radius.md },
+        (selected || pressed) && { backgroundColor: colors.hover },
+      ]}
+    >
+      <Icon size={20} color={selected ? colors.ink : colors.muted} strokeWidth={1.8} />
+    </Pressable>
   );
 }
 
@@ -380,34 +606,39 @@ function DrawerSession({
   item,
   selected,
   onPress,
+  onTogglePin,
+  onExport,
   onRename,
   onDelete,
 }: {
   item: Session;
   selected: boolean;
   onPress: () => void;
+  onTogglePin: () => void;
+  onExport: () => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
   useI18n();
-  const { colors } = useTheme();
+  const { colors, radius } = useTokens();
   const activity = sessionActivity(item);
+  const pinned = Boolean(item.pinned_at);
   const content = <>
     <View style={styles.sessionTitle}>
+      {pinned ? <Pin size={12} color={colors.subtle} strokeWidth={1.8} /> : null}
       <AppText size={15} numberOfLines={1} style={{ flex: 1 }}>
         {item.title || t("chat.new")}
       </AppText>
-      {activity?.spinning ? <ActivityIndicator size="small" color={colors.muted} style={styles.runIndicator} /> : activity ? <View style={[styles.statusDot, { backgroundColor: colors.muted }]} /> : null}
+      {activity?.spinning ? (
+        <SessionWave color={colors.muted} />
+      ) : activity ? (
+        <View style={[styles.statusDot, { backgroundColor: colors.muted, borderRadius: radius.pill }]} />
+      ) : null}
     </View>
-    <View style={styles.sessionMetadata}>
-      <AppText muted size={12}>
-        {sessionDate(item.updated_at)}
-      </AppText>
-      {activity ? <AppText muted size={11}>{activity.label}</AppText> : null}
-    </View>
+    {activity ? <AppText muted size={11} numberOfLines={1}>{activity.label}</AppText> : null}
   </>;
   const preview = (
-    <View style={[styles.session, { backgroundColor: colors.hover }]}>
+    <View style={[styles.session, { backgroundColor: colors.hover, borderRadius: radius.md }]}>
       {content}
     </View>
   );
@@ -417,9 +648,11 @@ function DrawerSession({
       selected={selected}
       onPress={onPress}
       preview={preview}
-      previewRadius={12}
+      previewRadius={radius.md}
       style={styles.sessionTrigger}
       items={[
+        { key: "pin", title: t(pinned ? "sidebar.unpin" : "sidebar.pin"), icon: pinned ? PinOff : Pin, onPress: onTogglePin },
+        { key: "export", title: t("sidebar.export"), icon: Download, onPress: onExport },
         { key: "rename", title: t("common.rename"), icon: Pencil, onPress: onRename },
         {
           key: "delete",
@@ -432,7 +665,11 @@ function DrawerSession({
       ]}
     >
       <View
-        style={[styles.session, selected && { backgroundColor: colors.hover }]}
+        style={[
+          styles.session,
+          { borderRadius: radius.md },
+          selected && { backgroundColor: colors.hover },
+        ]}
       >
         {content}
       </View>
@@ -442,40 +679,43 @@ function DrawerSession({
 
 const styles = StyleSheet.create({
   drawer: { flex: 1, paddingHorizontal: 14 },
+  rail: { flex: 1, alignItems: "center", gap: 4 },
+  railButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  accountRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   account: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
     paddingVertical: 8,
   },
   avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 36,
+    height: 36,
     justifyContent: "center",
     alignItems: "center",
   },
   list: { flex: 1 },
-  destinations: { paddingVertical: 16, gap: 1 },
+  destinations: { paddingVertical: 12, gap: 1 },
   destination: {
     flexDirection: "row",
     alignItems: "center",
     gap: 15,
-    minHeight: 46,
+    minHeight: 44,
     paddingHorizontal: 7,
   },
-  label: { marginTop: 4, marginBottom: 8, paddingLeft: 9 },
+  label: { marginTop: 14, marginBottom: 6, paddingLeft: 10, letterSpacing: 0.6 },
+  skeleton: { paddingHorizontal: 10, paddingVertical: 14 },
+  footer: { alignItems: "center", justifyContent: "center", paddingVertical: 12 },
   sessionTrigger: { width: "100%" },
   sessionTitle: { flexDirection: "row", alignItems: "center", gap: 6 },
-  sessionMetadata: { flexDirection: "row", alignItems: "center", gap: 8 },
-  runIndicator: { width: 16, height: 16, transform: [{ scale: 0.75 }] },
-  statusDot: { width: 5, height: 5, borderRadius: 3, marginHorizontal: 5 },
+  statusDot: { width: 5, height: 5, marginHorizontal: 5 },
   session: {
-    borderRadius: 12,
-    minHeight: 60,
+    minHeight: 44,
     justifyContent: "center",
     paddingHorizontal: 10,
-    paddingVertical: 11,
+    paddingVertical: 9,
+    gap: 2,
   },
   bottom: {
     flexDirection: "row",
@@ -483,7 +723,7 @@ const styles = StyleSheet.create({
     gap: 9,
     paddingTop: 10,
   },
-  search: { flex: 1, borderRadius: 24 },
+  search: { flex: 1 },
   searchInner: {
     flexDirection: "row",
     alignItems: "center",

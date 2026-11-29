@@ -200,7 +200,15 @@ export const api = {
   project: (projectId: string) => request<ProjectDetail>(`/api/projects/${id(projectId)}`),
   saveProject: (value: Partial<Project>) => request<Project>(value.id ? `/api/projects/${id(value.id)}` : '/api/projects', json(value.id ? 'PATCH' : 'POST', { name: value.name, instructions: value.instructions })),
   deleteProject: (projectId: string) => request<void>(`/api/projects/${id(projectId)}`, { method: 'DELETE' }),
-  upload: async (file: NativeUpload): Promise<Artifact> => {
+  upload: async (
+    file: NativeUpload,
+    options?: { signal?: AbortSignal; onProgress?: (progress: number) => void },
+  ): Promise<Artifact> => {
+    const abortError = () => Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    const checkAborted = () => {
+      if (options?.signal?.aborted) throw abortError();
+    };
+    checkAborted();
     const base = requireAPIBaseURL();
     const token = accessToken;
     const revision = credentialRevision;
@@ -247,8 +255,10 @@ export const api = {
         throw localizedError("error.upload");
       }
       let response;
+      checkAborted();
+      let detachAbort: (() => void) | undefined;
       try {
-        response = await BlobUtil.config({ followRedirect: false, trusty: false, timeout: 600000 })
+        const task = BlobUtil.config({ followRedirect: false, trusty: false, timeout: 600000 })
           .fetch('POST', `${base}/api/files`, {
             'Content-Type': `multipart/form-data; boundary=${boundary}`,
             // Select HTTPBodyStream rather than NSData in the iOS native driver.
@@ -257,9 +267,36 @@ export const api = {
             'Accept-Language': getLocale(),
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           }, BlobUtil.wrap(temporary));
-      } catch {
+        if (options?.onProgress && typeof task.uploadProgress === 'function') {
+          task.uploadProgress({ interval: 80 }, (written, total) => {
+            const totalNum = Number(total);
+            const writtenNum = Number(written);
+            if (totalNum > 0 && Number.isFinite(writtenNum)) {
+              options.onProgress!(Math.max(0, Math.min(1, writtenNum / totalNum)));
+            }
+          });
+        }
+        if (options?.signal) {
+          const onAbort = () => {
+            if (typeof task.cancel === 'function') void task.cancel();
+          };
+          if (options.signal.aborted) {
+            onAbort();
+            throw abortError();
+          }
+          options.signal.addEventListener('abort', onAbort, { once: true });
+          detachAbort = () => options.signal?.removeEventListener('abort', onAbort);
+        }
+        response = await task;
+        options?.onProgress?.(1);
+      } catch (reason) {
+        if (options?.signal?.aborted || (reason instanceof Error && reason.name === 'AbortError')) {
+          throw abortError();
+        }
         checkOwner();
         throw localizedError("error.connection");
+      } finally {
+        detachAbort?.();
       }
       checkOwner();
       const status = response.info().status;

@@ -298,6 +298,15 @@ test("Composer sends large picker files through upload without a second 32MiB re
     },
     [path.join(root, "mobile/src/components/Artifacts.tsx")]: { ArtifactCards: "ArtifactCards" },
     [path.join(root, "mobile/src/components/ModelIcon.tsx")]: { ModelIcon: "ModelIcon" },
+    [path.join(root, "mobile/src/components/QueuedTray.tsx")]: { QueuedTray: "QueuedTray", QUEUED_ROW_HEIGHT: 44 },
+    [path.join(root, "mobile/src/lib/haptics.ts")]: { haptics: new Proxy({}, { get: () => async () => {} }) },
+    [path.join(root, "mobile/src/lib/reducedMotion.ts")]: { useReducedMotion: () => true },
+    "react-native-reanimated": {
+      __esModule: true, default: { View: "Animated.View", createAnimatedComponent: (component) => component },
+      Easing: { bezier: () => ({}), linear: {} }, interpolateColor: (_value, _input, output) => output[0],
+      useSharedValue: (value) => React.useRef({ value }).current, useAnimatedStyle: () => ({}),
+      withSpring: (value) => value, withTiming: (value) => value, withRepeat: (value) => value, cancelAnimation: () => {},
+    },
   });
   const { Composer } = load(path.join(root, "mobile/src/components/Composer.tsx"));
   const noop = () => {};

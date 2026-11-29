@@ -1,7 +1,6 @@
 import { errorText, type DisplayError } from "../lib/errors";
 import { t, useI18n } from "../lib/i18n";
 import {
-  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
@@ -19,13 +18,20 @@ import {
 } from "lucide-react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { resolveTheme } from "../lib/theme";
 import { useTheme } from "../providers/AppProvider";
 import { GlassSurface } from "../ui/GlassSurface";
+import { LoadingDots, SkelRows } from "../ui/Primitives";
+
+function useResolved() {
+  const theme = useTheme();
+  return theme.resolvedTheme ?? resolveTheme({ dark: Boolean(theme.dark) });
+}
 
 export function AppText({
   children,
   muted = false,
-  size = 16,
+  size,
   weight = "regular",
   style,
   ...props
@@ -34,16 +40,18 @@ export function AppText({
   size?: number;
   weight?: "regular" | "medium" | "semibold";
 }) {
-  const { colors, fonts } = useTheme();
+  const { colors } = useTheme();
+  const resolved = useResolved();
+  const scaledSize = Math.round((size ?? resolved.type.prose) * resolved.fontScale * 10) / 10;
   return (
     <Text
       {...props}
       style={[
         {
           color: muted ? colors.muted : colors.text,
-          fontSize: size,
-          lineHeight: size * 1.45,
-          fontFamily: fonts[weight],
+          fontSize: scaledSize,
+          lineHeight: Math.round(scaledSize * 1.45 * 10) / 10,
+          fontFamily: resolved.uiFonts[weight],
         },
         style,
       ]}
@@ -73,15 +81,18 @@ export function ActionIcon({
   style?: ViewStyle;
 }) {
   const { colors } = useTheme();
+  const { radius } = useResolved();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={selected !== undefined || disabled !== undefined ? { ...(disabled !== undefined ? { disabled } : {}), ...(selected !== undefined ? { selected } : {}) } : undefined}
       disabled={disabled}
       onPress={onPress}
       hitSlop={3}
       style={({ pressed }) => [
         styles.iconButton,
+        { borderRadius: radius.pill },
         selected && { backgroundColor: colors.hover },
         pressed && { opacity: 0.6 },
         disabled && { opacity: 0.35 },
@@ -155,9 +166,20 @@ export function Surface({
   children: React.ReactNode;
   style?: ViewStyle;
 }) {
-  const { colors } = useTheme();
+  const resolved = useResolved();
   return (
-    <View style={[styles.surface, { backgroundColor: colors.surface }, style]}>
+    <View
+      style={[
+        styles.surface,
+        {
+          backgroundColor: resolved.colors.raised,
+          borderRadius: resolved.radius.panel,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: resolved.colors.line,
+        },
+        style,
+      ]}
+    >
       {children}
     </View>
   );
@@ -261,6 +283,7 @@ export function Button({
   style?: ViewStyle;
 }) {
   const { colors } = useTheme();
+  const { radius } = useResolved();
   const foreground = secondary
     ? danger
       ? colors.error
@@ -270,10 +293,13 @@ export function Button({
     <Pressable
       disabled={disabled || busy}
       accessibilityRole="button"
+      accessibilityLabel={typeof children === "string" ? children : undefined}
+      accessibilityState={{ disabled: disabled || busy, busy }}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
         {
+          borderRadius: radius.xl,
           backgroundColor: secondary
             ? colors.hover
             : danger
@@ -286,7 +312,7 @@ export function Button({
       ]}
     >
       {busy ? (
-        <ActivityIndicator color={foreground} />
+        <LoadingDots color={foreground} size={4} />
       ) : typeof children === "string" ? (
         <AppText weight="medium" size={15} style={{ color: foreground }}>
           {children}
@@ -304,7 +330,8 @@ export function Field({
   multiline,
   ...props
 }: TextInputProps & { label: string }) {
-  const { colors, fonts } = useTheme();
+  const { colors } = useTheme();
+  const { radius, uiFonts } = useResolved();
   return (
     <View style={styles.field}>
       <AppText muted size={13}>
@@ -320,10 +347,11 @@ export function Field({
         style={[
           styles.input,
           {
+            borderRadius: radius.md,
             color: colors.text,
             backgroundColor: colors.input,
             borderColor: colors.border,
-            fontFamily: fonts.regular,
+            fontFamily: uiFonts.regular,
           },
           multiline && { minHeight: 106, textAlignVertical: "top" },
           style,
@@ -380,10 +408,9 @@ export function EmptyState({
 }
 
 export function LoadingState() {
-  const { colors } = useTheme();
   return (
     <View style={styles.empty}>
-      <ActivityIndicator color={colors.muted} />
+      <SkelRows count={4} style={styles.skeleton} />
     </View>
   );
 }
@@ -391,7 +418,7 @@ export function LoadingState() {
 export function FloatingClose({ onPress }: { onPress: () => void }) {
   useI18n();
   return (
-    <GlassSurface style={{ borderRadius: 24 }}>
+    <GlassSurface>
       <ActionIcon icon={X} label={t("common.close")} onPress={onPress} />
     </GlassSurface>
   );
@@ -444,11 +471,10 @@ const styles = StyleSheet.create({
   iconButton: {
     width: 44,
     height: 44,
-    borderRadius: 22,
     justifyContent: "center",
     alignItems: "center",
   },
-  surface: { borderRadius: 18, overflow: "hidden" },
+  surface: { overflow: "hidden" },
   settingRow: {
     minHeight: 54,
     flexDirection: "row",
@@ -473,20 +499,19 @@ const styles = StyleSheet.create({
     minHeight: 44,
     paddingHorizontal: 18,
     paddingVertical: 11,
-    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
   },
   field: { gap: 6, marginBottom: 12 },
   input: {
     minHeight: 44,
-    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 12,
     fontSize: 16,
     lineHeight: 22,
   },
+  skeleton: { width: "100%", maxWidth: 360 },
   empty: {
     flex: 1,
     minHeight: 140,

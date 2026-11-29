@@ -50,6 +50,7 @@ async function surface({ platform = 'android', dark = true, target = true, reduc
         if (name === 'expo-glass-effect') return { GlassView: 'GlassView', isLiquidGlassAvailable: () => nativeGlass };
         if (name === 'react-native-reanimated') return { __esModule: true, default: { View: 'Animated.View' }, useAnimatedStyle: (callback) => callback, useReducedMotion: () => false, useSharedValue: (value) => ({ value }), withSpring: (value, config) => { springs.push(config); return value; } };
         if (name === '../providers/AppProvider') return { useTheme: () => ({ dark, colors: load('src/lib/theme.ts').themeColors(dark, look) }) };
+        if (name === '../lib/reducedMotion') return { useReducedMotion: () => false };
         if (name === '../lib/theme') return load('src/lib/theme.ts');
         if (name === '../../../shared/design/tokens.native.json') return nativeTokens;
         throw new Error(`Unexpected import ${name}`);

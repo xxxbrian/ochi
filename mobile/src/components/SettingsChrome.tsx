@@ -58,7 +58,7 @@ export function SettingsHeader({
 
 export const settingsStyles = StyleSheet.create({
   content: { width: "100%", maxWidth: 720, alignSelf: "center", paddingHorizontal: 18, paddingTop: 16, paddingBottom: 36 },
-  group: { borderRadius: 22, overflow: "hidden" },
+  group: { overflow: "hidden" },
   section: { marginTop: 28, marginBottom: 10, paddingHorizontal: 16 },
 });
 

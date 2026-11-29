@@ -1,4 +1,5 @@
 const { testI18n } = require('./helpers/i18n.cjs');
+const viewer = require('./helpers/viewer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,7 +16,7 @@ const style = (value) => Array.isArray(value) ? Object.assign({}, ...value.map(s
 function harness(width = 852, height = 393, insets = { top: 0, left: 59, right: 59, bottom: 21 }) {
   const state = { viewport: { width, height, fontScale: 1 }, insets, values: {}, cursor: 0 };
   const loaded = new Map();
-  const theme = { colors: { canvas: '#fff', surface: '#fafafa', text: '#111', muted: '#777', border: '#ddd' }, fonts: { regular: 'regular', medium: 'medium', semibold: 'semibold' } };
+  const theme = { ...viewer.appTheme(), colors: { canvas: '#fff', surface: '#fafafa', text: '#111', muted: '#777', border: '#ddd' }, fonts: { regular: 'regular', medium: 'medium', semibold: 'semibold' } };
   const hooks = {
     memo: (fn) => fn,
     useState(initial) { const index = state.cursor++; return [index in state.values ? state.values[index] : typeof initial === 'function' ? initial() : initial, () => {}]; },
@@ -29,6 +30,8 @@ function harness(width = 852, height = 393, insets = { top: 0, left: 59, right: 
     useWindowDimensions: () => state.viewport,
   };
   const imports = {
+    ...viewer.viewerImports,
+    'react-native-reanimated': viewer.reanimatedStub,
     react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' }, 'react-native': native,
     'lucide-react-native': primitives,
     'expo-router': { router: { push() {}, replace() {}, back() {}, canGoBack: () => true }, useFocusEffect() {}, useIsFocused: () => true, useLocalSearchParams: () => ({ memoryId: 'new' }) },
@@ -39,6 +42,9 @@ function harness(width = 852, height = 393, insets = { top: 0, left: 59, right: 
     'expo-file-system/legacy': {}, 'expo-status-bar': { StatusBar: 'StatusBar' },
     '../providers/AppProvider': { useTheme: () => theme, useApp: () => ({ ...theme, models: [], preferences: {} }) },
     '../lib/api': { getAPIBaseURL: () => 'https://ochi.example', isConfiguredAPIBaseURL: () => true, resourceHeaders: () => ({}), api: {} },
+    '../lib/sessionList': { sessionActivity: () => null },
+    '../../../shared/conversation/events': viewer.loadSource('../shared/conversation/events.ts'),
+    '../ui/Primitives': viewer.primitivesStub(),
     '../lib/processTimeline': { unrepresentedOutput: () => '' },
     '../../../shared/conversation/scheduling': { scheduleWallTime: () => '', scheduleInstant: () => '' },
     '../../brand.config': { brand: { displayName: 'Ochi' } },
@@ -141,7 +147,7 @@ test('project entry retains its virtualized list with a keyboard-aware scroller 
 test('document preview uses its actual short viewport and unsupported files can scroll rather than overflowing the toolbar', () => {
   const h = harness();
   const module = h.load('src/components/DocumentViewer.tsx', '\nexports.DocumentPreview = DocumentPreview;');
-  const tree = module.DocumentPreview({ file: { id: 'file', name: 'File.bin', size: 1, url: '/file' } });
+  const tree = module.DocumentPreview({ file: { id: 'file', name: 'File.bin', mime_type: 'application/octet-stream', size: 1, url: '/file' } });
   assert.equal(find(tree, 'Modal').props.presentationStyle, 'fullScreen');
   const preview = walk(tree).find((node) => style(node.props.style).minHeight === 0 && style(node.props.style).flex === 1);
   assert.ok(preview);

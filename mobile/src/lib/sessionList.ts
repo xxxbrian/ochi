@@ -56,12 +56,26 @@ export function createSessionListCache(load: (signal: AbortSignal) => Promise<Se
     cancel,
     updateSession: (session: Session) => {
       const existing = snapshot.page?.items.find((item) => item.id === session.id);
-      if (existing && existing.title === session.title && existing.title_source === session.title_source && existing.updated_at === session.updated_at) return;
+      const nextPinned = session.pinned_at ?? null;
+      const prevPinned = existing?.pinned_at ?? null;
+      if (
+        existing &&
+        existing.title === session.title &&
+        existing.title_source === session.title_source &&
+        existing.updated_at === session.updated_at &&
+        prevPinned === nextPinned
+      ) return;
       cancel();
       if (!snapshot.page || !existing) return;
-      publish({ ...snapshot, page: { ...snapshot.page, items: snapshot.page.items.map((item) => item.id === session.id ? {
-        ...item, title: session.title, title_source: session.title_source, updated_at: session.updated_at,
-      } : item) } });
+      const updated = snapshot.page.items.map((item) => item.id === session.id ? {
+        ...item,
+        title: session.title,
+        title_source: session.title_source,
+        updated_at: session.updated_at,
+        pinned_at: session.pinned_at,
+      } : item);
+      if (prevPinned !== nextPinned) updated.sort(compareSessions);
+      publish({ ...snapshot, page: { ...snapshot.page, items: updated } });
     },
     removeSession: (id: string) => {
       cancel();
@@ -86,10 +100,20 @@ function timeKey(value: string) {
   return value.replace(/(?:\.(\d+))?Z$/, (_match, fraction: string | undefined) => `.${(fraction ?? '').padEnd(9, '0')}Z`);
 }
 
+/** Matches server SQL order: `(pinned_at IS NOT NULL) DESC, COALESCE(pinned_at, updated_at) DESC, id DESC`. */
+export function compareSessions(a: Session, b: Session): number {
+  const aPinned = Boolean(a.pinned_at);
+  const bPinned = Boolean(b.pinned_at);
+  if (aPinned !== bPinned) return aPinned ? -1 : 1;
+  const aTime = timeKey(a.pinned_at || a.updated_at);
+  const bTime = timeKey(b.pinned_at || b.updated_at);
+  if (aTime !== bTime) return aTime > bTime ? -1 : 1;
+  if (a.id !== b.id) return a.id > b.id ? -1 : 1;
+  return 0;
+}
+
 function isOlder(item: Session, boundary: Session) {
-  const time = timeKey(item.updated_at);
-  const after = timeKey(boundary.updated_at);
-  return time < after || (time === after && item.id < boundary.id);
+  return compareSessions(item, boundary) > 0;
 }
 
 export function mergeFirstSessionPage(current: DrawerSessionList, page: SessionPage): DrawerSessionList {

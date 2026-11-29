@@ -2,7 +2,6 @@ import { errorForDisplay, type DisplayError } from "../lib/errors";
 import { t, useI18n, getLocale } from "../lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   FlatList,
   Keyboard,
   Modal,
@@ -21,15 +20,16 @@ import {
 } from "react-native-keyboard-controller";
 import Animated, {
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "../lib/api";
 import type { Session } from "../lib/types";
-import { useTheme } from "../providers/AppProvider";
+import { haptics } from "../lib/haptics";
+import { useReducedMotion } from "../lib/reducedMotion";
 import { GlassSurface } from "../ui/GlassSurface";
 import { IconButton } from "../ui/IconButton";
+import { LoadingDots, SkelRows, uiFont, useTokens } from "../ui/Primitives";
 import { ActionIcon, AppText, EmptyState, ErrorNotice } from "./ScreenChrome";
 
 export function sessionDate(value: string) {
@@ -54,14 +54,22 @@ export function SessionSearch({
   projectId?: string;
 }) {
   useI18n();
-  const { colors, fonts, dark } = useTheme();
+  const theme = useTokens();
+  const { colors, radius } = theme;
   const insets = useSafeAreaInsets();
   const viewport = useWindowDimensions();
   const shortViewport = viewport.width > viewport.height && viewport.height < 600;
   const reducedMotion = useReducedMotion();
   const { reanimated } = useKeyboardContext();
-  const keyboardHeight = useSharedValue(Math.max(0, -reanimated.height.value));
-  const keyboardProgress = useSharedValue(reanimated.progress.value);
+  const reanimatedRef = useRef(reanimated);
+  reanimatedRef.current = reanimated;
+  const keyboardHeight = useSharedValue(0);
+  const keyboardProgress = useSharedValue(0);
+  useEffect(() => {
+    if (!visible) return;
+    keyboardHeight.value = Math.max(0, -reanimatedRef.current.height.value);
+    keyboardProgress.value = reanimatedRef.current.progress.value;
+  }, [visible, keyboardHeight, keyboardProgress]);
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<Session[]>([]);
   const [cursor, setCursor] = useState<string | undefined>();
@@ -232,10 +240,12 @@ export function SessionSearch({
   function select(session: Session) {
     if (!mounted.current || !latest.current.visible || latest.current.owner !== owner || pendingSelection.current) return;
     pendingSelection.current = { session, owner, onSelect: latest.current.onSelect };
+    void haptics.tap();
     Keyboard.dismiss();
     latest.current.onClose();
   }
-  const background = dark ? "#000000" : "#fafafa";
+  // Opaque sidebar canvas: search is presented from the sidebar and keeps its surface while the IME moves.
+  const background = colors.sidebar;
   return (
     <Modal
       key={owner}
@@ -293,6 +303,7 @@ export function SessionSearch({
                 onPress={() => select(item)}
                 style={({ pressed }) => [
                   styles.result,
+                  { borderRadius: radius.md },
                   pressed && { backgroundColor: colors.hover },
                 ]}
               >
@@ -312,7 +323,7 @@ export function SessionSearch({
             )}
             ListEmptyComponent={
               loading ? (
-                <ActivityIndicator color={colors.muted} style={{ padding: 20 }} />
+                <SkelRows count={5} variant="search" style={styles.skeleton} />
               ) : (
                 <EmptyState
                   icon={Search}
@@ -322,17 +333,21 @@ export function SessionSearch({
             }
             ListFooterComponent={
               paging ? (
-                <ActivityIndicator color={colors.muted} style={{ padding: 16 }} />
+                <View style={styles.footer}>
+                  <LoadingDots color={colors.muted} />
+                </View>
               ) : undefined
             }
           />
           <View style={styles.searchBottom}>
-            <GlassSurface style={styles.searchField}>
-              {loading ? (
-                <ActivityIndicator size={20} color={colors.muted} />
-              ) : (
-                <Search size={20} color={colors.muted} />
-              )}
+            <GlassSurface style={[styles.searchField, { borderRadius: radius.pill }]}>
+              <View style={styles.fieldIcon}>
+                {loading ? (
+                  <LoadingDots color={colors.muted} />
+                ) : (
+                  <Search size={20} color={colors.muted} />
+                )}
+              </View>
               <TextInput
                 ref={input}
                 accessibilityLabel={t("search.chats")}
@@ -346,7 +361,7 @@ export function SessionSearch({
                 onSubmitEditing={() => Keyboard.dismiss()}
                 style={[
                   styles.input,
-                  { color: colors.text, fontFamily: fonts.regular },
+                  { color: colors.ink, fontFamily: uiFont(theme) },
                 ]}
               />
               {query ? (
@@ -355,6 +370,7 @@ export function SessionSearch({
                   label={t("search.clear")}
                   size={16}
                   onPress={() => {
+                    void haptics.tap();
                     setQuery("");
                     input.current?.focus();
                   }}
@@ -384,18 +400,19 @@ const styles = StyleSheet.create({
   resultContent: { paddingHorizontal: 14, paddingBottom: 18 },
   result: {
     minHeight: 72,
-    borderRadius: 12,
     paddingHorizontal: 10,
     paddingVertical: 12,
     gap: 4,
   },
   searchBottom: { width: "100%", maxWidth: 780, alignSelf: "center", paddingHorizontal: 14, paddingTop: 8, paddingBottom: 12 },
   searchField: {
-    borderRadius: 26,
     paddingLeft: 16,
     flexDirection: "row",
     alignItems: "center",
     minHeight: 50,
   },
+  skeleton: { paddingHorizontal: 10, paddingVertical: 16 },
+  footer: { alignItems: "center", justifyContent: "center", paddingVertical: 16 },
+  fieldIcon: { width: 20, height: 20, alignItems: "center", justifyContent: "center" },
   input: { flex: 1, fontSize: 16, paddingHorizontal: 10, paddingVertical: 12 },
 });

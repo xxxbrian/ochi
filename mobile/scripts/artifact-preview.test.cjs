@@ -1,4 +1,5 @@
 const { testI18n } = require('./helpers/i18n.cjs');
+const viewer = require('./helpers/viewer.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -42,7 +43,7 @@ function filesHarness() {
     state.calls.push({ options, method, url, headers });
     const reply = state.replies.shift() ?? response();
     const promise = reply instanceof Error ? Promise.reject(reply) : reply.promise ?? Promise.resolve(reply);
-    promise.cancel = () => { state.cancelCount++; reply.reject?.(new Error('cancelled')); return Promise.resolve(); };
+    promise.cancel = () => { state.cancelCount++; reply.reject?.(new Error('cancelled')); return undefined; };
     promise.progress = (_config, callback) => { state.progress = callback; return promise; };
     return promise;
   } }) };
@@ -228,17 +229,20 @@ const walk = (node) => Array.isArray(node) ? node.flatMap(walk) : node && typeof
 function viewerHarness() {
   const state = { slots: [], cursor: 0, refs: [], refCursor: 0, opened: [], effects: [], downloads: [], type: 'pdf' };
   const hooks = { useState(initial) { const i = state.cursor++; if (!(i in state.slots)) state.slots[i] = initial; return [state.slots[i], (value) => { state.slots[i] = typeof value === 'function' ? value(state.slots[i]) : value; }]; }, useRef(initial) { const i = state.refCursor++; return state.refs[i] ??= { current: initial }; }, useEffect(effect) { state.effects.push(effect); } };
-  const primitives = Object.fromEntries(['Modal', 'Pressable', 'ScrollView', 'View', 'ActivityIndicator'].map((name) => [name, name]));
+  const primitives = Object.fromEntries(['Modal', 'Pressable', 'ScrollView', 'View', 'Text', 'FlatList'].map((name) => [name, name]));
   const module = load('src/components/DocumentViewer.tsx', {
+    ...viewer.viewerImports,
     react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx },
-    'react-native': { ...primitives, Keyboard: { dismiss() {} }, Linking: { openURL: async (url) => { state.opened.push(url); } }, StyleSheet: { create: (x) => x, hairlineWidth: 0.5 } },
+    'react-native': { ...primitives, useWindowDimensions: () => ({ width: 393, height: 852, fontScale: 1 }), Keyboard: { dismiss() {} }, Linking: { openURL: async (url) => { state.opened.push(url); } }, StyleSheet: { create: (x) => x, hairlineWidth: 0.5 } },
     'expo-file-system/legacy': {}, 'expo-status-bar': { StatusBar: 'StatusBar' },
-    'lucide-react-native': { FileText: 'FileText', Share2: 'Share2', X: 'X' },
+    'lucide-react-native': new Proxy({}, { get: (_target, key) => key }),
+    'react-native-reanimated': { default: { View: 'Animated.View' } },
+    '../ui/AnchoredMenu': { AnchoredMenu: 'AnchoredMenu' }, './ZoomImage': { Skeleton: 'Skeleton' },
     'react-native-pdf': { default: 'Pdf', __esModule: true },
     'react-native-safe-area-context': { SafeAreaProvider: 'SafeAreaProvider', SafeAreaView: 'SafeAreaView' },
     'react-native-webview': { WebView: 'WebView' },
     '../lib/api': { getAPIBaseURL: () => 'https://api.example', fileURL: () => 'https://api.example/private.pdf' },
-    '../providers/AppProvider': { useApp: () => ({ user: { id: 'synthetic-user' } }), useTheme: () => ({ dark: false, colors: { canvas: '#fff', surface: '#fafafa', muted: '#777', border: '#ddd' } }) },
+    '../providers/AppProvider': { useApp: () => ({ user: { id: 'synthetic-user' } }), useTheme: () => viewer.appTheme() },
     '../ui/IconButton': { IconButton: 'IconButton' },
     '../ui/overlayGeometry': { modalOrientations: ['portrait', 'landscape-left', 'landscape-right'] },
     './ScreenChrome': { AppText: 'AppText', Button: 'Button', ErrorNotice: 'ErrorNotice' },

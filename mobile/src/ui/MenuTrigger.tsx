@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Pressable, useWindowDimensions, type ViewInstance, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { haptics } from '../lib/haptics';
 import { AnchoredMenu, type AnchorRect, type MenuItem } from './AnchoredMenu';
 import { anchorGeometryKey } from './overlayGeometry';
 
@@ -22,7 +23,8 @@ export function MenuTrigger({ items, children, style, label }: MenuTriggerProps)
   }, []);
   return (
     <>
-      <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel={label} style={style} onPress={() => {
+      <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel={label} hitSlop={6} style={style} onPress={() => {
+        void haptics.tap();
         const generation = ++measurement.current.generation;
         trigger.current?.measureInWindow((x, y, width, height) => {
           if (!measurement.current.alive || measurement.current.generation !== generation || width <= 0 || height <= 0) return;

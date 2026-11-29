@@ -417,12 +417,14 @@ test("only unavailable APK responses classify the publication as stale and all f
 function updateScreen(f, platform) {
   const React = require("react");
   const { createI18n } = require("./helpers/i18n.cjs");
+  const viewer = require("./helpers/viewer.cjs");
   const locale = createI18n({ locale: "en", react: React });
   const primitive = new Proxy({}, { get: (_target, key) => key });
   return load("src/screens/ClientUpdatesScreen.tsx", {
     react: React, "react/jsx-runtime": require("react/jsx-runtime"),
-    "react-native": { ...primitive, Platform: { OS: platform }, ScrollView: "ScrollView", View: "View", StyleSheet: { create: (value) => value } },
+    "react-native": { ...primitive, Platform: { OS: platform }, ScrollView: "ScrollView", View: "View", StyleSheet: { create: (value) => value, hairlineWidth: 0.5 } },
     "lucide-react-native": primitive, "../lib/i18n": locale.native, "../lib/clientUpdates": core,
+    "../lib/theme": viewer.theme,
     "../providers/AppProvider": { useTheme: () => ({ colors: {} }) },
     "../providers/ClientReleaseProvider": { useClientUpdates: () => ({
       controller: f.controller,

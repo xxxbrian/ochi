@@ -6,6 +6,7 @@ import { GestureHandlerRootView, Pressable as GesturePressable, ScrollView as Ge
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, type LucideIcon } from 'lucide-react-native';
 import { useTheme } from '../providers/AppProvider';
+import { resolveTheme } from '../lib/theme';
 import { GlassSurface } from './GlassSurface';
 import { Icon } from './Icon';
 import Animated from 'react-native-reanimated';
@@ -25,7 +26,10 @@ export function AnchoredMenu({ visible, onClose, anchor, items, width = 260, ali
   items: MenuItem[]; width?: number; align?: 'start' | 'end'; preview?: ReactNode; heading?: string; description?: string; preserveKeyboard?: boolean;
 }) {
   useI18n();
-  const { colors, fonts } = useTheme();
+  const theme = useTheme();
+  const { colors } = theme;
+  const resolved = theme.resolvedTheme ?? resolveTheme({ dark: Boolean(theme.dark) });
+  const { colors: palette, radius, shadow, uiFonts, scaledType } = resolved;
   const window = useWindowDimensions();
   const overlayWindow = useOverlayDimensions();
   const keyboardOverlay = preserveKeyboard && Platform.OS !== 'web';
@@ -100,17 +104,17 @@ export function AnchoredMenu({ visible, onClose, anchor, items, width = 260, ali
 
   const content = (
     <View style={StyleSheet.absoluteFill} collapsable={false} pointerEvents={visible && anchorValid ? 'auto' : 'none'} accessibilityViewIsModal onAccessibilityEscape={close}>
-      <Animated.View style={[StyleSheet.absoluteFill, motion.backdrop]}><MenuPressable style={[StyleSheet.absoluteFill, { backgroundColor: preview ? '#00000066' : '#0000000d' }]} onPress={close} accessibilityLabel={t("menu.close")} /></Animated.View>
+      <Animated.View style={[StyleSheet.absoluteFill, motion.backdrop]}><MenuPressable style={[StyleSheet.absoluteFill, { backgroundColor: palette.scrim, opacity: preview ? 1 : 0.16 }]} onPress={close} accessibilityLabel={t("menu.close")} /></Animated.View>
       {preview && anchorValid && <Animated.View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[{ position: 'absolute', left: safe.left, top: safe.top, width: safe.width, height: safe.height, overflow: 'hidden' }, motion.backdrop]}>
         <View style={{ position: 'absolute', left: rect.x - safe.left, top: rect.y - safe.top, width: rect.width }}>{preview}</View>
       </Animated.View>}
-      <Animated.View style={[styles.position, { top, left, width: menuWidth }, motion.surface, !anchorValid && styles.hidden]}>
-        <GlassSurface style={[styles.menu, { maxHeight: menuHeight, borderRadius: 20 }]}>
+      <Animated.View style={[styles.position, { top, left, width: menuWidth, boxShadow: shadow.pop }, motion.surface, !anchorValid && styles.hidden]}>
+        <GlassSurface style={[styles.menu, { maxHeight: menuHeight, borderRadius: radius.lg }]}>
           <MenuScrollView bounces={false} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="always" keyboardDismissMode="none" contentContainerStyle={styles.items}
             onContentSizeChange={(_width, height) => {
               if (height > 0 && alive.current && presentation.current.visible && presentation.current.owner === owner) setMeasured((current) => current.key === contentKey && current.height === height ? current : { key: contentKey, height });
             }}>
-            {heading && <Text accessibilityRole="header" style={[styles.heading, { fontFamily: fonts.medium, color: colors.text }]}>{heading}</Text>}
+            {heading && <Text accessibilityRole="header" style={[styles.heading, { fontFamily: uiFonts.medium, fontSize: scaledType.prose, color: colors.text }]}>{heading}</Text>}
             {items.map((item) => (
               <View key={item.key}>
                 {item.separatorBefore && <View style={[styles.separator, { backgroundColor: colors.border }]} />}
@@ -118,20 +122,20 @@ export function AnchoredMenu({ visible, onClose, anchor, items, width = 260, ali
                   if (!alive.current || !presentation.current.visible || presentation.current.owner !== owner || pendingAction.current) return;
                   pendingAction.current = { owner, callback: item.onPress };
                   onClose();
-                }} accessibilityRole="button"
+                }} accessibilityRole="menuitem"
                   accessibilityState={{ selected: item.selected, disabled: item.disabled }}
-                  style={({ pressed }) => [styles.row, { minHeight: item.subtitle ? 62 : 46, opacity: item.disabled ? 0.35 : 1,
+                  style={({ pressed }) => [styles.row, { borderRadius: radius.md, minHeight: item.subtitle ? 62 : 46, opacity: item.disabled ? 0.35 : 1,
                     backgroundColor: item.selected || pressed ? colors.hover : undefined }]}>
                   {item.leading ?? (item.icon && <Icon name={item.icon} size={22} color={item.danger ? colors.error : colors.text} />)}
                   <View style={styles.label}>
-                    <Text numberOfLines={1} style={{ fontFamily: fonts.medium, fontSize: 16, color: item.danger ? colors.error : colors.text }}>{item.title ?? item.label}</Text>
-                    {item.subtitle && <Text numberOfLines={1} style={[styles.subtitle, { fontFamily: fonts.regular, color: colors.muted }]}>{item.subtitle}</Text>}
+                    <Text numberOfLines={1} style={{ fontFamily: uiFonts.medium, fontSize: scaledType.prose, color: item.danger ? colors.error : colors.text }}>{item.title ?? item.label}</Text>
+                    {item.subtitle && <Text numberOfLines={1} style={[styles.subtitle, { fontFamily: uiFonts.regular, fontSize: scaledType.sm, color: colors.muted }]}>{item.subtitle}</Text>}
                   </View>
                   {item.selected && <Icon name={Check} size={20} />}
                 </MenuPressable>
               </View>
             ))}
-            {description && <Text style={[styles.description, { fontFamily: fonts.regular, color: colors.muted }]}>{description}</Text>}
+            {description && <Text style={[styles.description, { fontFamily: uiFonts.regular, fontSize: scaledType.sm, color: colors.muted }]}>{description}</Text>}
           </MenuScrollView>
         </GlassSurface>
       </Animated.View>
@@ -147,8 +151,8 @@ export function AnchoredMenu({ visible, onClose, anchor, items, width = 260, ali
 const styles = StyleSheet.create({
   overlayRoot: { flex: 1 },
   hidden: { opacity: 0 },
-  position: { position: 'absolute', shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: Platform.OS === 'ios' ? 0.14 : 0.18, shadowRadius: 24, elevation: 16 },
-  menu: { overflow: 'hidden' }, items: { padding: 6 }, row: { paddingHorizontal: 12, paddingVertical: 9, borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  position: { position: 'absolute' },
+  menu: { overflow: 'hidden' }, items: { padding: 6 }, row: { paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 12 },
   label: { flex: 1 }, subtitle: { fontSize: 13, marginTop: 3 }, separator: { height: StyleSheet.hairlineWidth, marginHorizontal: 10, marginVertical: 5 },
   heading: { fontSize: 16, lineHeight: 22, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6 },
   description: { fontSize: 13, lineHeight: 19, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 12 },
