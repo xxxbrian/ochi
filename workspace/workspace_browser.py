@@ -594,7 +594,7 @@ class BrowserRuntime:
         if self._thread is None:
             return {"activated": False}
         scope = dict(RUN_SCOPE.get() if scope is None else scope)
-        session, _ = self.profiles.identity(scope)
+        session, _ = BrowserProfiles.identity(scope)
 
         def run() -> dict[str, Any]:
             state = self.states.get(session)

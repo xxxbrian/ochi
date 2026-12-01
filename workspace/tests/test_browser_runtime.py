@@ -594,6 +594,14 @@ class BrowserContracts(unittest.TestCase):
         with patch.object(runtime, "_start", side_effect=AssertionError("desktop spawned browser")):
             self.assertEqual(runtime.activate_current({"session_id": "one"}), {"activated": False})
 
+    def test_desktop_activation_can_queue_during_browser_startup(self):
+        runtime = browser.BrowserRuntime(self.root)
+        runtime._thread = Mock()
+        scope = {"session_id": "one"}
+        with patch.object(runtime, "_submit", side_effect=lambda action, operation: action()) as submit:
+            self.assertEqual(runtime.activate_current(scope), {"activated": False})
+            self.assertEqual(submit.call_args.args[1], scope)
+
     def test_save_failure_still_stops_owned_process(self):
         runtime = self.runtime()
         with patch.object(browser, "ChromiumProcess", FakeProcess):
