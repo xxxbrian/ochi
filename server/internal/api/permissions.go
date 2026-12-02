@@ -312,7 +312,7 @@ func (s *Server) readArtifactTool(ctx context.Context, scope agent.RunScope, arg
 	if err := json.Unmarshal(args, &input); err != nil {
 		return agent.ToolResult{}, err
 	}
-	item, err := s.store.GetArtifact(ctx, scope.UserID, input.ID)
+	item, err := s.store.AgentArtifact(ctx, scope, input.ID)
 	if err != nil {
 		return agent.ToolResult{}, err
 	}

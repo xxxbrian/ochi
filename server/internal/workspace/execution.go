@@ -28,16 +28,19 @@ func executionContext(ctx context.Context, name string, args json.RawMessage) (c
 	if err := json.Unmarshal(args, &input); err != nil {
 		return ctx, err
 	}
-	environment := input.Environment
-	if environment == "" {
-		environment = "compute"
-	}
-	if environment != "compute" && environment != "desktop" {
-		return ctx, errors.New("execution environment must be compute or desktop")
-	}
 	scope, ok := agent.ScopeFromContext(ctx)
 	if !ok || scope.SessionID == "" {
 		return ctx, errors.New("execution requires a conversation scope")
+	}
+	environment := input.Environment
+	if environment == "" {
+		environment = "compute"
+		if scope.Bot {
+			environment = "desktop"
+		}
+	}
+	if environment != "compute" && environment != "desktop" {
+		return ctx, errors.New("execution environment must be compute or desktop")
 	}
 	if scope.ExecutionEnvironment != "" && scope.ExecutionEnvironment != environment {
 		return ctx, errors.New("execution environment does not match the prepared scope")

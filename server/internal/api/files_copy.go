@@ -131,6 +131,12 @@ func resolveToolEnvironment(scope agent.RunScope, name string, args json.RawMess
 	}
 	if input.Environment == "" {
 		input.Environment = "compute"
+		if scope.Bot {
+			input.Environment = "desktop"
+		}
+	}
+	if scope.Bot && input.Environment != "desktop" {
+		return scope, errors.New("this Bot uses its dedicated Computer")
 	}
 	if input.Environment != "compute" && input.Environment != "desktop" {
 		return scope, errors.New("execution environment must be compute or desktop")

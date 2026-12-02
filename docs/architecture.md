@@ -37,7 +37,7 @@ for the writable-layer/recreation boundary and schema maintenance rules.
 Account maintenance uses the same per-user admission owner as authenticated
 requests, queued-run dispatch, schedules and auxiliary provider work. Permanent
 account deletion refuses active requests, queued/running turns and live Computer
-work instead of cancelling them. It removes private desktop/compute data,
+work instead of cancelling them. It removes the main and Bot desktop/compute data,
 published files and owned database records; disabling an account is a separate
 operation. Workspace deletion resets only desktop/compute data and preserves
 the account, conversations and published files. Shared plugin control and assets
@@ -88,20 +88,109 @@ The native Computer viewer receives its initial resolved locale through its
 dedicated route and subsequent changes through a validated event. It does not
 reload the desktop or write a separate browser/account language preference.
 
+## Assistants And Bots
+
+An account owns one implicit main assistant and any number of named Bots.
+Ordinary Sessions are separate conversations with the main assistant. They
+share its persistent Computer and eligible account memory. A Bot has a stable
+identity, responsibilities, standing instructions, private memory, its own
+Computer, and one direct chat. The assistant owns the Computer. A thread owns
+committed conversation history. A Run records a particular execution and its
+origin. These identities remain distinct even when a Bot has one direct chat.
+
+An ordinary Session can suggest a Bot when the complete request fits its
+responsibilities. The user can continue in the Session or open the Bot's chat
+with an editable draft. Selected messages become bounded, attributed excerpts
+on send. Selected files become attachments to that turn. The draft creates
+neither a queued Bot run nor a permission to read the original conversation.
+Imported excerpts remain task evidence.
+
+Bot messages resolve a recipient within the account by stable Bot ID. One
+transaction creates the delivery receipt, recipient run and selected file
+grants. The recipient gets an independent queued turn. A correlated reply is
+queued after the recipient reaches a terminal outcome. The same run and tool
+occurrence reuse their delivery receipt across attempts. A persisted queue
+scan can recover a missing in-process wakeup. Human turns have priority over
+queued peer work. Peer chains carry a hop count and have a finite limit.
+
+Bot groups route explicit mentions before addressed replies and pending
+questions. An unaddressed message goes to the group. Replies appear in that
+group, and a valid answer can resume the specific waiting Bot run. Group
+executions take a bounded group transcript and keep their provider history
+separate from the Bot's direct chat.
+
+Administrators own the Bot model, its reasoning effort and whether clients
+present Bot processing steps (`app_settings`). An empty Bot model follows the
+published default chat model. A user's Session or preferred model never
+applies. Bot chats, handoff sends, group members, peer requests, peer replies
+and routines take the model when they are first admitted. The Run records that
+choice. A started, parked or resumed Run keeps its recorded model and effort
+after a later administrator change. An unavailable model fails the Run with an
+explicit error instead of falling back. The server rejects client model or
+effort choices for a Bot thread on Session PATCH, Run creation and queue edits.
+Ordinary Sessions keep their own selection. `GET /api/bot-settings` gives
+every signed-in client `process_visible`, which is off by default. When it is
+off, Bot chats, group chats, history, live streams and routine results show
+only answers, working, waiting and completed states, waiting and
+approval cards, Computer takeover, peer receipts, routine results and errors.
+They show no steps, tool calls or model reasoning. The switch controls
+presentation only. Runs still record every step for replay, diagnostics and
+administrator request inspection. Transcript exports already contain only
+public message text.
+
+Routines belong to their Bot and use its instructions, authorized tools and
+Computer. A routine may enter its chat queue or run alongside chat. Alongside
+is the default. It takes bounded recent chat excerpts and previous results
+from the same routine, then posts a result in the Bot chat. Each routine run
+records the routine's name at creation (`runs.origin_name`), which messages,
+snapshots and `bot_runs` heads carry as `origin_name`. A result keeps its
+name after the routine is renamed or deleted, without a routine fetch.
+Trigger advancement and run creation share a transaction, and overlapping
+triggers for one routine reuse outstanding work. Existing Scheduled Tasks remain available
+with their original records.
+
 ## Conversation And Run Lifetime
 
 Creating a run returns its identity; the agent execution is independent of the
 request and SSE subscription. Each subscription begins with a current snapshot
 and then sequenced deltas. Reconnecting must not require replaying every token.
 
-Pending inputs are durable PostgreSQL records. Turns within one conversation
-are sequential; different conversations may run concurrently. Switching to a new
-conversation does not cancel an existing run. On process restart, started work
-that has not drained is interrupted, while unstarted inputs remain queued; this
-is not crash replay. A normal deployment SIGTERM pauses queue claims and waits
-up to ten minutes for current work before forced cancellation. New inputs stay
-durably queued during this wait. Run ownership remains single-process; there
-is no rolling multi-replica execution or zero-downtime guarantee.
+Pending inputs are durable PostgreSQL records. Ordinary Session turns run
+sequentially and retain their slot while waiting for the user. Bot chat turns
+also serialize their active execution. A Bot releases the chat slot when it
+parks for a decision. Background executions use their own slots.
+Switching conversations leaves the previous run active. On restart, ordinary
+started work is interrupted and unstarted inputs remain queued. Bot waits
+remain answerable after restart. Running Bot work can resume from persisted
+model responses and tool results. Each claim advances an attempt counter,
+which guards writes from an older execution.
+
+A Bot run sees a fixed committed thread prefix and appends provider messages
+to its own segment. On resume it completes the pending tool group against that
+prefix. Later committed chat messages can enter at the following boundary as
+attributed observations. A terminal direct-chat run publishes its closed
+segment atomically in commit order. Background runs retain a private segment
+and publish only their result. When a run ends mid-call, the terminal
+projection distinguishes a recorded outcome, an action that was never
+dispatched and an action whose outcome is uncertain.
+
+Bot approvals bind a decision to a persisted call. A changed Bot version or
+new conversation history requires a fresh confirmation before the call
+executes. Non-replayable actions record dispatch before invoking the tool.
+Recovery reuses a durable result or receipt when available. A dispatched
+action with an unknown outcome waits for the user to verify it or stop.
+Each settled wait is appended to its run's `decisions`: the request as shown,
+the answer and an outcome recorded on answer, on Stop and on expiry. Messages,
+run snapshots, `bot_runs` heads and group entries project it, so receipts
+survive reloads and other devices independently of process visibility.
+An expired wait cancels its run. The lifecycle status stays `cancelled`, but
+clients show the run's end, header and Routine › Runs entry as expired when
+its last decision expired; a person's Stop still reads as stopped. A peer
+result reports such a run as `expired`.
+
+A deployment SIGTERM pauses queue claims and waits up to ten minutes for
+current work before forced cancellation. New inputs stay durably queued.
+Run ownership remains single-process.
 
 Canonical model messages, completed tool calls and provider replay metadata are
 stored separately from visible chat messages. Never reconstruct model context
@@ -218,7 +307,7 @@ it does not introduce a second queue. Provenance, correction/supersession,
 tombstones and revision guards remain authoritative. Recall is scoped and
 bounded; ephemeral task directions stay in conversation/TaskState.
 
-Each conversation stores a required `memory_enabled` choice. Creation accepts an
+Each ordinary conversation stores a required `memory_enabled` choice. Creation accepts an
 optional boolean that defaults to `true`; the choice is fixed after creation and
 cannot be changed through a session patch or run options. Clients choose it
 before the first message. The account memory preference remains an upper bound:
@@ -242,10 +331,19 @@ by TaskState stays independent so current-conversation continuity still works.
 Completion and compaction remain normal even when they do not create a memory
 job; enabling account memory later cannot admit an excluded conversation.
 
+Each Bot has a private memory collection. A lasting preference needs a source
+excerpt from a direct human message in that Bot's chat. Peer messages, group
+messages, routines, Project materials and handoff excerpts serve as evidence
+for the task. Direct human turns can search eligible Bot chat excerpts
+within the same account. Peer and routine turns may message another Bot.
+Bot retrieval is independent of ordinary Sessions, their account profile, and
+the main assistant's private learned Skills.
+
 ## Storage And Permission
 
-PostgreSQL with pgvector persists accounts/configuration, conversations,
-projects, runs/inputs, schedules, memory and immutable artifact metadata. Live
+PostgreSQL with pgvector persists accounts/configuration, assistant identities,
+conversations, projects, run inputs and checkpoints, peer deliveries, groups,
+routines, legacy schedules, memory and immutable artifact metadata. Live
 subscriptions remain process-local. Schema initialization creates the current
 schema on a fresh database; it does not run a historical migration chain.
 
@@ -264,7 +362,8 @@ days, with startup/hourly cleanup, and are limited to 256 per run and 2,048
 globally, evicting the oldest. Bounded asynchronous writes do not block token
 delivery; saturation/storage failures are reported in server logs.
 
-Computer ON authorizes access to the persistent per-user workspace, project
+Computer ON authorizes an ordinary Session to access its main assistant's
+persistent workspace, project
 directories, browser/desktop and approved extensions. Ordinary commands, Jobs,
 files and public HTTP still default to isolated per-session compute. Selecting
 `environment: desktop` explicitly uses persistent files and GUI-capable commands
@@ -273,6 +372,16 @@ or exposes its Skills/MCP tools. Results identify their environment; subsequent
 Job/file/publication calls must select the same one. The two filesystems remain
 separate even at identically spelled paths. `files_copy` transfers one selected
 file explicitly without publishing it or copying an entire workspace.
+
+Each named Bot uses a separate Docker Computer and data volume for its
+shell, files, browser and desktop. That Computer is provisioned on demand.
+Its default shell and file tools use that persistent environment. Main and
+Bot Computer leases, bridge routing, browser state and cleanup use the
+Computer identity. Two runs using one Computer still share resource admission.
+The account retains ownership of authentication and immutable published
+artifacts. A Bot needs an explicit assignment for an enabled plugin before
+its Skills or MCP tools can be used. Dispatch rechecks the current account and
+Bot grants.
 
 Shared resource admission is atomic across a tool's complete resource set.
 Ready requests with overlapping keys follow FIFO, including manual desktop
@@ -318,6 +427,13 @@ desktop operations revalidate ownership, cancellation and permissions. Ordinary
 browser sessions use the `main` login identity; projects use their project
 identity. Session-owned tabs stay distinct. Human verification pauses automation
 for manual intervention; it is not bypassed.
+
+A Project grant authorizes reads of one attached or published file version by one Bot.
+Project instructions and source files stay in the ordinary Project scope.
+The server rechecks the grant on access. Reading creates a local copy in the
+Bot's Computer. Revoking the grant prevents new reads from the stored
+source. Previously delivered copies and chat excerpts stay with the recipient.
+Account-owned downloads still use authenticated file routes.
 
 ## Files, Models And Extensions
 

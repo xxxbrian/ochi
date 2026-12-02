@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"ochi/server/internal/agent"
 	"ochi/server/internal/i18n"
 	"ochi/server/internal/runtime"
 )
@@ -23,6 +24,8 @@ type Store struct{ db *pgxpool.Pool }
 
 type Session struct {
 	ID              string     `json:"id"`
+	AssistantID     string     `json:"assistant_id,omitempty"`
+	Source          string     `json:"source"`
 	Title           string     `json:"title"`
 	TitleSource     string     `json:"title_source"`
 	CreatedAt       time.Time  `json:"created_at"`
@@ -58,6 +61,10 @@ type Message struct {
 	ModelName    string          `json:"model_name,omitempty"`
 	Effort       string          `json:"effort,omitempty"`
 	Attachments  json.RawMessage `json:"attachments"`
+	agent.RunOrigin
+	BotSuggestion     string              `json:"bot_suggestion,omitempty"`
+	BotSuggestionName string              `json:"bot_suggestion_name,omitempty"`
+	Decisions         []agent.RunDecision `json:"decisions,omitempty"`
 }
 
 func Open(ctx context.Context, url string) (*Store, error) {
@@ -90,7 +97,7 @@ func (s *Store) recoverStartup(ctx context.Context) error {
 	}
 	defer tx.Rollback(context.Background())
 	rows, err := tx.Query(ctx, `UPDATE runs r SET status='interrupted',error=$1,error_code='run_interrupted',updated_at=now(),seq=seq+1
- WHERE status IN ('running','cancelling','waiting_user','waiting_resource') AND NOT EXISTS(SELECT 1 FROM run_requests q WHERE q.run_id=r.id)
+ WHERE status IN ('running','cancelling','waiting_user','waiting_resource') AND base_seq IS NULL AND NOT EXISTS(SELECT 1 FROM run_requests q WHERE q.run_id=r.id)
  RETURNING `+runColumns, i18n.Text(i18n.English, "run_interrupted", nil))
 	if err != nil {
 		return err
@@ -117,8 +124,25 @@ func (s *Store) recoverStartup(ctx context.Context) error {
 	}
 	// A request is deleted in the same transaction that appends its canonical
 	// user turn. A claimed-but-not-admitted input is therefore safe to requeue.
-	if _, err = tx.Exec(ctx, `UPDATE runs SET status='queued',error=NULL,error_code='',resource='',updated_at=now(),seq=seq+1 WHERE status IN ('running','cancelling','waiting_user','waiting_resource','interrupted') AND EXISTS(SELECT 1 FROM run_requests q WHERE q.run_id=runs.id)`); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE runs SET status='queued',error=NULL,error_code='',resource='',updated_at=now(),seq=seq+1
+		WHERE (status IN ('running','waiting_resource') OR base_seq IS NULL AND status IN ('cancelling','waiting_user','interrupted'))
+		AND EXISTS(SELECT 1 FROM run_requests q WHERE q.run_id=runs.id)`); err != nil {
 		return err
+	}
+	rows, err = tx.Query(ctx, `SELECT `+runColumns+` FROM runs r WHERE base_seq IS NOT NULL AND status='cancelling'`)
+	if err != nil {
+		return err
+	}
+	cancelled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (runtime.Snapshot, error) { return scanRun(row) })
+	if err != nil {
+		return err
+	}
+	for _, snapshot := range cancelled {
+		snapshot.Status, snapshot.UpdatedAt, snapshot.Seq = runtime.StatusCancelled, time.Now().UTC(), snapshot.Seq+1
+		snapshot = runtime.ReconcileTerminal(snapshot)
+		if err = completeRunTx(ctx, tx, snapshot); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -145,12 +169,12 @@ func (s *Store) initialize(ctx context.Context) error {
 }
 
 const sessionColumns = `id::text,title,created_at,updated_at,COALESCE(model_id::text,''),effort,system_prompt,COALESCE(project_id::text,''),workspace_path,
- COALESCE((SELECT status FROM runs WHERE session_id=sessions.id AND NOT archived ORDER BY CASE WHEN status IN ('running','waiting_user','waiting_resource','cancelling') THEN 0 WHEN status='queued' THEN 1 ELSE 2 END,created_at DESC,id DESC LIMIT 1),''),
- COALESCE((SELECT id::text FROM runs WHERE session_id=sessions.id AND status IN ('running','waiting_user','waiting_resource','cancelling') LIMIT 1),''),
- (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status='queued'),computer_enabled,memory_enabled,title_source,pinned_at`
+ COALESCE((SELECT status FROM runs WHERE session_id=sessions.id AND NOT archived AND NOT background ORDER BY ` + foregroundRunOrder + ` LIMIT 1),''),
+ COALESCE((SELECT id::text FROM runs WHERE session_id=sessions.id AND holds_thread AND status IN ('running','waiting_user','waiting_resource','cancelling') LIMIT 1),''),
+ (SELECT count(*) FROM runs WHERE session_id=sessions.id AND status='queued' AND NOT background),computer_enabled,memory_enabled,title_source,pinned_at,COALESCE(assistant_id::text,''),source`
 
 func scanSession(row pgx.Row, session *Session, extra ...any) error {
-	fields := []any{&session.ID, &session.Title, &session.CreatedAt, &session.UpdatedAt, &session.ModelID, &session.Effort, &session.SystemPrompt, &session.ProjectID, &session.WorkspacePath, &session.RunStatus, &session.ActiveRunID, &session.QueuedCount, &session.ComputerEnabled, &session.MemoryEnabled, &session.TitleSource, &session.PinnedAt}
+	fields := []any{&session.ID, &session.Title, &session.CreatedAt, &session.UpdatedAt, &session.ModelID, &session.Effort, &session.SystemPrompt, &session.ProjectID, &session.WorkspacePath, &session.RunStatus, &session.ActiveRunID, &session.QueuedCount, &session.ComputerEnabled, &session.MemoryEnabled, &session.TitleSource, &session.PinnedAt, &session.AssistantID, &session.Source}
 	return row.Scan(append(fields, extra...)...)
 }
 
@@ -168,6 +192,10 @@ func (s *Store) CreateSessionWithMemory(ctx context.Context, userID, projectID s
 		return Session{}, err
 	}
 	defer tx.Rollback(context.Background())
+	assistantID, err := mainAssistantTx(ctx, tx, userID)
+	if err != nil {
+		return Session{}, err
+	}
 	var path string
 	if projectID != "" {
 		if err = tx.QueryRow(ctx, `SELECT workspace_path FROM projects WHERE id=$1 AND user_id=$2`, projectID, userID).Scan(&path); err != nil {
@@ -175,7 +203,7 @@ func (s *Store) CreateSessionWithMemory(ctx context.Context, userID, projectID s
 		}
 	}
 	var id string
-	if err = tx.QueryRow(ctx, `INSERT INTO sessions(user_id,project_id,workspace_path,computer_enabled,memory_enabled) VALUES($1,NULLIF($2,'')::uuid,$3,CASE WHEN $2<>'' THEN true ELSE COALESCE((SELECT computer_default FROM user_preferences WHERE user_id=$1),false) END,$4) RETURNING id::text`, userID, projectID, path, memoryEnabled).Scan(&id); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO sessions(user_id,project_id,workspace_path,computer_enabled,memory_enabled,assistant_id) VALUES($1,NULLIF($2,'')::uuid,$3,CASE WHEN $2<>'' THEN true ELSE COALESCE((SELECT computer_default FROM user_preferences WHERE user_id=$1),false) END,$4,$5) RETURNING id::text`, userID, projectID, path, memoryEnabled, assistantID).Scan(&id); err != nil {
 		return Session{}, err
 	}
 	if path == "" {
@@ -195,7 +223,7 @@ func (s *Store) SessionMemoryEnabled(ctx context.Context, userID, sessionID stri
 }
 
 func (s *Store) SessionMemorySettings(ctx context.Context, userID, sessionID string) (enabled bool, revision int64, err error) {
-	err = s.db.QueryRow(ctx, `SELECT s.memory_enabled AND COALESCE(p.memory_enabled,true),COALESCE(p.memory_revision,0)
+	err = s.db.QueryRow(ctx, `SELECT s.memory_enabled AND COALESCE(p.memory_enabled,true) AND s.source<>'bot',COALESCE(p.memory_revision,0)
  FROM sessions s LEFT JOIN user_preferences p ON p.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2`, sessionID, userID).Scan(&enabled, &revision)
 	return
 }
@@ -213,7 +241,7 @@ func (s *Store) GetSession(ctx context.Context, userID, sessionID string) (Sessi
 func (s *Store) LatestRun(ctx context.Context, userID, sessionID string) (*runtime.Snapshot, error) {
 	snapshot, err := scanRun(s.db.QueryRow(ctx, `SELECT `+runColumns+`
 		FROM runs r JOIN sessions s ON s.id=r.session_id
-		WHERE r.session_id=$1 AND s.user_id=$2 AND NOT r.archived ORDER BY CASE WHEN r.status IN ('running','waiting_user','waiting_resource','cancelling') THEN 0 WHEN r.status='queued' THEN 1 ELSE 2 END,r.created_at DESC, r.id DESC LIMIT 1`, sessionID, userID))
+		WHERE r.session_id=$1 AND s.user_id=$2 AND NOT r.archived AND NOT r.background ORDER BY CASE WHEN r.holds_thread AND r.status IN ('running','waiting_user','waiting_resource','cancelling') THEN 0 WHEN r.status='queued' THEN 1 ELSE 2 END,r.created_at DESC,r.id DESC LIMIT 1`, sessionID, userID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -231,6 +259,12 @@ func (s *Store) CompleteRun(ctx context.Context, snapshot runtime.Snapshot) erro
 		return err
 	}
 	defer tx.Rollback(context.Background())
+	if snapshot.Durable {
+		var id string
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM sessions WHERE id=$1 FOR UPDATE`, snapshot.SessionID).Scan(&id); err != nil {
+			return err
+		}
+	}
 	if err = completeRunTx(ctx, tx, snapshot); err != nil {
 		return err
 	}
@@ -246,11 +280,21 @@ func completeRunTx(ctx context.Context, tx pgx.Tx, snapshot runtime.Snapshot) er
 	waiting, _ := json.Marshal(snapshot.WaitingInput)
 	artifacts, _ := json.Marshal(snapshot.Artifacts)
 	var sessionID string
-	err = tx.QueryRow(ctx, `UPDATE runs SET status=$2,error=NULLIF($3,''),items=$4,seq=$5,updated_at=$6,usage=$7,waiting_input=$8,artifacts=$9,resource=$10,computer_granted=$11,error_code=$12 WHERE id=$1 AND seq<=$5 RETURNING session_id::text`, snapshot.RunID, snapshot.Status, snapshot.Error, items, snapshot.Seq, snapshot.UpdatedAt, usage, waiting, artifacts, snapshot.Resource, snapshot.ComputerGranted, snapshot.ErrorCode).Scan(&sessionID)
+	err = tx.QueryRow(ctx, `UPDATE runs SET status=$2,error=NULLIF($3,''),items=$4,seq=$5,updated_at=$6,usage=$7,waiting_input=$8,artifacts=$9,resource=$10,computer_granted=$11,error_code=$12,checkpoint=NULL,checkpoint_answer=NULL
+		WHERE id=$1 AND seq<=$5 AND (base_seq IS NULL OR attempt=$13 AND status IN ('running','waiting_user','waiting_resource','cancelling','queued')) RETURNING session_id::text`,
+		snapshot.RunID, snapshot.Status, snapshot.Error, items, snapshot.Seq, snapshot.UpdatedAt, usage, waiting, artifacts, snapshot.Resource, snapshot.ComputerGranted, snapshot.ErrorCode, snapshot.Attempt).Scan(&sessionID)
 	if err != nil {
 		return err
 	}
-	if len(snapshot.Items) > 0 || len(snapshot.Artifacts) > 0 || snapshot.Status != runtime.StatusCompleted {
+	if snapshot.Durable {
+		if err := publishDurableTranscript(ctx, tx, snapshot); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM run_requests WHERE run_id=$1`, snapshot.RunID); err != nil {
+		return err
+	}
+	if snapshot.Background || len(snapshot.Items) > 0 || len(snapshot.Artifacts) > 0 || snapshot.Status != runtime.StatusCompleted {
 		content := runtime.PublicReply(snapshot)
 		_, err = tx.Exec(ctx, `INSERT INTO messages (session_id,run_id,role,content,model_id,model_name,effort,attachments) VALUES ($1,$2,'assistant',$3,$4,$5,$6,$7)
    ON CONFLICT (run_id) WHERE role='assistant' DO UPDATE SET content=EXCLUDED.content,attachments=EXCLUDED.attachments`, sessionID, snapshot.RunID, content, snapshot.ModelID, snapshot.ModelName, snapshot.Effort, artifacts)
@@ -289,8 +333,8 @@ func (s *Store) Messages(ctx context.Context, userID, sessionID string) ([]Messa
 		CASE WHEN m.role='assistant' THEN `+itemStepCountSQL+` ELSE 0 END, m.model_id, m.model_name, m.effort, m.attachments,
 		CASE WHEN m.role='assistant' THEN `+itemHasReasoningSQL+` ELSE false END,
 		CASE WHEN m.role='assistant' THEN COALESCE(r.status,'') ELSE '' END,
-		`+messageProcessSQL+`,r.created_at,r.updated_at,`+messagePublicSQL+`
-		FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE m.session_id=$1 AND NOT m.archived
+		`+messageProcessSQL+`,r.created_at,r.updated_at,`+messagePublicSQL+`,`+messageOriginSQL+`,`+messageDecisionsSQL+`
+		FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE m.session_id=$1 AND NOT m.archived AND COALESCE(r.origin,'')<>'group'
 		ORDER BY m.created_at, CASE WHEN m.role='user' THEN 0 ELSE 1 END, m.id`, sessionID)
 	if err != nil {
 		return nil, err
@@ -303,8 +347,11 @@ func collectMessages(rows pgx.Rows) ([]Message, error) {
 	items := make([]Message, 0)
 	for rows.Next() {
 		var item Message
-		var publicJSON []byte
-		if err := rows.Scan(&item.ID, &item.RunID, &item.Role, &item.Content, &item.CreatedAt, &item.StepCount, &item.ModelID, &item.ModelName, &item.Effort, &item.Attachments, &item.HasReasoning, &item.RunStatus, &item.HasProcess, &item.RunCreatedAt, &item.RunUpdatedAt, &item.RunError, &item.RunErrorCode, &publicJSON); err != nil {
+		var publicJSON, decisions []byte
+		if err := rows.Scan(&item.ID, &item.RunID, &item.Role, &item.Content, &item.CreatedAt, &item.StepCount, &item.ModelID, &item.ModelName, &item.Effort, &item.Attachments, &item.HasReasoning, &item.RunStatus, &item.HasProcess, &item.RunCreatedAt, &item.RunUpdatedAt, &item.RunError, &item.RunErrorCode, &publicJSON, &item.Origin, &item.OriginID, &item.OriginName, &item.SenderID, &item.Background, &item.BotSuggestion, &item.BotSuggestionName, &decisions); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(decisions, &item.Decisions); err != nil {
 			return nil, err
 		}
 		if item.Role == "assistant" && runtime.IsTerminal(item.RunStatus) {

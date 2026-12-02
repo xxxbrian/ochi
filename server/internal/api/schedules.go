@@ -15,6 +15,13 @@ import (
 	"ochi/server/internal/storage"
 )
 
+type legacyScheduleKey struct{}
+
+func isLegacySchedule(ctx context.Context) bool {
+	value, _ := ctx.Value(legacyScheduleKey{}).(bool)
+	return value
+}
+
 func (s *Server) newSchedule(ctx context.Context, userID string, item storage.Schedule) (storage.Schedule, error) {
 	if err := storage.NormalizeSchedule(&item); err != nil {
 		return item, err
@@ -23,6 +30,9 @@ func (s *Server) newSchedule(ctx context.Context, userID string, item storage.Sc
 		session, err := s.store.GetSession(ctx, userID, item.SessionID)
 		if err != nil {
 			return item, err
+		}
+		if session.Source == "bot" {
+			return item, i18n.New("invalid_bot")
 		}
 		if item.ProjectID != "" && item.ProjectID != session.ProjectID {
 			return item, i18n.New("schedule_project_mismatch")
@@ -85,7 +95,7 @@ func (s *Server) launchSchedule(ctx context.Context, userID string, item storage
 			return fail(i18n.Wrap("schedule_execution_failed", e))
 		}
 	}
-	snapshot, err := s.startRun(ctx, userID, sessionID, item.Prompt, item.ModelID, item.Effort, nil)
+	snapshot, err := s.startRun(context.WithValue(ctx, legacyScheduleKey{}, true), userID, sessionID, item.Prompt, item.ModelID, item.Effort, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -208,6 +218,9 @@ func (s *Server) StartScheduler(parent context.Context) {
 			case <-ticker.C:
 			}
 			s.launchDueSchedules(ctx)
+			poll, done := context.WithTimeout(ctx, 30*time.Second)
+			s.pollBotWork(poll)
+			done()
 		}
 	}()
 }

@@ -674,6 +674,12 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if settings.BotModelID != previous.BotModelID || settings.BotEffort != previous.BotEffort {
+			if err := s.validateBotSettings(r.Context(), settings); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
 		if err := s.store.SaveSettings(r.Context(), settings); err != nil {
 			writeStoreError(w, err)
 			return

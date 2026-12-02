@@ -109,9 +109,11 @@ type functionCall struct {
 }
 type wireMessage struct {
 	seq              int64
+	roundID          string
 	summary          bool
 	contextSignature string
 	Role             string          `json:"role"`
+	InputOrigin      string          `json:"ochi_input_origin,omitempty"`
 	Observation      bool            `json:"ochi_workspace_observation,omitempty"`
 	Content          any             `json:"content,omitempty"`
 	ToolCalls        []toolCall      `json:"tool_calls,omitempty"`

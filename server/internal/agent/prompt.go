@@ -65,7 +65,9 @@ func (g *OpenAI) stablePrompt(req Request) string {
 	if req.Scope.CWD != "" {
 		prompt += "\n\n当前工作目录：" + req.Scope.CWD + "\n相对文件路径以此目录为基准，不将新成果写入其他会话目录。"
 	}
-	if req.Scope.ProjectInstructions != "" {
+	if req.Scope.Bot {
+		prompt += "\n\nBot 身份、职责与指令：\n" + req.Scope.ProjectInstructions
+	} else if req.Scope.ProjectInstructions != "" {
 		prompt += "\n\n项目说明：\n" + req.Scope.ProjectInstructions
 	}
 	return prompt
@@ -142,6 +144,9 @@ func (g *OpenAI) runMessages(ctx context.Context, req Request, messages []wireMe
 					mode += "\n\n" + desktopEnvironmentPolicy
 				}
 			}
+		}
+		if req.Scope.Bot {
+			mode += "\n\n当前身份使用 Bot 专属持久电脑。普通命令和文件操作直接使用这台电脑（environment=desktop），桌面等待和接管按本机协调。通过明确授权的文件使用 read_artifact。"
 		}
 		skillsAllowed = allowed
 		live.WriteString("\n" + mode)

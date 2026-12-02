@@ -85,7 +85,7 @@ func (p *personalTools) computerQueueTool(ctx context.Context, scope agent.RunSc
 
 func (p *personalTools) computerReleaseTool(ctx context.Context, scope agent.RunScope) (agent.ToolResult, error) {
 	if source := p.server.workspaceJobs(); source != nil {
-		jobs, err := source.ActiveJobs(ctx, scope.UserID)
+		jobs, err := source.ActiveJobs(agent.WithRunScope(ctx, scope), scope.UserID)
 		if err != nil {
 			return agent.ToolResult{}, err
 		}

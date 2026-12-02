@@ -40,7 +40,7 @@ func (g *OpenAI) compactToBudget(ctx context.Context, req *Request, original []w
 	}
 	lastUser := -1
 	for index, message := range messages {
-		if isUserTurn(message) {
+		if isTaskInput(message) {
 			lastUser = index
 		}
 	}
@@ -219,7 +219,7 @@ func compactionSource(messages []wireMessage) []wireMessage {
 	for index := range result {
 		result[index].ReasoningContent, result[index].ReasoningDetails = "", nil
 		result[index].Reasoning, result[index].ReasoningSummary, result[index].ResponsesItems = nil, nil, nil
-		if result[index].Observation && result[index].Role == "user" {
+		if _, text := result[index].Content.(string); result[index].Observation && result[index].Role == "user" && !text {
 			result[index].Content = "已观察工作区截图。真实操作和输出见相邻工具结果。"
 		}
 		if text, ok := result[index].Content.(string); ok {
@@ -245,6 +245,8 @@ func compactionPayload(messages []wireMessage) []byte {
 			source = "historical_summary"
 		case message.Observation:
 			source = "workspace_observation"
+		case message.InputOrigin != "":
+			source = "historical_" + message.InputOrigin + "_input"
 		case isUserTurn(message):
 			source = "historical_user_statement"
 		case message.Role == "system":
@@ -431,8 +433,9 @@ func summaryMessage(summary string) wireMessage {
 }
 
 func isUserTurn(message wireMessage) bool {
-	if message.Role != "user" || message.summary || message.Observation {
-		return false
-	}
-	return true
+	return isTaskInput(message) && message.InputOrigin == ""
+}
+
+func isTaskInput(message wireMessage) bool {
+	return message.Role == "user" && !message.summary && !message.Observation
 }

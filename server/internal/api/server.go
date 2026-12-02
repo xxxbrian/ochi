@@ -175,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/sessions/{id}", s.auth.require(s.updateSession))
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.auth.require(s.deleteSession))
 	s.registerProjectRoutes(mux)
+	s.registerBotRoutes(mux)
 	s.registerQueueRoutes(mux)
 	s.registerAdminRoutes(mux)
 	s.registerUpdateRoutes(mux)
@@ -345,6 +346,14 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	if current.Source == "bot" && (req.Title != nil || req.Pinned != nil || req.ComputerEnabled != nil) {
+		writeError(w, http.StatusBadRequest, i18n.New("invalid_bot"))
+		return
+	}
+	if current.Source == "bot" && (req.ModelID != nil || req.Effort != nil) {
+		writeError(w, http.StatusBadRequest, i18n.New("bot_model_managed"))
+		return
+	}
 	title := ""
 	if req.Title != nil {
 		title = strings.TrimSpace(*req.Title)
@@ -458,6 +467,8 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		EditMessageID    string   `json:"edit_message_id"`
 		RetryRunID       string   `json:"retry_run_id"`
 		StopCurrent      bool     `json:"stop_current"`
+		SourceSessionID  string   `json:"source_session_id"`
+		SourceMessageIDs []string `json:"source_message_ids"`
 	}
 	if !decodeRequest(w, r, &req) {
 		return
@@ -479,7 +490,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Message = i18n.Text(w.Header().Get("Content-Language"), "attachments_prompt", nil)
 	}
-	returnRun, err := s.startRun(withClientTimezone(r.Context(), r.Header.Get("X-Client-Timezone")), currentUser(r).ID, r.PathValue("id"), req.Message, req.ModelID, req.Effort, req.AttachmentIDs, storage.Revision{EditMessageID: req.EditMessageID, RetryRunID: req.RetryRunID, Priority: req.StopCurrent})
+	returnRun, err := s.startRun(withClientTimezone(r.Context(), r.Header.Get("X-Client-Timezone")), currentUser(r).ID, r.PathValue("id"), req.Message, req.ModelID, req.Effort, req.AttachmentIDs, storage.Revision{EditMessageID: req.EditMessageID, RetryRunID: req.RetryRunID, Priority: req.StopCurrent, SourceSessionID: req.SourceSessionID, SourceMessageIDs: req.SourceMessageIDs})
 	if err != nil {
 		writeStartError(w, err)
 		return
@@ -520,17 +531,29 @@ func (s *Server) startQueuedRun(parent context.Context, userID, sessionID, runID
 			}
 		}
 	}
-	if modelID == "" {
-		modelID = session.ModelID
-	}
-	if effort == "" && modelID == session.ModelID {
-		effort = session.Effort
+	resuming, _ := ctx.Value(resumeRunContextKey{}).(bool)
+	if session.Source != "bot" {
+		if modelID == "" {
+			modelID = session.ModelID
+		}
+		if effort == "" && modelID == session.ModelID {
+			effort = session.Effort
+		}
 	}
 	var model storage.Model
 	var provider storage.Provider
 	if _, demo := s.agent.(agent.DemoGenerator); demo {
 		model.Name = "Demo"
+	} else if session.Source == "bot" && !resuming {
+		// First admission takes the administrator's current Bot selection and
+		// records it on the run; the queued value was only provisional.
+		model, provider, effort, err = s.botSelection(ctx)
+		if err != nil {
+			return runtime.Snapshot{}, err
+		}
 	} else {
+		// Sessions use their own choice; a resumed Bot run keeps the model and
+		// effort recorded at its first admission.
 		model, provider, err = s.selectedModel(ctx, modelID, effort)
 		if err != nil {
 			return runtime.Snapshot{}, err
@@ -564,7 +587,11 @@ func (s *Server) startQueuedRun(parent context.Context, userID, sessionID, runID
 		return runtime.Snapshot{}, err
 	}
 	snapshot.ModelID, snapshot.ModelName, snapshot.Effort = model.ID, model.Name, effort
-	scope := agent.RunScope{UserID: userID, SessionID: sessionID, RunID: runID, ProjectID: session.ProjectID, WorkspaceID: userID, CWD: session.WorkspacePath}
+	scope, err := s.threadScope(ctx, userID, session)
+	if err != nil {
+		return runtime.Snapshot{}, err
+	}
+	scope.RunID, scope.Attempt, scope.RunOrigin = runID, snapshot.Attempt, snapshot.RunOrigin
 	scope.ComputeOnly = !session.ComputerEnabled
 	if session.ProjectID != "" {
 		if project, projectErr := s.store.Project(ctx, userID, session.ProjectID); projectErr == nil {
@@ -574,22 +601,35 @@ func (s *Server) startQueuedRun(parent context.Context, userID, sessionID, runID
 	config := s.modelConfig(ctx, model, provider, effort, settings)
 	config.SystemPrompt, config.Tools, config.MaxToolRounds = system, s.tools, settings.MaxToolRounds
 	req := agent.Request{RunID: runID, SessionID: sessionID, UserID: userID, Scope: scope, Attachments: attachments, History: history, Messages: []agent.Message{{Role: "user", Content: prompt}}, Config: config, Timezone: clientTimezone(ctx)}
-	// Capture the generation before recall. Reading it afterwards could hide a
-	// user deletion between the recall's final guard and execution startup.
-	memoryState := s.memoryBoundaryState(ctx, req)
-	memoryContext, memoryDiagnostics, memoryErr := s.memoryContextWithDiagnostics(agent.WithRunScope(ctx, scope), userID, session.ProjectID, sessionID, prompt)
-	for _, diagnostic := range memoryDiagnostics {
-		s.recordRunDiagnostic(runID, diagnostic)
-	}
-	if memoryErr != nil {
-		s.recordRunDiagnostic(runID, agent.Diagnostic{Kind: "memory_recall_degraded", Class: "retrieval", Message: "Related memory was unavailable for this turn; no retrieved fact was assumed."})
+	if scope.Bot {
+		config.SystemPrompt = botSystemPrompt(system)
+		var checkpoint storage.RunCheckpoint
+		checkpoint, req.Compaction, err = s.store.RunContinuation(ctx, runID)
+		if resuming {
+			req.Resume = &checkpoint.ResumeState
+		}
+		botRequest := req
+		req.AtBoundary = func(ctx context.Context) (agent.BoundaryUpdate, error) {
+			return s.botBoundary(ctx, botRequest)
+		}
 	} else {
-		config.MemoryContext = memoryContext
+		// Capture the generation before recall. Reading it afterwards could hide a
+		// user deletion between the recall's final guard and execution startup.
+		memoryState := s.memoryBoundaryState(ctx, req)
+		memoryContext, memoryDiagnostics, memoryErr := s.memoryContextWithDiagnostics(agent.WithRunScope(ctx, scope), userID, session.ProjectID, sessionID, prompt)
+		for _, diagnostic := range memoryDiagnostics {
+			s.recordRunDiagnostic(runID, diagnostic)
+		}
+		if memoryErr != nil {
+			s.recordRunDiagnostic(runID, agent.Diagnostic{Kind: "memory_recall_degraded", Class: "retrieval", Message: "Related memory was unavailable for this turn; no retrieved fact was assumed."})
+		} else {
+			config.MemoryContext = memoryContext
+		}
+		req.AtBoundary = func(ctx context.Context) (agent.BoundaryUpdate, error) {
+			return s.runBoundaryWithMemory(ctx, req, memoryState)
+		}
+		req.Compaction, err = s.store.Compaction(ctx, sessionID)
 	}
-	req.AtBoundary = func(ctx context.Context) (agent.BoundaryUpdate, error) {
-		return s.runBoundaryWithMemory(ctx, req, memoryState)
-	}
-	req.Compaction, err = s.store.Compaction(ctx, sessionID)
 	if err != nil {
 		snapshot.Status = runtime.StatusFailed
 		snapshot.Error, snapshot.ErrorCode = i18n.New("context_read_failed").Error(), "context_read_failed"
@@ -609,12 +649,17 @@ func (s *Server) startQueuedRun(parent context.Context, userID, sessionID, runID
 	})
 	if e != nil {
 		finishExecution()
+		if scope.Bot && req.Resume != nil && errors.Is(e, runtime.ErrRunExists) {
+			return runtime.Snapshot{}, e
+		}
 		snapshot.Status, snapshot.Error, snapshot.ErrorCode = runtime.StatusInterrupted, i18n.New("run_interrupted").Error(), "run_interrupted"
 		snapshot.UpdatedAt = time.Now().UTC()
 		_ = s.store.CompleteRun(ctx, snapshot)
 		return runtime.Snapshot{}, e
 	}
-	s.asyncTitle(titleRequest)
+	if !scope.Bot {
+		s.asyncTitle(titleRequest)
+	}
 	return run.Snapshot(), nil
 }
 func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
@@ -646,6 +691,9 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 	}()
 	runContext := agent.WithRunScope(run.Context(), request.Scope)
 	request.AskUser = func(ctx context.Context, input agent.WaitingInput) (string, error) {
+		if request.Scope.Bot {
+			return "", s.parkBotRun(ctx, run, input)
+		}
 		s.resources.releaseRunLeases(request.RunID)
 		return run.WaitForInput(ctx, input, func(snapshot runtime.Snapshot) error {
 			save, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -654,6 +702,11 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 		})
 	}
 	request.ComputerAllowed = func(ctx context.Context) (bool, error) { return s.computerAllowed(ctx, request.Scope) }
+	if request.Scope.Bot {
+		request.Dispatch = func(ctx context.Context, name string, args json.RawMessage, execution *agent.ToolExecution, call func() (agent.ToolResult, error)) (agent.ToolResult, error) {
+			return s.dispatchBotEffect(ctx, run, request.Resume, name, args, execution, call)
+		}
+	}
 	s.configureRunContext(&request)
 	runContext = context.WithValue(runContext, frozenRequestKey{}, request)
 	generator := s.agent
@@ -702,12 +755,18 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if update.Canonical != nil {
-			if err := s.store.AppendCanonical(ctx, request.SessionID, request.RunID, update.Canonical); err != nil {
+			if err := s.store.AppendCanonical(ctx, request.SessionID, request.RunID, update.Canonical, request.Scope.Attempt); err != nil {
 				return err
 			}
 		}
 		if update.Compaction != nil {
-			if err := s.store.SaveCompaction(ctx, request.SessionID, *update.Compaction); err != nil {
+			var err error
+			if request.Scope.Bot {
+				err = s.store.SaveRunCompaction(ctx, run.Snapshot(), *update.Compaction)
+			} else {
+				err = s.store.SaveCompaction(ctx, request.SessionID, *update.Compaction)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -720,6 +779,9 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 		}
 		return nil
 	})
+	if errors.Is(err, agent.ErrRunParked) {
+		return
+	}
 	{
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		// Only explicit publication creates a deliverable. Research downloads,
@@ -761,6 +823,9 @@ func (s *Server) ownedRun(r *http.Request) (*runtime.Run, error) {
 		return nil, err
 	}
 	if live, exists := s.runtime.Get(snapshot.RunID); exists {
+		if snapshot.Seq > live.Head().Seq && snapshot.Durable {
+			s.runtime.ApplySnapshot(snapshot)
+		}
 		return live, nil
 	}
 	return s.runtime.Restore(snapshot), nil
@@ -834,7 +899,23 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	if run.Snapshot().Status == runtime.StatusQueued {
+	current := run.Snapshot()
+	if current.Durable && current.Status == runtime.StatusWaitingUser {
+		stopped, err := s.store.CancelParkedRun(r.Context(), currentUser(r).ID, current.RunID, false)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeError(w, http.StatusConflict, i18n.New("run_not_waiting"))
+				return
+			}
+			writeStoreError(w, err)
+			return
+		}
+		s.runtime.ApplySnapshot(stopped)
+		s.launchQueued(stopped.SessionID)
+		writeJSON(w, http.StatusAccepted, stopped)
+		return
+	}
+	if current.Status == runtime.StatusQueued {
 		if err := s.store.CancelPendingRun(r.Context(), currentUser(r).ID, run.Snapshot().SessionID, run.Snapshot().RunID); err != nil {
 			writeStoreError(w, err)
 			return
@@ -844,7 +925,22 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, snapshot)
 		return
 	}
-	if run.Cancel() {
+	var persist func(runtime.Snapshot) error
+	if current.Durable {
+		persist = func(snapshot runtime.Snapshot) error {
+			return s.store.RequestDurableCancellation(r.Context(), snapshot)
+		}
+	}
+	cancelled, err := run.CancelWith(persist)
+	if err != nil {
+		if code, _, _ := i18n.Details(err); code == "run_not_waiting" {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		writeStoreError(w, err)
+		return
+	}
+	if cancelled {
 		writeJSON(w, http.StatusAccepted, run.Snapshot())
 		return
 	}
@@ -955,13 +1051,18 @@ func (s *Server) resumeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Answer string `json:"answer"`
+		Answer       string `json:"answer"`
+		CheckpointID string `json:"checkpoint_id"`
 	}
 	if !decodeRequest(w, r, &req) {
 		return
 	}
 	if strings.TrimSpace(req.Answer) == "" {
 		writeError(w, http.StatusBadRequest, i18n.New("reply_required"))
+		return
+	}
+	if snapshot := run.Snapshot(); snapshot.Durable {
+		s.answerBotRun(w, r, snapshot, req.CheckpointID, strings.TrimSpace(req.Answer))
 		return
 	}
 	s.permissionMu.Lock()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"ochi/server/internal/i18n"
@@ -91,17 +92,32 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 			messages = append(messages, wireMessage{Role: m.Role, Content: m.Content})
 		}
 	}
-	_, err := g.acceptBoundary(ctx, &req, &messages)
-	if err != nil {
-		return err
+	var pending *wireMessage
+	var err error
+	roundStart := 0
+	if req.Resume != nil {
+		pending, roundStart, err = resumeRound(req, messages)
+		if err != nil {
+			return err
+		}
+		if pending != nil && len(pending.ToolCalls) == 0 {
+			return emit(Update{RoundEnd: &RoundEnd{ID: pending.roundID, Final: true}})
+		}
+	}
+	if pending == nil {
+		if _, err := g.acceptBoundary(ctx, &req, &messages); err != nil {
+			return err
+		}
 	}
 	tools, err := g.availableTools(ctx, req)
 	if err != nil {
 		return err
 	}
-	messages, err = g.compact(ctx, &req, messages, tools, emit)
-	if err != nil {
-		return err
+	if pending == nil {
+		messages, err = g.compact(ctx, &req, messages, tools, emit)
+		if err != nil {
+			return err
+		}
 	}
 	rounds := g.config.MaxToolRounds
 	if rounds <= 0 {
@@ -109,14 +125,14 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 	}
 	detector := loopDetector{}
 	permissionDenied := false
-	for round := 0; round < rounds; round++ {
+	for round := roundStart; round < rounds; round++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if req.Budget.Remaining() <= 1 {
 			return g.finish(ctx, req, messages, "共享模型请求预算只够最后答复，不再执行新工具动作。", emit)
 		}
-		if round > 0 {
+		if round > roundStart {
 			// Only change the tool catalogue at a completed call boundary; canonical
 			// history and the stable system prefix are never rebuilt from the UI.
 			tools, err = g.availableTools(ctx, req)
@@ -129,27 +145,34 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 			}
 		}
 		roundID = fmt.Sprintf("round-%d", round+1)
-		response, usage, nextMessages, err := g.streamWithRecovery(ctx, &req, messages, tools, fmt.Sprintf("round-%d", round+1), emit)
-		messages = nextMessages
-		if usage != nil {
-			if usageErr := emit(Update{Usage: usage}); err == nil {
-				err = usageErr
+		var response wireMessage
+		canonical := CanonicalMessage{ModelID: g.config.ModelID, ProviderID: g.config.ProviderID}
+		if pending != nil {
+			response = *pending
+			pending = nil
+		} else {
+			var usage *Usage
+			response, usage, messages, err = g.streamWithRecovery(ctx, &req, messages, tools, roundID, emit)
+			if usage != nil {
+				if usageErr := emit(Update{Usage: usage}); err == nil {
+					err = usageErr
+				}
 			}
+			if err != nil {
+				return err
+			}
+			payload, err := json.Marshal(response)
+			if err != nil {
+				return err
+			}
+			canonical = CanonicalMessage{ModelID: g.config.ModelID, ProviderID: g.config.ProviderID, Payload: payload}
+			if err := emit(Update{Canonical: &canonical}); err != nil {
+				return err
+			}
+			req.History = append(req.History, canonical)
+			response.seq = canonical.Seq
+			messages = append(messages, response)
 		}
-		if err != nil {
-			return err
-		}
-		payload, err := json.Marshal(response)
-		if err != nil {
-			return err
-		}
-		canonical := CanonicalMessage{ModelID: g.config.ModelID, ProviderID: g.config.ProviderID, Payload: payload}
-		if err := emit(Update{Canonical: &canonical}); err != nil {
-			return err
-		}
-		req.History = append(req.History, canonical)
-		response.seq = canonical.Seq
-		messages = append(messages, response)
 		if len(response.ToolCalls) == 0 {
 			accepted, err := g.acceptBoundary(ctx, &req, &messages)
 			if err != nil {
@@ -168,6 +191,7 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 			return err
 		}
 		var screenshots []map[string]any
+		req.Scope.RoundID = roundID
 		definitions := toolCatalogue(tools)
 		outcomes := make([]toolOutcome, len(response.ToolCalls))
 		for index, call := range response.ToolCalls {
@@ -192,6 +216,11 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 					}
 				}
 				g.executeToolBatch(ctx, req, outcomes[index:end], &permissionDenied)
+				for current := index; current < end; current++ {
+					if errors.Is(outcomes[current].err, ErrRunParked) {
+						return ErrRunParked
+					}
+				}
 			} else {
 				for current := index; current < end; current++ {
 					if replan {
@@ -268,6 +297,51 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 	// A bounded tool loop must still produce a deliverable. Asking once without
 	// tools keeps existing work visible rather than failing after all side effects.
 	return g.finish(ctx, req, messages, "本轮工具操作次数已用完。", emit)
+}
+
+func resumeRound(req Request, messages []wireMessage) (*wireMessage, int, error) {
+	var last *wireMessage
+	lastRound := 0
+	completed := map[string]bool{}
+	for _, entry := range req.History {
+		if entry.RunID != req.RunID || entry.RoundID == "" {
+			continue
+		}
+		var message wireMessage
+		if err := json.Unmarshal(entry.Payload, &message); err != nil {
+			return nil, 0, err
+		}
+		if message.Role == "assistant" {
+			message.roundID = entry.RoundID
+			last = &message
+			clear(completed)
+			if ordinal, err := strconv.Atoi(strings.TrimPrefix(entry.RoundID, "round-")); err == nil {
+				lastRound = ordinal
+			}
+		} else if message.Role == "tool" && last != nil && entry.RoundID == last.roundID {
+			completed[message.ToolCallID] = true
+		}
+	}
+	if last == nil {
+		return nil, 0, nil
+	}
+	if len(last.ToolCalls) == 0 {
+		if len(messages) > 0 && isUserTurn(messages[len(messages)-1]) {
+			return nil, lastRound, nil
+		}
+		return last, lastRound, nil
+	}
+	calls := last.ToolCalls[:0]
+	for _, call := range last.ToolCalls {
+		if !completed[call.ID] {
+			calls = append(calls, call)
+		}
+	}
+	if len(calls) == 0 {
+		return nil, lastRound, nil
+	}
+	last.ToolCalls = calls
+	return last, max(0, lastRound-1), nil
 }
 
 func permissionResult(choice string) string {

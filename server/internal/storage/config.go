@@ -108,6 +108,12 @@ type Settings struct {
 	EmbeddingModelID  string `json:"embedding_model_id"`
 	TitleModelID      string `json:"title_model_id"`
 	ImageModelID      string `json:"image_model_id"`
+	// Named Bots: administrators own the model, reasoning effort and whether
+	// clients present processing steps. An empty model follows the published
+	// default chat model.
+	BotModelID        string `json:"bot_model_id"`
+	BotEffort         string `json:"bot_effort"`
+	BotProcessVisible bool   `json:"bot_process_visible"`
 }
 
 // Bootstrap only inserts missing deployment config; editing the admin UI wins
@@ -419,17 +425,25 @@ func (s *Store) DeleteModel(ctx context.Context, id string) error {
 }
 func (s *Store) Settings(ctx context.Context) (Settings, error) {
 	var v Settings
-	err := s.db.QueryRow(ctx, `SELECT system_prompt,max_tool_rounds,compaction_model_id,memory_model_id,embedding_model_id,title_model_id,image_model_id,debug_mode FROM app_settings WHERE id=true`).Scan(&v.SystemPrompt, &v.MaxToolRounds, &v.CompactionModelID, &v.MemoryModelID, &v.EmbeddingModelID, &v.TitleModelID, &v.ImageModelID, &v.DebugMode)
+	err := s.db.QueryRow(ctx, `SELECT system_prompt,max_tool_rounds,compaction_model_id,memory_model_id,embedding_model_id,title_model_id,image_model_id,debug_mode,bot_model_id,bot_effort,bot_process_visible FROM app_settings WHERE id=true`).Scan(&v.SystemPrompt, &v.MaxToolRounds, &v.CompactionModelID, &v.MemoryModelID, &v.EmbeddingModelID, &v.TitleModelID, &v.ImageModelID, &v.DebugMode, &v.BotModelID, &v.BotEffort, &v.BotProcessVisible)
 	return v, err
 }
 func (s *Store) SaveSettings(ctx context.Context, v Settings) error {
-	_, err := s.db.Exec(ctx, `UPDATE app_settings SET system_prompt=$1,max_tool_rounds=$2,compaction_model_id=$3,memory_model_id=$4,embedding_model_id=$5,title_model_id=$6,image_model_id=$7,debug_mode=$8 WHERE id=true`, v.SystemPrompt, v.MaxToolRounds, v.CompactionModelID, v.MemoryModelID, v.EmbeddingModelID, v.TitleModelID, v.ImageModelID, v.DebugMode)
+	_, err := s.db.Exec(ctx, `UPDATE app_settings SET system_prompt=$1,max_tool_rounds=$2,compaction_model_id=$3,memory_model_id=$4,embedding_model_id=$5,title_model_id=$6,image_model_id=$7,debug_mode=$8,bot_model_id=$9,bot_effort=$10,bot_process_visible=$11 WHERE id=true`, v.SystemPrompt, v.MaxToolRounds, v.CompactionModelID, v.MemoryModelID, v.EmbeddingModelID, v.TitleModelID, v.ImageModelID, v.DebugMode, v.BotModelID, v.BotEffort, v.BotProcessVisible)
 	return err
 }
 
 func (s *Store) SaveDebugMode(ctx context.Context, enabled bool) error {
 	_, err := s.db.Exec(ctx, `UPDATE app_settings SET debug_mode=$1 WHERE id=true`, enabled)
 	return err
+}
+
+// BotProcessVisible is the site-wide presentation policy for Bot processing
+// steps. It never changes what runs record or what the engine replays.
+func (s *Store) BotProcessVisible(ctx context.Context) (bool, error) {
+	var visible bool
+	err := s.db.QueryRow(ctx, `SELECT bot_process_visible FROM app_settings WHERE id=true`).Scan(&visible)
+	return visible, err
 }
 
 func (s *Store) DebugMode(ctx context.Context) (bool, error) {

@@ -102,6 +102,19 @@ func (p *personalTools) builtinDefinitions(ctx context.Context) []agent.ToolDefi
 	if search, err := p.server.store.SearchSettings(ctx); err == nil && search.Enabled {
 		items = append(items, searchToolDefinition)
 	}
+	if scope, ok := agent.ScopeFromContext(ctx); ok {
+		if scope.Bot {
+			filtered := items[:0]
+			for _, item := range items {
+				if !personalMemoryTool(item.Name) && !strings.HasPrefix(item.Name, "schedule_") &&
+					!strings.HasPrefix(item.Name, "task_") && item.Name != "isolated_research" && item.Name != "files_copy" {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
+		items = append(items, botDefinitions(scope)...)
+	}
 	for i := range items {
 		if personalTool(items[i].Name) {
 			var schema map[string]any
@@ -115,6 +128,8 @@ func (p *personalTools) builtinDefinitions(ctx context.Context) []agent.ToolDefi
 			switch items[i].Name {
 			case "memory_search", "history_search", "history_read", "schedule_list", "task_read", "web_search":
 				items[i].Execution = &agent.ToolExecution{ReadOnly: true, ParallelSafe: true, RetrySafe: true}
+			case "read_artifact":
+				items[i].Execution = &agent.ToolExecution{ReadOnly: true, RetrySafe: true}
 			case "generate_image", "schedule_create", "schedule_update":
 				items[i].Execution.ExternalSend = true
 			}
@@ -124,7 +139,7 @@ func (p *personalTools) builtinDefinitions(ctx context.Context) []agent.ToolDefi
 }
 
 func personalTool(name string) bool {
-	return strings.HasPrefix(name, "memory_") || strings.HasPrefix(name, "history_") || strings.HasPrefix(name, "task_") || strings.HasPrefix(name, "schedule_") || name == "isolated_research" || name == "skills_promote" || name == "web_search" || name == "generate_image" || name == "read_artifact" || name == "publish_file" || name == "files_copy" || name == "computer_queue" || name == "computer_release"
+	return strings.HasPrefix(name, "bot_") || strings.HasPrefix(name, "memory_") || strings.HasPrefix(name, "history_") || strings.HasPrefix(name, "task_") || strings.HasPrefix(name, "schedule_") || name == "isolated_research" || name == "skills_promote" || name == "web_search" || name == "generate_image" || name == "read_artifact" || name == "publish_file" || name == "files_copy" || name == "computer_queue" || name == "computer_release"
 }
 
 func (p *personalTools) SkillsIndex(ctx context.Context, userID string) (string, error) {
@@ -174,6 +189,9 @@ func (p *personalTools) Call(ctx context.Context, userID, name string, args json
 	if scoped && scope.RunID != "" && independentPersonalTool(name) {
 		p.server.releaseDrainedComputerResources(scope.RunID)
 	}
+	if strings.HasPrefix(name, "bot_") {
+		return p.server.callBotTool(ctx, scope, name, args)
+	}
 	if strings.HasPrefix(name, "memory_") {
 		return p.server.memoryTool(ctx, userID, name, args)
 	}
@@ -217,6 +235,17 @@ func (p *personalTools) callScoped(ctx context.Context, scope agent.RunScope, us
 	scope, err = resolveToolEnvironment(scope, name, args)
 	if err != nil {
 		return agent.ToolResult{}, err
+	}
+	if scope.Bot && computationTool(name) {
+		var input map[string]json.RawMessage
+		if err := json.Unmarshal(args, &input); err != nil {
+			return agent.ToolResult{}, err
+		}
+		if input == nil {
+			input = map[string]json.RawMessage{}
+		}
+		input["environment"] = json.RawMessage(`"desktop"`)
+		args, _ = json.Marshal(input)
 	}
 	scope, err = p.server.effectiveScope(ctx, scope)
 	if err != nil {

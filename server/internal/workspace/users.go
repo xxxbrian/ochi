@@ -50,7 +50,8 @@ func (v userContainerState) owned(target userDataTarget) bool {
 		return false
 	}
 	if target.sessionID == "" {
-		return v.Labels["workspace"] == target.name
+		return v.Labels["workspace"] == target.name &&
+			(!strings.HasPrefix(target.key, "bot:") || v.Labels["scope"] == "bot" && v.Labels["computer"] == target.key)
 	}
 	return v.Labels["scope"] == "compute" && v.Labels["session"] == target.sessionID
 }
@@ -61,10 +62,17 @@ func (d *Docker) userContainers(ctx context.Context) ([]userContainerState, erro
 	return containers, err
 }
 
-func userDataTargets(userID string, sessionIDs []string, containers []userContainerState) (map[string]userDataTarget, error) {
+func userDataTargets(userID string, sessionIDs, computers []string, containers []userContainerState) (map[string]userDataTarget, error) {
 	desktop := userContainer(userID)
 	targets := map[string]userDataTarget{
 		desktop + "-data": {key: userID, name: desktop},
+	}
+	for _, computer := range computers {
+		if !strings.HasPrefix(computer, "bot:") {
+			return nil, errors.New("invalid bot computer identity")
+		}
+		name := userContainer(computer)
+		targets[name+"-data"] = userDataTarget{key: computer, name: name}
 	}
 	addCompute := func(sessionID string) {
 		if sessionID != "" {
@@ -130,7 +138,7 @@ func ownedUserContainers(containers []userContainerState, targets map[string]use
 // RemoveUser removes only this user's execution containers and exact data
 // volumes. The caller must close user admission before taking this snapshot.
 // Every liveness/ownership check completes before the first destructive call.
-func (d *Docker) RemoveUser(ctx context.Context, userID string, sessionIDs []string) error {
+func (d *Docker) RemoveUser(ctx context.Context, userID string, sessionIDs []string, computers ...string) error {
 	if userID == "" || userID == "__admin__" {
 		return errors.New("shared plugin control cannot be removed")
 	}
@@ -138,7 +146,7 @@ func (d *Docker) RemoveUser(ctx context.Context, userID string, sessionIDs []str
 	if err != nil {
 		return err
 	}
-	targets, err := userDataTargets(userID, sessionIDs, containers)
+	targets, err := userDataTargets(userID, sessionIDs, computers, containers)
 	if err != nil {
 		return err
 	}
@@ -170,7 +178,7 @@ func (d *Docker) RemoveUser(ctx context.Context, userID string, sessionIDs []str
 	if err != nil {
 		return err
 	}
-	if _, err := userDataTargets(userID, sessionIDs, containers); err != nil {
+	if _, err := userDataTargets(userID, sessionIDs, computers, containers); err != nil {
 		return err
 	}
 	owned, err := ownedUserContainers(containers, targets)

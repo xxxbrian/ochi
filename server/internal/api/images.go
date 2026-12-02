@@ -101,7 +101,9 @@ func (s *Server) generateImageTool(ctx context.Context, scope agent.RunScope, ar
 		if model.ImageConfig.SupportsEdit != nil && !*model.ImageConfig.SupportsEdit {
 			return agent.ToolResult{}, i18n.New("image_edit_unsupported")
 		}
-		items, err := s.store.GetArtifacts(ctx, scope.UserID, input.ImageIDs)
+		// References follow the run's artifact policy, as read_artifact does: a Bot reads its own
+		// Computer, its chat, this run's grants and currently granted Project versions only.
+		items, err := s.store.AgentArtifacts(ctx, scope, input.ImageIDs)
 		if err != nil {
 			return agent.ToolResult{}, i18n.New("reference_image_unavailable")
 		}
@@ -169,5 +171,9 @@ func (s *Server) saveGeneratedImage(ctx context.Context, scope agent.RunScope, m
 		quality = image.Quality
 	}
 	generation := &agent.ImageGeneration{Prompt: options.Prompt, RevisedPrompt: image.RevisedPrompt, ModelID: model.ID, ModelName: model.Name, Size: size, Quality: quality, OutputFormat: image.Extension, Width: image.Width, Height: image.Height}
-	return s.store.SaveArtifact(ctx, storage.Artifact{UserID: scope.UserID, SessionID: scope.SessionID, RunID: scope.RunID, Name: name, Path: path, SourcePath: path, MIMEType: image.MIMEType, Size: int64(len(image.Data)), StorageKey: key, Generation: generation})
+	file := storage.Artifact{UserID: scope.UserID, SessionID: scope.SessionID, RunID: scope.RunID, Name: name, Path: path, SourcePath: path, MIMEType: image.MIMEType, Size: int64(len(image.Data)), StorageKey: key, Generation: generation}
+	if scope.Bot {
+		file.ComputerID = scope.ComputerID()
+	}
+	return s.store.SaveArtifact(ctx, file)
 }

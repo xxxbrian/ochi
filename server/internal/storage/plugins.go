@@ -224,11 +224,18 @@ func (s *Store) SetUserPlugin(ctx context.Context, userID, id string, enabled bo
 
 // Only component IDs leave storage; MCP environment values and skill bodies
 // remain in the administrator-controlled workspace configuration.
-func (s *Store) EffectivePluginComponents(ctx context.Context, userID string) (skills, mcp []string, err error) {
+func (s *Store) EffectivePluginComponents(ctx context.Context, userID string, botIDs ...string) (skills, mcp []string, err error) {
 	skills, mcp = []string{}, []string{}
+	botID := ""
+	if len(botIDs) > 0 {
+		botID = botIDs[0]
+	}
 	rows, err := s.db.Query(ctx, `SELECT c.kind,c.component_id FROM plugin_components c JOIN plugins p ON p.id=c.plugin_id
 		LEFT JOIN user_plugins u ON u.plugin_id=p.id AND u.user_id=$1
-		WHERE p.enabled AND (p.default_enabled OR COALESCE(u.enabled,false)) ORDER BY c.kind,c.component_id`, userID)
+		WHERE p.enabled AND (p.default_enabled OR COALESCE(u.enabled,false))
+		AND ($2='' OR EXISTS(SELECT 1 FROM bot_plugin_grants g JOIN assistants a ON a.id=g.assistant_id
+			WHERE a.id=NULLIF($2,'')::uuid AND a.kind='bot' AND a.user_id=$1 AND a.archived_at IS NULL AND g.plugin_id=p.id))
+		ORDER BY c.kind,c.component_id`, userID, botID)
 	if err != nil {
 		return skills, mcp, err
 	}

@@ -17,7 +17,7 @@ import (
 )
 
 type userWorkspaceRemover interface {
-	RemoveUser(context.Context, string, []string) error
+	RemoveUser(context.Context, string, []string, ...string) error
 }
 
 func (s *Server) removeUserWorkspaces(ctx context.Context, userID string, sessionIDs []string) error {
@@ -32,7 +32,15 @@ func (s *Server) removeUserWorkspaces(ctx context.Context, userID string, sessio
 	if !ok {
 		return i18n.New("computer_unavailable")
 	}
-	if err := remover.RemoveUser(ctx, userID, sessionIDs); err != nil {
+	bots, err := s.store.Bots(ctx, userID, true)
+	if err != nil {
+		return err
+	}
+	computers := make([]string, 0, len(bots))
+	for _, bot := range bots {
+		computers = append(computers, bot.ComputerID)
+	}
+	if err := remover.RemoveUser(ctx, userID, sessionIDs, computers...); err != nil {
 		if errors.Is(err, workspace.ErrUserBusy) {
 			return storage.ErrAccountBusy
 		}
@@ -44,6 +52,9 @@ func (s *Server) removeUserWorkspaces(ctx context.Context, userID string, sessio
 	s.desktops.CloseKey(desktopConnectionKey(userID, ""))
 	for _, sessionID := range sessionIDs {
 		s.desktops.CloseKey(desktopConnectionKey(userID, sessionID))
+	}
+	for _, bot := range bots {
+		s.desktops.CloseKey(desktopConnectionKey(bot.ComputerID, bot.SessionID))
 	}
 	s.resources.releaseUser(userID)
 	return nil

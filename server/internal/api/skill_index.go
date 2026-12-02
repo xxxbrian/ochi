@@ -88,9 +88,13 @@ func (p *personalTools) cachedSkillsIndex(ctx context.Context, userID string) (s
 	cache := item.(*skillIndexCache)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	memoryEnabled, err := p.server.store.SessionMemoryEnabled(ctx, userID, scope.SessionID)
-	if err != nil {
-		return "", err
+	memoryEnabled := false
+	if !scope.Bot {
+		var err error
+		memoryEnabled, err = p.server.store.SessionMemoryEnabled(ctx, userID, scope.SessionID)
+		if err != nil {
+			return "", err
+		}
 	}
 	if !memoryEnabled {
 		cache.loaded, cache.value = false, ""
@@ -127,9 +131,11 @@ func (p *personalTools) cachedSkillsIndex(ctx context.Context, userID string) (s
 	if child.Err() != nil {
 		return "", child.Err()
 	}
-	memoryEnabled, err = p.server.store.SessionMemoryEnabled(child, userID, scope.SessionID)
-	if err != nil {
-		return "", err
+	if memoryEnabled {
+		memoryEnabled, err = p.server.store.SessionMemoryEnabled(child, userID, scope.SessionID)
+		if err != nil {
+			return "", err
+		}
 	}
 	if !memoryEnabled {
 		cache.loaded, cache.value = false, ""

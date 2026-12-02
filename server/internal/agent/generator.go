@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -51,6 +52,29 @@ type RunScope struct {
 	ComputeOnly          bool   `json:"compute_only,omitempty"`
 	ExecutionEnvironment string `json:"execution_environment,omitempty"`
 	OperationID          string `json:"operation_id,omitempty"`
+	AssistantID          string `json:"-"`
+	Bot                  bool   `json:"-"`
+	RoundID              string `json:"-"`
+	Attempt              int64  `json:"-"`
+	RunOrigin
+}
+
+type RunOrigin struct {
+	Origin   string `json:"origin,omitempty"`
+	OriginID string `json:"origin_id,omitempty"`
+	// OriginName is the source's name when the run was created (a routine's name), so its
+	// provenance survives a later rename or removal of the source.
+	OriginName string `json:"origin_name,omitempty"`
+	SenderID   string `json:"sender_id,omitempty"`
+	Hops       int    `json:"-"`
+	Background bool   `json:"background,omitempty"`
+}
+
+func (s RunScope) ComputerID() string {
+	if s.WorkspaceID != "" {
+		return s.WorkspaceID
+	}
+	return s.UserID
 }
 
 type scopeKey struct{}
@@ -84,9 +108,32 @@ type Usage struct {
 	ReasoningTokens  *int64 `json:"reasoning_tokens,omitempty"`
 }
 type WaitingInput struct {
+	ID       string   `json:"id,omitempty"`
 	Kind     string   `json:"kind,omitempty"`
 	Question string   `json:"question"`
 	Options  []string `json:"options,omitempty"`
+	Renewed  bool     `json:"renewed,omitempty"`
+	// ExpiresAt is set by the server on durable (Bot) decisions.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// RunDecision is a settled durable wait: the request as it was shown and how it ended.
+// Outcome is one of approved, denied, allowed_once, allowed_chat, continued, stopped,
+// answered or expired. The server records it; clients never infer it from run status.
+type RunDecision struct {
+	WaitingInput
+	Answer  string    `json:"answer,omitempty"`
+	Outcome string    `json:"outcome"`
+	At      time.Time `json:"at"`
+}
+
+var ErrRunParked = errors.New("run is waiting for a durable decision")
+
+type ResumeState struct {
+	CheckpointID string
+	RoundID      string
+	CallID       string
+	Answer       string
 }
 
 type Request struct {
@@ -108,10 +155,12 @@ type Request struct {
 	Budget           *ExecutionBudget
 	AskUser          func(context.Context, WaitingInput) (string, error)
 	ComputerAllowed  func(context.Context) (bool, error)
+	Resume           *ResumeState
+	Dispatch         func(context.Context, string, json.RawMessage, *ToolExecution, func() (ToolResult, error)) (ToolResult, error)
 }
 
-// The store commits supplemental user messages exactly once before returning
-// them. The loop appends these to its input without persisting them a second time.
+// The store commits supplemental messages and observations before returning
+// them. The loop adds them to its input without persisting them again.
 type BoundaryUpdate struct {
 	Messages      []CanonicalMessage
 	TaskContext   string

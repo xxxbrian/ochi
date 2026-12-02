@@ -52,8 +52,11 @@ func (d *Docker) lockWorkspace(ctx context.Context, key string) (func(), error) 
 }
 
 func workspaceKey(ctx context.Context, userID string) string {
-	if scope, ok := agent.ScopeFromContext(ctx); ok && scope.ComputeOnly {
-		return computeContainer(userID, scope.SessionID)
+	if scope, ok := agent.ScopeFromContext(ctx); ok && scope.UserID == userID {
+		if scope.ComputeOnly {
+			return computeContainer(userID, scope.SessionID)
+		}
+		return scope.ComputerID()
 	}
 	return userID
 }
@@ -75,10 +78,10 @@ func (d *Docker) rememberAddress(key, address string) {
 }
 
 func (d *Docker) ensureLocked(ctx context.Context, userID string) (string, error) {
-	if scope, ok := agent.ScopeFromContext(ctx); ok && scope.ComputeOnly {
+	if scope, ok := agent.ScopeFromContext(ctx); ok && scope.UserID == userID && scope.ComputeOnly {
 		return d.ensureComputeLocked(ctx, userID, scope.SessionID)
 	}
-	return d.ensureWorkspaceLocked(ctx, userID)
+	return d.ensureWorkspaceLocked(ctx, workspaceKey(ctx, userID))
 }
 
 // The reference covers both attachment and the complete bridge request, so an

@@ -124,11 +124,12 @@ func (d *Docker) jobActivity(ctx context.Context, key, address string) (JobActiv
 // ActiveJobs is the bridge's process authority, including service jobs that
 // outlive a model run or a Go server restart.
 func (d *Docker) ActiveJobs(ctx context.Context, userID string) ([]Job, error) {
-	address, running, err := d.existingBridge(ctx, userContainer(userID), userID)
+	key := workspaceKey(ctx, userID)
+	address, running, err := d.existingBridge(ctx, userContainer(key), key)
 	if err != nil || !running {
 		return nil, err
 	}
-	state, err := d.jobActivity(ctx, userID, address)
+	state, err := d.jobActivity(ctx, key, address)
 	return state.Jobs, err
 }
 
@@ -139,7 +140,7 @@ func (d *Docker) FinishRun(ctx context.Context, scope agent.RunScope, cancelServ
 		current := scope
 		current.ComputeOnly = compute
 		current.ExecutionEnvironment = "desktop"
-		key, name := scope.UserID, userContainer(scope.UserID)
+		key, name := scope.ComputerID(), userContainer(scope.ComputerID())
 		if compute {
 			current.ExecutionEnvironment = "compute"
 			key = computeContainer(scope.UserID, scope.SessionID)
@@ -172,8 +173,9 @@ func (d *Docker) CancelComputerJobs(ctx context.Context, userID, sessionID strin
 }
 
 func (d *Docker) cancelTargetJobs(ctx context.Context, userID, sessionID string, compute bool) error {
-	scope := agent.RunScope{UserID: userID, SessionID: sessionID, ExecutionEnvironment: "desktop"}
-	key, name := userID, userContainer(userID)
+	scope, _ := agent.ScopeFromContext(ctx)
+	scope.UserID, scope.SessionID, scope.ExecutionEnvironment, scope.ComputeOnly = userID, sessionID, "desktop", false
+	key, name := scope.ComputerID(), userContainer(scope.ComputerID())
 	if compute {
 		scope.ComputeOnly, scope.ExecutionEnvironment = true, "compute"
 		key = computeContainer(userID, sessionID)
@@ -197,6 +199,9 @@ func (d *Docker) Maintain(ctx context.Context) {
 		sweep, cancel := context.WithTimeout(ctx, 30*time.Second)
 		if err := d.stopIdleCompute(sweep, computeIdleTimeout); err != nil && ctx.Err() == nil {
 			log.Printf("computation idle sweep: %v", err)
+		}
+		if err := d.stopIdleBots(sweep, computeIdleTimeout); err != nil && ctx.Err() == nil {
+			log.Printf("bot Computer idle sweep: %v", err)
 		}
 		cancel()
 		select {
@@ -234,23 +239,47 @@ func (d *Docker) stopIdleCompute(ctx context.Context, idle time.Duration) error 
 }
 
 func (d *Docker) stopIdleContainer(ctx context.Context, name string, idle time.Duration) error {
-	unlock, err := d.lockWorkspace(ctx, name)
+	return d.stopIdleWorkspace(ctx, name, name, idle)
+}
+
+func (d *Docker) stopIdleBots(ctx context.Context, idle time.Duration) error {
+	filters, _ := json.Marshal(map[string][]string{"label": {"app=ochi", "scope=bot"}, "status": {"running"}})
+	var containers []struct {
+		Names  []string
+		Labels map[string]string
+	}
+	if _, err := d.request(ctx, http.MethodGet, "/containers/json?filters="+url.QueryEscape(string(filters)), nil, &containers); err != nil {
+		return err
+	}
+	var errs []error
+	for _, container := range containers {
+		key := container.Labels["computer"]
+		name := userContainer(key)
+		if strings.HasPrefix(key, "bot:") && len(container.Names) > 0 && container.Names[0] == "/"+name {
+			errs = append(errs, d.stopIdleWorkspace(ctx, key, name, idle))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (d *Docker) stopIdleWorkspace(ctx context.Context, key, name string, idle time.Duration) error {
+	unlock, err := d.lockWorkspace(ctx, key)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	d.mu.Lock()
-	busy := d.active[name] > 0 || time.Since(d.lastUse[name]) < idle
+	busy := d.active[key] > 0 || time.Since(d.lastUse[key]) < idle
 	d.mu.Unlock()
 	if busy {
 		return nil
 	}
-	address, running, err := d.existingBridge(ctx, name, name)
+	address, running, err := d.existingBridge(ctx, name, key)
 	if err != nil || !running {
 		return err
 	}
 	query, cancel := context.WithTimeout(ctx, 2*time.Second)
-	state, err := d.jobActivity(query, name, address)
+	state, err := d.jobActivity(query, key, address)
 	cancel()
 	if err != nil {
 		return err
@@ -261,12 +290,12 @@ func (d *Docker) stopIdleContainer(ctx context.Context, name string, idle time.D
 	if _, err := d.request(ctx, http.MethodPost, "/containers/"+name+"/stop?t=5", nil, nil); err != nil {
 		return err
 	}
-	d.rememberAddress(name, "")
+	d.rememberAddress(key, "")
 	d.mu.Lock()
-	delete(d.lastUse, name)
+	delete(d.lastUse, key)
 	d.mu.Unlock()
 	d.tokenMu.Lock()
-	delete(d.tokens, name)
+	delete(d.tokens, key)
 	d.tokenMu.Unlock()
 	return nil
 }

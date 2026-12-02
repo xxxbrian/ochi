@@ -170,11 +170,14 @@ func (s *Server) desktopSession(r *http.Request, sessionID string) (agent.RunSco
 	}
 	// Human access to their own computer is independent of agent authorization.
 	// The optional session only verifies ownership, never grants agent permission.
-	scope.SessionID, scope.CWD, scope.ProjectID = session.ID, session.WorkspacePath, session.ProjectID
-	return scope, nil
+	return s.threadScope(r.Context(), userID, session)
 }
 func (s *Server) computerStateValue(ctx context.Context, userID, sessionID string) map[string]any {
-	state := s.DesktopState(userID)
+	return s.computerScopeState(ctx, agent.RunScope{UserID: userID, SessionID: sessionID})
+}
+func (s *Server) computerScopeState(ctx context.Context, scope agent.RunScope) map[string]any {
+	userID, sessionID := scope.UserID, scope.SessionID
+	state := s.desktopStateFor(scope)
 	_, err := s.desktopBackend()
 	state["available"] = err == nil
 	owner, _ := state["owner_session_id"].(string)
@@ -208,11 +211,12 @@ func (s *Server) computerStateValue(ctx context.Context, userID, sessionID strin
 }
 func (s *Server) computerState(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("session_id")
-	if _, err := s.desktopSession(r, id); err != nil {
+	scope, err := s.desktopSession(r, id)
+	if err != nil {
 		writeStartError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.computerStateValue(r.Context(), currentUser(r).ID, id))
+	writeJSON(w, http.StatusOK, s.computerScopeState(r.Context(), scope))
 }
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
@@ -250,16 +254,18 @@ func (s *Server) computerControl(w http.ResponseWriter, r *http.Request) {
 		writeStartError(w, err)
 		return
 	}
-	key := desktopConnectionKey(scope.UserID, scope.SessionID)
+	key := desktopConnectionKey(scope.ComputerID(), scope.SessionID)
+	release := func() { s.ReleaseDesktopControl(scope.ComputerID(), scope.SessionID) }
 	if !req.Enabled {
 		s.desktops.CloseControls(key)
-		s.ReleaseDesktopControl(scope.UserID, scope.SessionID)
-		writeJSON(w, http.StatusOK, s.computerStateValue(r.Context(), scope.UserID, scope.SessionID))
+		release()
+		writeJSON(w, http.StatusOK, s.computerScopeState(r.Context(), scope))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	if err = s.AcquireDesktopControl(ctx, scope.UserID, scope.SessionID); err != nil {
+	ctx = agent.WithRunScope(ctx, scope)
+	if err = s.acquireDesktopControl(ctx, scope); err != nil {
 		writeError(w, http.StatusRequestTimeout, i18n.New("computer_wait_cancelled"))
 		return
 	}
@@ -270,12 +276,12 @@ func (s *Server) computerControl(w http.ResponseWriter, r *http.Request) {
 		_, err = source.DesktopURL(ctx, scope.UserID)
 	}
 	if err != nil {
-		s.ReleaseDesktopControl(scope.UserID, scope.SessionID)
+		release()
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
-	s.desktops.arm(key, func() { s.ReleaseDesktopControl(scope.UserID, scope.SessionID) })
-	writeJSON(w, http.StatusOK, s.computerStateValue(r.Context(), scope.UserID, scope.SessionID))
+	s.desktops.arm(key, release)
+	writeJSON(w, http.StatusOK, s.computerScopeState(r.Context(), scope))
 }
 func (s *Server) computerDesktop(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
@@ -297,12 +303,24 @@ func (s *Server) computerDesktop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	control := r.URL.Query().Get("control") == "1"
-	state := s.computerStateValue(r.Context(), scope.UserID, scope.SessionID)
+	state := s.computerScopeState(r.Context(), scope)
 	if control && state["control_enabled"] != true {
 		writeError(w, http.StatusForbidden, i18n.New("computer_takeover_required"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx = agent.WithRunScope(ctx, scope)
+	if holder, ok := source.(interface {
+		BorrowDesktop(context.Context, string) (func(), error)
+	}); ok {
+		release, err := holder.BorrowDesktop(ctx, scope.UserID)
+		if err != nil {
+			cancel()
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		defer release()
+	}
 	var address string
 	if control {
 		address, err = source.DesktopURL(ctx, scope.UserID)
@@ -340,8 +358,8 @@ func (s *Server) computerDesktop(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return i18n.New("computer_connection_unavailable")
 			}
-			key := desktopConnectionKey(scope.UserID, scope.SessionID)
-			if control && s.computerStateValue(r.Context(), scope.UserID, scope.SessionID)["control_enabled"] != true {
+			key := desktopConnectionKey(scope.ComputerID(), scope.SessionID)
+			if control && s.computerScopeState(r.Context(), scope)["control_enabled"] != true {
 				_ = upstream.Close()
 				return i18n.New("computer_takeover_ended")
 			}
@@ -350,7 +368,7 @@ func (s *Server) computerDesktop(w http.ResponseWriter, r *http.Request) {
 				if s.desktops.remove(key, conn) && control {
 					// A reconnect may replace the socket. Explicit release is immediate;
 					// an unexpected disconnect gives the client a brief recovery window.
-					s.desktops.arm(key, func() { s.ReleaseDesktopControl(scope.UserID, scope.SessionID) })
+					s.desktops.arm(key, func() { s.ReleaseDesktopControl(scope.ComputerID(), scope.SessionID) })
 				}
 			}
 			s.desktops.add(key, conn, control)

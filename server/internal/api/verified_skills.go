@@ -16,7 +16,7 @@ func verifiedSkillDefinitions() []agent.ToolDefinition {
 
 func privateSkillScope(ctx context.Context, userID string) (agent.RunScope, error) {
 	scope, ok := agent.ScopeFromContext(ctx)
-	if !ok || scope.UserID != userID || scope.RunID == "" || scope.SessionID == "" || scope.ComputeOnly {
+	if !ok || scope.UserID != userID || scope.RunID == "" || scope.SessionID == "" || scope.ComputeOnly || scope.Bot {
 		return agent.RunScope{}, errors.New("private skills require an owned computer run")
 	}
 	return scope, nil

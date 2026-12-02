@@ -1,4 +1,59 @@
 {
+  "invalid_bot": {
+    "en": "Enter a Bot name and keep its description and instructions within their limits.",
+    "zh-CN": "请填写 Bot 名称，并缩短超出限制的简介或指令。",
+    "zh-TW": "請填寫 Bot 名稱，並縮短超出限制的簡介或指令。"
+  },
+  "bot_model_managed": {
+    "en": "An administrator sets the model and reasoning effort for Bots.",
+    "zh-CN": "Bot 的模型和推理强度由管理员统一设置。",
+    "zh-TW": "Bot 的模型和推理強度由管理員統一設定。"
+  },
+  "bot_effort_requires_model": {
+    "en": "Choose a Bot model before setting its reasoning effort.",
+    "zh-CN": "请先选择 Bot 模型，再设置推理强度。",
+    "zh-TW": "請先選擇 Bot 模型，再設定推理強度。"
+  },
+  "bot_model_invalid": {
+    "en": "Choose an available chat model for Bots.",
+    "zh-CN": "请为 Bot 选择一个可用的聊天模型。",
+    "zh-TW": "請為 Bot 選擇一個可用的聊天模型。"
+  },
+  "bot_changed": {
+    "en": "This Bot changed. Refresh its settings and try again.",
+    "zh-CN": "这个 Bot 已有更新，请刷新设置后重试。",
+    "zh-TW": "這個 Bot 已有更新，請重新整理設定後再試。"
+  },
+  "invalid_bot_memory": {
+    "en": "A Bot memory needs a bounded statement from its own chat.",
+    "zh-CN": "Bot 记忆需要引用自己聊天中的用户原话。",
+    "zh-TW": "Bot 記憶需要引用自己聊天中的使用者原話。"
+  },
+  "invalid_bot_decision": {
+    "en": "Choose one of the available responses.",
+    "zh-CN": "请选择一项可用答复。",
+    "zh-TW": "請選擇一項可用答覆。"
+  },
+  "invalid_bot_message": {
+    "en": "Choose another Bot and enter a message within the limit.",
+    "zh-CN": "请选择其他 Bot，并输入长度合适的消息。",
+    "zh-TW": "請選擇其他 Bot，並輸入長度合適的訊息。"
+  },
+  "bot_message_pending": {
+    "en": "This Bot is still working on the earlier request.",
+    "zh-CN": "这个 Bot 仍在处理上一条请求。",
+    "zh-TW": "這個 Bot 仍在處理上一則請求。"
+  },
+  "invalid_bot_group": {
+    "en": "Name the group and select between two and ten active Bots.",
+    "zh-CN": "请填写群聊名称，并选择 2 至 10 个启用的 Bot。",
+    "zh-TW": "請填寫群組名稱，並選擇 2 至 10 個啟用的 Bot。"
+  },
+  "bot_send_followup": {
+    "en": "Send a follow-up in the Bot chat.",
+    "zh-CN": "请在 Bot 聊天中发送后续消息。",
+    "zh-TW": "請在 Bot 聊天中傳送後續訊息。"
+  },
   "internal_error": {
     "en": "The service could not complete the request. Please try again.",
     "zh-CN": "服务暂时无法完成请求，请重试。",

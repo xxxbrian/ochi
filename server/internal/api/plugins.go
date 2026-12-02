@@ -243,7 +243,11 @@ func (p *personalTools) pluginContext(ctx context.Context, userID string) (conte
 	if !scoped || scope.ComputeOnly || scope.UserID != userID || scope.SessionID == "" {
 		return agent.WithExtensionAccess(ctx, access), nil
 	}
-	skills, mcp, err := p.server.store.EffectivePluginComponents(ctx, userID)
+	botID := ""
+	if scope.Bot {
+		botID = scope.AssistantID
+	}
+	skills, mcp, err := p.server.store.EffectivePluginComponents(ctx, userID, botID)
 	if err != nil {
 		return ctx, err
 	}

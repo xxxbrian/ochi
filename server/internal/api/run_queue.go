@@ -33,17 +33,27 @@ func (s *Server) startRun(parent context.Context, userID, sessionID, prompt, mod
 	if err != nil {
 		return runtime.Snapshot{}, err
 	}
-	if modelID == "" {
+	bot := session.Source == "bot"
+	if bot && (modelID != "" || effort != "") {
+		// Bots run on the administrator's model; a client cannot override it.
+		return runtime.Snapshot{}, i18n.New("bot_model_managed")
+	}
+	if modelID == "" && !bot {
 		modelID = session.ModelID
 	}
-	if effort == "" && modelID == session.ModelID {
+	if effort == "" && modelID == session.ModelID && !bot {
 		effort = session.Effort
 	}
 	var model storage.Model
 	if _, demo := s.agent.(agent.DemoGenerator); demo {
 		model.Name = "Demo"
 	} else {
-		model, _, err = s.selectedModel(ctx, modelID, effort)
+		if bot {
+			// Fail early with the same explicit error admission would report.
+			model, _, effort, err = s.botSelection(ctx)
+		} else {
+			model, _, err = s.selectedModel(ctx, modelID, effort)
+		}
 		if err != nil {
 			return runtime.Snapshot{}, err
 		}
@@ -60,6 +70,9 @@ func (s *Server) startRun(parent context.Context, userID, sessionID, prompt, mod
 	var rev storage.Revision
 	if len(revision) > 0 {
 		rev = revision[0]
+	}
+	if session.Source == "bot" && (rev.EditMessageID != "" || rev.RetryRunID != "") {
+		return runtime.Snapshot{}, i18n.New("bot_send_followup")
 	}
 	if rev.EditMessageID != "" || rev.RetryRunID != "" {
 		if rev.EditMessageID != "" && rev.RetryRunID != "" {
@@ -80,7 +93,14 @@ func (s *Server) startRun(parent context.Context, userID, sessionID, prompt, mod
 	if err != nil {
 		return runtime.Snapshot{}, err
 	}
-	snapshot, err := s.store.EnqueueRun(ctx, storage.PendingRun{RunID: id, SessionID: sessionID, UserID: userID, Message: prompt, ModelID: model.ID, ModelName: model.Name, Effort: effort, AttachmentIDs: attachmentIDs, Revision: rev, Timezone: clientTimezone(ctx)}, rev.Priority)
+	origin, excerpt, err := s.botHandoff(ctx, agent.RunScope{UserID: userID, Bot: session.Source == "bot"}, rev)
+	if err != nil {
+		return runtime.Snapshot{}, err
+	}
+	if session.Source == "schedule" || isLegacySchedule(ctx) {
+		origin.Origin = "legacy_schedule"
+	}
+	snapshot, err := s.store.EnqueueRun(ctx, storage.PendingRun{RunID: id, SessionID: sessionID, UserID: userID, Message: prompt + excerpt, ModelID: model.ID, ModelName: model.Name, Effort: effort, AttachmentIDs: attachmentIDs, Revision: rev, Timezone: clientTimezone(ctx), RunOrigin: origin}, rev.Priority)
 	if err != nil {
 		return snapshot, err
 	}
@@ -108,6 +128,9 @@ func (s *Server) StartQueue(parent context.Context) {
 				return
 			}
 			query, done := context.WithTimeout(ctx, 5*time.Second)
+			if err := s.store.ExpireCheckpoints(query); err != nil && ctx.Err() == nil {
+				log.Printf("expire waiting runs: %v", err)
+			}
 			sessions, err := s.store.ReadyQueuedSessions(query)
 			done()
 			if err != nil && ctx.Err() == nil {
@@ -116,6 +139,9 @@ func (s *Server) StartQueue(parent context.Context) {
 			for _, id := range sessions {
 				s.launchQueued(id)
 			}
+			replies, finishReplies := context.WithTimeout(ctx, 10*time.Second)
+			s.deliverBotReplies(replies)
+			finishReplies()
 			select {
 			case <-ctx.Done():
 				return
@@ -158,26 +184,44 @@ func (s *Server) launchQueued(sessionID string) {
 	}
 	// Publish the claim before preparing attachments so a stop request can
 	// cancel this manager-owned context even during slow file/provider setup.
-	if claimed, readErr := s.store.GetRun(ctx, v.UserID, v.RunID); readErr == nil {
-		s.runtime.ApplySnapshot(claimed)
+	claimed, readErr := s.store.GetRun(ctx, v.UserID, v.RunID)
+	if readErr != nil {
+		log.Printf("read queued claim %s: %v", v.RunID, readErr)
+		return
 	}
+	s.runtime.ApplySnapshot(claimed)
 	ctx = withClientTimezone(ctx, v.Timezone)
+	if v.Resuming {
+		// A run that already started keeps the selection recorded on it, even
+		// if an administrator has since changed the Bot model.
+		ctx = context.WithValue(ctx, resumeRunContextKey{}, true)
+		v.ModelID, v.Effort = claimed.ModelID, claimed.Effort
+	}
 	_, err = s.startQueuedRun(ctx, v.UserID, v.SessionID, v.RunID, v.Message, v.ModelID, v.Effort, v.AttachmentIDs, v.Revision)
 	if err == nil {
 		return
 	}
 	persist, finish := context.WithTimeout(context.Background(), checkpointTimeout)
 	defer finish()
+	if errors.Is(err, runtime.ErrRunExists) && v.Resuming {
+		if err := s.store.ReturnClaim(persist, v.RunID, claimed.Attempt); err != nil {
+			log.Printf("return queued claim %s: %v", v.RunID, err)
+		}
+		return
+	}
 	snapshot, readErr := s.store.GetRun(persist, v.UserID, v.RunID)
 	if readErr == nil {
 		code := runtime.FailureCode(err)
 		snapshot.Status, snapshot.Error, snapshot.ErrorCode = runtime.StatusFailed, i18n.Text(i18n.English, code, nil), code
 		snapshot.Seq++
 		snapshot.UpdatedAt = time.Now().UTC()
-		_ = s.store.CompleteRun(persist, snapshot)
-		s.runtime.ApplySnapshot(snapshot)
+		if err := s.store.CompleteRun(persist, snapshot); err == nil {
+			s.runtime.ApplySnapshot(snapshot)
+		} else {
+			log.Printf("persist failed run %s: %v", v.RunID, err)
+			return
+		}
 	}
-	_ = s.store.DiscardRunRequest(persist, v.RunID)
 	log.Printf("start queued run %s: %v", v.RunID, err)
 }
 
@@ -248,6 +292,17 @@ func (s *Server) registerQueueRoutes(mux *http.ServeMux) {
 		if selected == nil {
 			writeStoreError(w, pgx.ErrNoRows)
 			return
+		}
+		if input.ModelID != nil || input.Effort != nil {
+			session, err := s.store.GetSession(r.Context(), userID, r.PathValue("id"))
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			if session.Source == "bot" {
+				writeError(w, http.StatusBadRequest, i18n.New("bot_model_managed"))
+				return
+			}
 		}
 		if input.Message != nil {
 			selected.Message = strings.TrimSpace(*input.Message)

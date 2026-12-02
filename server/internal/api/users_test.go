@@ -29,7 +29,7 @@ type deletingWorkspaceFixture struct {
 	release  chan struct{}
 }
 
-func (f *deletingWorkspaceFixture) RemoveUser(ctx context.Context, userID string, sessionIDs []string) error {
+func (f *deletingWorkspaceFixture) RemoveUser(ctx context.Context, userID string, sessionIDs []string, _ ...string) error {
 	f.mu.Lock()
 	f.calls++
 	f.userID, f.sessions = userID, slices.Clone(sessionIDs)

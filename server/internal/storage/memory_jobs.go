@@ -23,7 +23,7 @@ func enqueueMemoryJobTx(ctx context.Context, tx pgx.Tx, runID string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO memory_jobs(run_id,user_id,session_id,memory_revision)
  SELECT r.id,s.user_id,s.id,COALESCE(p.memory_revision,0)
  FROM runs r JOIN sessions s ON s.id=r.session_id LEFT JOIN user_preferences p ON p.user_id=s.user_id
- WHERE r.id=$1 AND r.status='completed' AND NOT r.archived AND s.memory_enabled AND COALESCE(p.memory_enabled,true)
+ WHERE r.id=$1 AND r.status='completed' AND NOT r.archived AND s.source<>'bot' AND r.origin='human' AND s.memory_enabled AND COALESCE(p.memory_enabled,true)
  AND EXISTS(SELECT 1 FROM messages WHERE run_id=r.id AND role='user' AND NOT archived)
  ON CONFLICT(run_id) DO NOTHING`, runID)
 	return err
@@ -48,7 +48,7 @@ func (s *Store) QueueMemoryPreservation(ctx context.Context, userID, runID strin
 	_, err := s.db.Exec(ctx, `INSERT INTO memory_jobs(run_id,user_id,session_id,memory_revision)
  SELECT r.id,s.user_id,s.id,COALESCE(p.memory_revision,0)
  FROM runs r JOIN sessions s ON s.id=r.session_id LEFT JOIN user_preferences p ON p.user_id=s.user_id
- WHERE r.id=$1 AND s.user_id=$2 AND s.memory_enabled AND NOT r.archived AND r.status IN ('running','completed') AND COALESCE(p.memory_enabled,true)
+ WHERE r.id=$1 AND s.user_id=$2 AND s.source<>'bot' AND r.origin='human' AND s.memory_enabled AND NOT r.archived AND r.status IN ('running','completed') AND COALESCE(p.memory_enabled,true)
  AND EXISTS(SELECT 1 FROM messages WHERE run_id=r.id AND role='user' AND NOT archived)
  ON CONFLICT(run_id) DO NOTHING`, runID, userID)
 	return err

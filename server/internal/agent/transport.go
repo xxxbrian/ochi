@@ -68,6 +68,7 @@ func (g *OpenAI) requestBody(messages []wireMessage, tools []wireTool, stream bo
 	for i := range messages {
 		messages[i].ResponsesItems = nil
 		messages[i].Observation = false
+		messages[i].InputOrigin = ""
 	}
 	body := map[string]any{"model": g.config.Model, "messages": messages, "stream": stream}
 	if stream {

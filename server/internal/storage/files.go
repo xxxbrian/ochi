@@ -25,6 +25,7 @@ type Artifact struct {
 	SourcePath string                 `json:"source_path,omitempty"`
 	Version    int                    `json:"version"`
 	StorageKey string                 `json:"-"`
+	ComputerID string                 `json:"-"`
 	Generation *agent.ImageGeneration `json:"generation,omitempty"`
 }
 
@@ -37,12 +38,12 @@ func (f Artifact) Attachment() agent.Attachment {
 	return agent.Attachment{ID: f.ID, Name: f.Name, Path: f.Path, MIMEType: f.MIMEType, Size: f.Size, URL: f.URL, CreatedAt: createdAt, SourcePath: f.SourcePath, Version: f.Version, Generation: f.Generation}
 }
 
-const artifactColumns = `id::text, user_id, COALESCE(session_id::text,''), COALESCE(run_id::text,''), name, path, mime_type, size, created_at,source_path,version,storage_key,generation`
+const artifactColumns = `id::text, user_id, COALESCE(session_id::text,''), COALESCE(run_id::text,''), name, path, mime_type, size, created_at,source_path,version,storage_key,generation,computer_id`
 
 func scanArtifact(row pgx.Row) (Artifact, error) {
 	var item Artifact
 	var generation []byte
-	err := row.Scan(&item.ID, &item.UserID, &item.SessionID, &item.RunID, &item.Name, &item.Path, &item.MIMEType, &item.Size, &item.CreatedAt, &item.SourcePath, &item.Version, &item.StorageKey, &generation)
+	err := row.Scan(&item.ID, &item.UserID, &item.SessionID, &item.RunID, &item.Name, &item.Path, &item.MIMEType, &item.Size, &item.CreatedAt, &item.SourcePath, &item.Version, &item.StorageKey, &generation, &item.ComputerID)
 	if err == nil && len(generation) > 0 {
 		err = json.Unmarshal(generation, &item.Generation)
 	}
@@ -60,12 +61,12 @@ func (s *Store) SaveArtifact(ctx context.Context, item Artifact) (Artifact, erro
 	if err != nil {
 		return item, err
 	}
-	item, err = scanArtifact(s.db.QueryRow(ctx, `INSERT INTO artifacts(user_id,session_id,run_id,name,path,mime_type,size,source_path,version,storage_key,generation)
-		VALUES($1,NULLIF($2,'')::uuid,NULLIF($3,'')::uuid,$4,$5,$6,$7,$8,COALESCE((SELECT max(version)+1 FROM artifacts WHERE user_id=$1 AND source_path=$8),1),$9,NULLIF($10,'null'::jsonb))
-		ON CONFLICT(user_id,path) DO UPDATE SET name=EXCLUDED.name,mime_type=EXCLUDED.mime_type,
+	item, err = scanArtifact(s.db.QueryRow(ctx, `INSERT INTO artifacts(user_id,session_id,run_id,name,path,mime_type,size,source_path,version,storage_key,generation,computer_id)
+		VALUES($1,NULLIF($2,'')::uuid,NULLIF($3,'')::uuid,$4,$5,$6,$7,$8,COALESCE((SELECT max(version)+1 FROM artifacts WHERE user_id=$1 AND source_path=$8 AND computer_id=$11),1),$9,NULLIF($10,'null'::jsonb),$11)
+		ON CONFLICT(user_id,computer_id,path) DO UPDATE SET name=EXCLUDED.name,mime_type=EXCLUDED.mime_type,
 		size=EXCLUDED.size,session_id=COALESCE(EXCLUDED.session_id,artifacts.session_id),
 		run_id=COALESCE(EXCLUDED.run_id,artifacts.run_id),storage_key=CASE WHEN EXCLUDED.storage_key='' THEN artifacts.storage_key ELSE EXCLUDED.storage_key END,generation=COALESCE(EXCLUDED.generation,artifacts.generation),updated_at=now()
-		RETURNING `+artifactColumns, item.UserID, item.SessionID, item.RunID, item.Name, item.Path, item.MIMEType, item.Size, item.SourcePath, item.StorageKey, generation))
+		RETURNING `+artifactColumns, item.UserID, item.SessionID, item.RunID, item.Name, item.Path, item.MIMEType, item.Size, item.SourcePath, item.StorageKey, generation, item.ComputerID))
 	item.URL = artifactURL(item.ID)
 	return item, err
 }

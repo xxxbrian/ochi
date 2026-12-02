@@ -271,6 +271,9 @@ func (s *Server) publishArtifact(ctx context.Context, userID, sessionID, runID, 
 		return v, err
 	}
 	v.UserID, v.SessionID, v.RunID = userID, sessionID, runID
+	if scope.Bot {
+		v.ComputerID = scope.ComputerID()
+	}
 	status, _, data, err := bridgeFile(ctx, bridge, userID, http.MethodGet, "/file?path="+url.QueryEscape(v.Path), nil, 0)
 	if err != nil {
 		return v, err
@@ -295,10 +298,14 @@ func (s *Server) publishDemoArtifact(ctx context.Context, scope agent.RunScope, 
 	if err != nil {
 		return agent.Attachment{}, err
 	}
-	file, err := s.store.SaveArtifact(ctx, storage.Artifact{
+	item := storage.Artifact{
 		UserID: scope.UserID, SessionID: scope.SessionID, RunID: scope.RunID, Name: name,
 		Path: path, SourcePath: path, MIMEType: mediaType, Size: int64(len(data)), StorageKey: key,
-	})
+	}
+	if scope.Bot {
+		item.ComputerID = scope.ComputerID()
+	}
+	file, err := s.store.SaveArtifact(ctx, item)
 	if err != nil {
 		_ = os.Remove(filepath.Join(artifactsRoot(), key))
 		return agent.Attachment{}, err

@@ -272,7 +272,7 @@ func (s *Store) AcceptInstruction(ctx context.Context, userID, runID, key, conte
 	}
 	defer tx.Rollback(context.Background())
 	var status string
-	if err = tx.QueryRow(ctx, `SELECT r.status FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.user_id=$2 AND NOT r.archived FOR UPDATE OF r`, runID, userID).Scan(&status); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT r.status FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.user_id=$2 AND r.origin IN ('human','handoff') AND NOT r.archived FOR UPDATE OF r`, runID, userID).Scan(&status); err != nil {
 		return RunInstruction{}, err
 	}
 	prior, err := scanInstruction(tx.QueryRow(ctx, `SELECT `+instructionColumns+` FROM run_instructions WHERE run_id=$1 AND client_key=$2`, runID, key))
@@ -356,7 +356,8 @@ func (s *Store) ConsumeInstructions(ctx context.Context, userID, sessionID, runI
 	for _, v := range items {
 		payload, _ := json.Marshal(map[string]string{"role": "user", "content": v.Content})
 		m := agent.CanonicalMessage{RunID: runID, ModelID: modelID, Payload: payload}
-		if err = tx.QueryRow(ctx, `INSERT INTO canonical_messages(session_id,run_id,model_id,payload) VALUES($1,$2,$3,$4) RETURNING seq`, sessionID, runID, modelID, payload).Scan(&m.Seq); err != nil {
+		if err = tx.QueryRow(ctx, `INSERT INTO canonical_messages(session_id,run_id,model_id,payload,staged)
+			SELECT $1,id,$3,$4,base_seq IS NOT NULL FROM runs WHERE id=$2 RETURNING seq`, sessionID, runID, modelID, payload).Scan(&m.Seq); err != nil {
 			return nil, err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE run_instructions SET canonical_seq=$2 WHERE id=$1`, v.ID, m.Seq); err != nil {

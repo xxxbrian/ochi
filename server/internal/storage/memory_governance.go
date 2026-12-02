@@ -98,7 +98,7 @@ func validateLongTermMemorySourceTx(ctx context.Context, tx pgx.Tx, userID, sess
 		return nil
 	}
 	var enabled bool
-	err := tx.QueryRow(ctx, `SELECT s.memory_enabled FROM sessions s
+	err := tx.QueryRow(ctx, `SELECT s.memory_enabled AND s.source<>'bot' FROM sessions s
  WHERE s.user_id=$1 AND ($2='' OR s.id=NULLIF($2,'')::uuid)
  AND ($3='' OR EXISTS(SELECT 1 FROM runs r WHERE r.id=NULLIF($3,'')::uuid AND r.session_id=s.id))`,
 		userID, sessionID, runID).Scan(&enabled)
@@ -115,7 +115,7 @@ func validateLongTermMemorySourceTx(ctx context.Context, tx pgx.Tx, userID, sess
 }
 
 const memoryUserStatementsSQL = `SELECT m.content,m.created_at FROM messages m JOIN sessions s ON s.id=m.session_id
- WHERE m.run_id=$1 AND s.user_id=$2 AND s.memory_enabled AND m.role='user' AND NOT m.archived
+ WHERE m.run_id=$1 AND s.user_id=$2 AND s.source<>'bot' AND s.memory_enabled AND m.role='user' AND NOT m.archived
  AND COALESCE((SELECT memory_enabled FROM user_preferences WHERE user_id=s.user_id),true)
  UNION ALL SELECT i.content,i.created_at FROM run_instructions i JOIN runs r ON r.id=i.run_id
  JOIN sessions s ON s.id=r.session_id WHERE i.run_id=$1 AND s.user_id=$2 AND s.memory_enabled AND i.user_id=$2 AND i.canonical_seq IS NOT NULL AND NOT r.archived

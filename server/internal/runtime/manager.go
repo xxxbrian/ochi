@@ -61,6 +61,10 @@ type Snapshot struct {
 	WaitingInput    *agent.WaitingInput `json:"waiting_input,omitempty"`
 	Resource        string              `json:"resource,omitempty"`
 	ComputerGranted bool                `json:"computer_granted"`
+	Decisions       []agent.RunDecision `json:"decisions,omitempty"`
+	agent.RunOrigin
+	Attempt int64 `json:"-"`
+	Durable bool  `json:"-"`
 }
 
 type Event struct {
@@ -140,7 +144,7 @@ func (m *Manager) Start(snapshot Snapshot, fn func(*Run)) (*Run, error) {
 		m.mu.Unlock()
 		return nil, ErrShutdown
 	}
-	if existingID, ok := m.active[snapshot.SessionID]; ok && existingID != snapshot.RunID {
+	if existingID, ok := m.active[snapshot.SessionID]; !snapshot.Durable && ok && existingID != snapshot.RunID {
 		if existing := m.runs[existingID]; existing != nil && IsActive(existing.Snapshot().Status) {
 			m.mu.Unlock()
 			return nil, ErrRunExists
@@ -159,7 +163,7 @@ func (m *Manager) Start(snapshot Snapshot, fn func(*Run)) (*Run, error) {
 	// A GET may Restore this just-committed run before Start is reached. Keep
 	// that run's manager-child context and subscribers, including an early
 	// cancellation, rather than replacing the object beneath SSE readers.
-	if exists && run.Snapshot().Status == StatusQueued {
+	if exists && (snapshot.Durable || run.Snapshot().Status == StatusQueued) {
 		run.mu.Lock()
 		run.snapshot = snapshot
 		run.publishLocked(Event{Type: "status", RunID: snapshot.RunID, Seq: snapshot.Seq, Status: snapshot.Status})
@@ -167,7 +171,7 @@ func (m *Manager) Start(snapshot Snapshot, fn func(*Run)) (*Run, error) {
 	}
 	run.started = true
 	m.runs[snapshot.RunID] = run
-	if IsActive(snapshot.Status) {
+	if !snapshot.Durable && IsActive(snapshot.Status) {
 		m.active[snapshot.SessionID] = snapshot.RunID
 	}
 	m.wg.Add(1)
@@ -176,6 +180,7 @@ func (m *Manager) Start(snapshot Snapshot, fn func(*Run)) (*Run, error) {
 		defer m.wg.Done()
 		defer func() {
 			m.mu.Lock()
+			run.started = false
 			if m.active[snapshot.SessionID] == snapshot.RunID {
 				delete(m.active, snapshot.SessionID)
 			}
@@ -238,6 +243,8 @@ func (m *Manager) ForgetSessions(sessionIDs []string) {
 
 func (m *Manager) ApplySnapshot(snapshot Snapshot) *Run {
 	run := m.Restore(snapshot)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	run.mu.Lock()
 	if !run.started && snapshot.Seq >= run.snapshot.Seq {
 		run.snapshot = ReconcileTerminal(snapshot)
@@ -329,17 +336,29 @@ func (r *Run) Subscribe() (Snapshot, <-chan Event, func()) {
 // saving its final output and calling Finish, so cancellation cannot race a
 // premature terminal status or lose the final assistant message.
 func (r *Run) Cancel() bool {
+	cancelled, _ := r.CancelWith(nil)
+	return cancelled
+}
+
+func (r *Run) CancelWith(persist func(Snapshot) error) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.snapshot.Status != StatusRunning && r.snapshot.Status != StatusWaitingUser && r.snapshot.Status != StatusWaitingResource {
-		return false
+		return false, nil
 	}
-	r.snapshot.Status = StatusCancelling
-	r.snapshot.Seq++
-	r.snapshot.UpdatedAt = time.Now().UTC()
+	next := r.snapshot
+	next.Status = StatusCancelling
+	next.Seq++
+	next.UpdatedAt = time.Now().UTC()
+	if persist != nil {
+		if err := persist(next); err != nil {
+			return false, err
+		}
+	}
+	r.snapshot = next
 	r.publishLocked(Event{Type: "status", RunID: r.snapshot.RunID, Seq: r.snapshot.Seq, Status: StatusCancelling})
 	r.cancel()
-	return true
+	return true, nil
 }
 
 func (r *Run) requestContextCancel() { r.cancel() }
@@ -583,6 +602,25 @@ func (r *Run) WaitForInput(ctx context.Context, input agent.WaitingInput, persis
 	case answer := <-r.answer:
 		return answer, nil
 	}
+}
+
+func (r *Run) Park(input agent.WaitingInput, persist func(Snapshot) error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ctx.Err() != nil || r.snapshot.Status != StatusRunning {
+		return context.Canceled
+	}
+	next := cloneSnapshot(r.snapshot)
+	input.Options = append([]string{}, input.Options...)
+	next.Status, next.WaitingInput = StatusWaitingUser, &input
+	next.Seq++
+	next.UpdatedAt = time.Now().UTC()
+	if err := persist(next); err != nil {
+		return err
+	}
+	r.snapshot = next
+	r.publishLocked(Event{Type: "waiting", RunID: next.RunID, Seq: next.Seq, Status: next.Status, WaitingInput: &input})
+	return agent.ErrRunParked
 }
 func (r *Run) Resume(answer string) bool {
 	ok, _ := r.ResumeWithGrant(answer, nil, nil)

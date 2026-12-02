@@ -19,18 +19,21 @@ func (g *OpenAI) acceptBoundary(ctx context.Context, req *Request, messages *[]w
 	if update.MemoryContext != nil {
 		g.config.MemoryContext = *update.MemoryContext
 	}
+	acceptedSteering := false
 	for _, canonical := range update.Messages {
 		var message wireMessage
-		if json.Unmarshal(canonical.Payload, &message) != nil || !isUserTurn(message) || len(message.ToolCalls) != 0 {
-			return false, errors.New("invalid accepted steering input")
+		if json.Unmarshal(canonical.Payload, &message) != nil || message.Role != "user" ||
+			len(message.ToolCalls) != 0 || message.ToolCallID != "" {
+			return false, errors.New("invalid accepted boundary input")
 		}
 		// The boundary callback durably committed these messages already. Never
 		// persist them twice or allow steering to replace the frozen run model.
 		req.History = append(req.History, canonical)
 		message.seq = canonical.Seq
 		*messages = append(*messages, message)
+		acceptedSteering = acceptedSteering || isUserTurn(message)
 	}
-	return len(update.Messages) > 0, nil
+	return acceptedSteering, nil
 }
 
 func (g *OpenAI) streamWithRecovery(ctx context.Context, req *Request, messages []wireMessage, tools []wireTool, reasonID string, emit func(Update) error) (wireMessage, *Usage, []wireMessage, error) {

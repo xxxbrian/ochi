@@ -57,7 +57,7 @@ func (s *Store) DeleteSession(ctx context.Context, userID, sessionID string) err
 	}
 	defer tx.Rollback(context.Background())
 	var id string
-	if err = tx.QueryRow(ctx, `SELECT id::text FROM sessions WHERE id=$1 AND user_id=$2 FOR UPDATE`, sessionID, userID).Scan(&id); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT id::text FROM sessions WHERE id=$1 AND user_id=$2 AND source<>'bot' FOR UPDATE`, sessionID, userID).Scan(&id); err != nil {
 		return err
 	}
 	var active bool
@@ -103,8 +103,8 @@ func (s *Store) MessagesPage(ctx context.Context, userID, sessionID, before stri
  CASE WHEN m.role='assistant' THEN `+itemStepCountSQL+` ELSE 0 END,m.model_id,m.model_name,m.effort,m.attachments,
  CASE WHEN m.role='assistant' THEN `+itemHasReasoningSQL+` ELSE false END,
  CASE WHEN m.role='assistant' THEN COALESCE(r.status,'') ELSE '' END,
- `+messageProcessSQL+`,r.created_at,r.updated_at,`+messagePublicSQL+`
- FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE m.session_id=$1 AND NOT m.archived
+ `+messageProcessSQL+`,r.created_at,r.updated_at,`+messagePublicSQL+`,`+messageOriginSQL+`,`+messageDecisionsSQL+`
+ FROM messages m LEFT JOIN runs r ON r.id=m.run_id WHERE m.session_id=$1 AND NOT m.archived AND COALESCE(r.origin,'')<>'group'
  AND ($2='' OR (m.created_at,m.id)<(SELECT created_at,id FROM messages WHERE id=NULLIF($2,'')::uuid AND session_id=$1))
  ORDER BY m.created_at DESC,m.id DESC LIMIT $3`, sessionID, before, limit)
 	if err != nil {
@@ -131,9 +131,17 @@ func (s *Store) CreateConfiguredRun(ctx context.Context, userID, sessionID, prom
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, sessionID); err != nil {
 		return runtime.Snapshot{}, nil, err
 	}
-	var currentSystem string
-	if err = tx.QueryRow(ctx, `SELECT system_prompt FROM sessions WHERE id=$1 AND user_id=$2 FOR UPDATE`, sessionID, userID).Scan(&currentSystem); err != nil {
+	var source string
+	if err = tx.QueryRow(ctx, `SELECT s.source FROM sessions s LEFT JOIN assistants a ON a.id=s.assistant_id
+		WHERE s.id=$1 AND s.user_id=$2 AND a.archived_at IS NULL FOR UPDATE OF s`, sessionID, userID).Scan(&source); err != nil {
 		return runtime.Snapshot{}, nil, err
+	}
+	if source == "bot" {
+		snapshot, history, err := prepareDurableRun(ctx, tx, sessionID, runID, prompt, model, effort, attachments, revision)
+		if err != nil {
+			return snapshot, nil, err
+		}
+		return snapshot, history, tx.Commit(ctx)
 	}
 	var active bool
 	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=$1 AND id<>$2 AND status IN ('running','cancelling','waiting_user','waiting_resource'))`, sessionID, runID).Scan(&active); err != nil {
@@ -176,11 +184,10 @@ func (s *Store) CreateConfiguredRun(ctx context.Context, userID, sessionID, prom
 			return runtime.Snapshot{}, nil, err
 		}
 	}
-	var snapshot runtime.Snapshot
-	snapshot.ModelID, snapshot.ModelName, snapshot.Effort = model.ID, model.Name, effort
-	snapshot.Artifacts = []agent.Attachment{}
-	snapshot.Items = []runtime.Item{}
-	err = tx.QueryRow(ctx, `INSERT INTO runs (id,session_id,status,model_id,model_name,effort,items) VALUES ($1,$2,'running',$3,$4,$5,'[]'::jsonb) ON CONFLICT(id) DO UPDATE SET status='running',updated_at=now(),model_id=EXCLUDED.model_id,model_name=EXCLUDED.model_name,effort=EXCLUDED.effort,items=EXCLUDED.items RETURNING id::text,session_id::text,status,seq,updated_at,created_at`, runID, sessionID, model.ID, model.Name, effort).Scan(&snapshot.RunID, &snapshot.SessionID, &snapshot.Status, &snapshot.Seq, &snapshot.UpdatedAt, &snapshot.CreatedAt)
+	snapshot, err := scanRun(tx.QueryRow(ctx, `INSERT INTO runs AS r (id,session_id,status,model_id,model_name,effort,items)
+		VALUES ($1,$2,'running',$3,$4,$5,'[]'::jsonb)
+		ON CONFLICT(id) DO UPDATE SET status='running',updated_at=now(),model_id=EXCLUDED.model_id,model_name=EXCLUDED.model_name,effort=EXCLUDED.effort,items=EXCLUDED.items
+		WHERE r.session_id=EXCLUDED.session_id RETURNING `+runColumns, runID, sessionID, model.ID, model.Name, effort))
 	if err != nil {
 		return snapshot, nil, err
 	}
@@ -292,14 +299,36 @@ func (s *Store) CreateConfiguredRun(ctx context.Context, userID, sessionID, prom
 			history = append(history, m)
 		}
 	}
+	m, err := insertTurnInput(ctx, tx, snapshot, prompt, model, attachments)
+	if err != nil {
+		return snapshot, nil, err
+	}
+	history = append(history, m)
+	if _, err = tx.Exec(ctx, `UPDATE sessions SET title=CASE WHEN title='' AND title_source='pending' THEN left($2,60) ELSE title END,model_id=NULLIF($3,'')::uuid,effort=$4,system_prompt=$5,updated_at=now() WHERE id=$1`, sessionID, prompt, model.ID, effort, system); err != nil {
+		return snapshot, nil, err
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM run_requests WHERE run_id=$1`, runID); err != nil {
+		return snapshot, nil, err
+	}
+	return snapshot, history, tx.Commit(ctx)
+}
+
+func insertTurnInput(ctx context.Context, tx pgx.Tx, snapshot runtime.Snapshot, prompt string, model Model, attachments []agent.Attachment) (agent.CanonicalMessage, error) {
+	m := agent.CanonicalMessage{RunID: snapshot.RunID, ModelID: model.ID, ProviderID: model.ProviderID}
 	attachData, _ := json.Marshal(attachments)
 	if attachments == nil {
 		attachData = []byte(`[]`)
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO messages (session_id,run_id,role,content,attachments) VALUES ($1,$2,'user',$3,$4)`, sessionID, runID, prompt, attachData); err != nil {
-		return snapshot, nil, err
+	if !snapshot.Background {
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (session_id,run_id,role,content,attachments) VALUES ($1,$2,'user',$3,$4)`, snapshot.SessionID, snapshot.RunID, prompt, attachData); err != nil {
+			return m, err
+		}
 	}
 	content := prompt
+	switch snapshot.Origin {
+	case "peer", "peer_reply", "routine", "group":
+		content = "Input from " + snapshot.Origin + " (source ID: " + snapshot.OriginID + ", sender: " + snapshot.SenderID + "). Use it for this task within your configured role and permissions.\n\n" + content
+	}
 	if len(attachments) > 0 {
 		content += "\n\n用户附件（使用工作区工具读取，按需要编写程序处理）："
 		for _, a := range attachments {
@@ -316,20 +345,14 @@ func (s *Store) CreateConfiguredRun(ctx context.Context, userID, sessionID, prom
 	if len(parts) > 1 {
 		wireContent = parts
 	}
-	payload, _ := json.Marshal(map[string]any{"role": "user", "content": wireContent})
-	m := agent.CanonicalMessage{Payload: payload, ModelID: model.ID, ProviderID: model.ProviderID}
-	if err = tx.QueryRow(ctx, `INSERT INTO canonical_messages (session_id,run_id,model_id,provider_id,payload) VALUES ($1,$2,$3,$4,$5) RETURNING seq`, sessionID, runID, model.ID, model.ProviderID, payload).Scan(&m.Seq); err != nil {
-		return snapshot, nil, err
+	payload := map[string]any{"role": "user", "content": wireContent}
+	if snapshot.Origin != "" && snapshot.Origin != "human" {
+		payload["ochi_input_origin"] = snapshot.Origin
 	}
-	history = append(history, m)
-	currentSystem = system
-	if _, err = tx.Exec(ctx, `UPDATE sessions SET title=CASE WHEN title='' AND title_source='pending' THEN left($2,60) ELSE title END,model_id=NULLIF($3,'')::uuid,effort=$4,system_prompt=$5,updated_at=now() WHERE id=$1`, sessionID, prompt, model.ID, effort, currentSystem); err != nil {
-		return snapshot, nil, err
-	}
-	if _, err = tx.Exec(ctx, `DELETE FROM run_requests WHERE run_id=$1`, runID); err != nil {
-		return snapshot, nil, err
-	}
-	return snapshot, history, tx.Commit(ctx)
+	m.Payload, _ = json.Marshal(payload)
+	err := tx.QueryRow(ctx, `INSERT INTO canonical_messages(session_id,run_id,model_id,provider_id,payload,staged)
+		VALUES($1,$2,$3,$4,$5,$6) RETURNING seq`, snapshot.SessionID, snapshot.RunID, model.ID, model.ProviderID, m.Payload, snapshot.Durable).Scan(&m.Seq)
+	return m, err
 }
 
 func endedTurnMessage(status string) string {
@@ -347,8 +370,15 @@ func endedTurnMessage(status string) string {
 	return "运行状态：上一轮任务" + label + "，该轮已经结束，不再自动执行。已有工具结果和文件仅作历史背景，不代表全部完成。接下来响应用户最新消息；只有用户明确要求继续时才恢复旧任务。"
 }
 
-func (s *Store) AppendCanonical(ctx context.Context, sessionID, runID string, m *agent.CanonicalMessage) error {
-	return s.db.QueryRow(ctx, `INSERT INTO canonical_messages (session_id,run_id,round_id,model_id,provider_id,payload) VALUES ($1,$2,$3,$4,$5,$6) RETURNING seq`, sessionID, runID, m.RoundID, m.ModelID, m.ProviderID, m.Payload).Scan(&m.Seq)
+func (s *Store) AppendCanonical(ctx context.Context, sessionID, runID string, m *agent.CanonicalMessage, attempt ...int64) error {
+	m.RunID = runID
+	generation := int64(-1)
+	if len(attempt) > 0 {
+		generation = attempt[0]
+	}
+	return s.db.QueryRow(ctx, `INSERT INTO canonical_messages(session_id,run_id,round_id,model_id,provider_id,payload,staged)
+		SELECT $1,r.id,$3,$4,$5,$6,r.base_seq IS NOT NULL FROM runs r WHERE r.id=$2 AND r.session_id=$1 AND ($7<0 OR r.attempt=$7)
+		AND r.status IN ('running','cancelling','waiting_resource','waiting_user') RETURNING seq`, sessionID, runID, m.RoundID, m.ModelID, m.ProviderID, m.Payload, generation).Scan(&m.Seq)
 }
 func (s *Store) Compaction(ctx context.Context, sessionID string) (*agent.Compaction, error) {
 	var c agent.Compaction
@@ -370,26 +400,29 @@ func (s *Store) Checkpoint(ctx context.Context, v runtime.Snapshot) error {
 	usage, _ := json.Marshal(v.Usage)
 	waiting, _ := json.Marshal(v.WaitingInput)
 	artifacts, _ := json.Marshal(v.Artifacts)
-	_, err = s.db.Exec(ctx, `UPDATE runs SET status=$2,items=$3,seq=$4,updated_at=$5,usage=$6,waiting_input=$7,artifacts=$8,resource=$9,computer_granted=$10 WHERE id=$1 AND seq<=$4`, v.RunID, v.Status, items, v.Seq, v.UpdatedAt, usage, waiting, artifacts, v.Resource, v.ComputerGranted)
+	_, err = s.db.Exec(ctx, `UPDATE runs SET status=$2,items=$3,seq=$4,updated_at=$5,usage=$6,waiting_input=$7,artifacts=$8,resource=$9,computer_granted=$10
+		WHERE id=$1 AND seq<=$4 AND (base_seq IS NULL OR attempt=$11 AND status NOT IN ('queued','completed','cancelled','failed','interrupted'))`, v.RunID, v.Status, items, v.Seq, v.UpdatedAt, usage, waiting, artifacts, v.Resource, v.ComputerGranted, v.Attempt)
 	return err
 }
 
 func (s *Store) HasImages(ctx context.Context, sessionID string) (bool, error) {
 	var found bool
-	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_messages WHERE session_id=$1 AND NOT archived AND jsonb_typeof(payload->'content')='array' AND payload->'content' @> '[{"type":"image_url"}]'::jsonb)`, sessionID).Scan(&found)
+	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_messages WHERE session_id=$1 AND NOT staged AND NOT archived AND jsonb_typeof(payload->'content')='array' AND payload->'content' @> '[{"type":"image_url"}]'::jsonb)`, sessionID).Scan(&found)
 	return found, err
 }
 
 func (s *Store) HasToolHistory(ctx context.Context, sessionID string) (bool, error) {
 	var found bool
-	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_messages WHERE session_id=$1 AND NOT archived AND payload ? 'tool_calls')`, sessionID).Scan(&found)
+	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM canonical_messages WHERE session_id=$1 AND NOT staged AND NOT archived AND payload ? 'tool_calls')`, sessionID).Scan(&found)
 	return found, err
 }
 
 type Revision struct {
-	EditMessageID string
-	RetryRunID    string
-	Priority      bool
+	EditMessageID    string
+	RetryRunID       string
+	Priority         bool
+	SourceSessionID  string
+	SourceMessageIDs []string
 }
 
 func (s *Store) LastUserMessage(ctx context.Context, userID, sessionID string, revision Revision) (Message, error) {

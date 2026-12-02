@@ -85,6 +85,7 @@ func (g *OpenAI) executeTool(ctx context.Context, req Request, outcome *toolOutc
 		scope = req.Scope
 	}
 	scope.OperationID = outcome.call.ID
+	scope.RoundID = req.Scope.RoundID
 	ctx = WithRunScope(ctx, scope)
 	snapshot := req
 	frozenConfig := cloneConfig(g.config)
@@ -95,18 +96,20 @@ func (g *OpenAI) executeTool(ctx context.Context, req Request, outcome *toolOutc
 	}
 	if outcome.err == nil {
 		arguments := outcome.step.Arguments
-		switch outcome.call.Function.Name {
-		case "request_user_input":
+		switch {
+		case req.Resume != nil && req.Resume.RoundID == scope.RoundID && req.Resume.CallID == scope.OperationID && outcome.call.Function.Name == "request_user_input":
+			outcome.result.Output = req.Resume.Answer
+		case outcome.call.Function.Name == "request_user_input":
 			var input WaitingInput
 			if err := json.Unmarshal(arguments, &input); err != nil || strings.TrimSpace(input.Question) == "" {
 				outcome.err = errors.New("question is required")
 			} else if req.AskUser == nil {
 				outcome.err = errors.New("user input is unavailable")
 			} else {
-				input.Kind = "question"
+				input.Kind, input.ExpiresAt = "question", nil // the model does not set expiry
 				outcome.result.Output, outcome.err = req.AskUser(ctx, input)
 			}
-		case "request_computer_permission":
+		case outcome.call.Function.Name == "request_computer_permission":
 			var input struct {
 				Reason string `json:"reason"`
 			}
@@ -136,7 +139,14 @@ func (g *OpenAI) executeTool(ctx context.Context, req Request, outcome *toolOutc
 			if g.config.Tools == nil {
 				outcome.err = errors.New("no workspace is configured")
 			} else {
-				outcome.result, outcome.err = g.config.Tools.Call(ctx, req.UserID, outcome.call.Function.Name, arguments)
+				call := func() (ToolResult, error) {
+					return g.config.Tools.Call(ctx, req.UserID, outcome.call.Function.Name, arguments)
+				}
+				if req.Dispatch == nil {
+					outcome.result, outcome.err = call()
+				} else {
+					outcome.result, outcome.err = req.Dispatch(ctx, outcome.call.Function.Name, arguments, outcome.execution, call)
+				}
 			}
 		}
 	}

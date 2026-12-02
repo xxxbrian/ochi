@@ -285,6 +285,70 @@ func TestSafeBoundarySteeringAndFrozenConfiguration(t *testing.T) {
 	}
 }
 
+func TestResumedBotReadsInterveningChatAfterPendingToolResult(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body struct{ Messages []wireMessage }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if len(body.Messages) < 4 {
+			t.Error("resumed request is missing the tool pair and chat update")
+		} else {
+			tail := body.Messages[len(body.Messages)-3:]
+			if len(tail[0].ToolCalls) != 1 || tail[0].ToolCalls[0].ID != "pending" ||
+				tail[1].Role != "tool" || tail[1].ToolCallID != "pending" || tail[2].Content != "Intervening conversation update." {
+				t.Errorf("unexpected resume order: %+v", tail)
+			}
+		}
+		writeChatAnswer(w, "Resumed.")
+	}))
+	defer server.Close()
+	tools := &testTools{}
+	generator, _ := NewOpenAI(Config{BaseURL: server.URL, Model: "fixture", AllowNoKey: true, Tools: tools})
+	observation := json.RawMessage(`{"role":"user","ochi_workspace_observation":true,"content":"Intervening conversation update."}`)
+	request := Request{
+		RunID:  "resumed",
+		UserID: "ochi-test",
+		Scope:  RunScope{Bot: true, RunID: "resumed"},
+		History: []CanonicalMessage{
+			{Seq: 1, RunID: "resumed", Payload: json.RawMessage(`{"role":"user","content":"Read the file."}`)},
+			{Seq: 2, RunID: "resumed", RoundID: "round-1", Payload: json.RawMessage(`{"role":"assistant","tool_calls":[{"id":"pending","type":"function","function":{"name":"files_read","arguments":"{\"path\":\"hello.txt\"}"}}]}`)},
+		},
+		Resume: &ResumeState{RoundID: "round-1", CallID: "pending"},
+	}
+	boundaries := 0
+	request.AtBoundary = func(context.Context) (BoundaryUpdate, error) {
+		boundaries++
+		if boundaries == 1 {
+			return BoundaryUpdate{Messages: []CanonicalMessage{{Seq: 4, RunID: request.RunID, Payload: observation}}}, nil
+		}
+		return BoundaryUpdate{}, nil
+	}
+	if err := generator.Generate(context.Background(), request, func(Update) error { return nil }); err != nil ||
+		tools.calls != 1 || requests.Load() != 1 || boundaries != 2 {
+		t.Fatalf("resume err=%v tools=%d requests=%d boundaries=%d", err, tools.calls, requests.Load(), boundaries)
+	}
+	var message wireMessage
+	if err := json.Unmarshal(observation, &message); err != nil || isUserTurn(message) ||
+		compactionSource([]wireMessage{message})[0].Content != message.Content {
+		t.Fatal("resumed chat evidence lost its text or was promoted to a user turn")
+	}
+}
+
+func TestBackgroundAndHandoffInputsRetainSourceDuringCompaction(t *testing.T) {
+	for _, origin := range []string{"routine", "peer", "peer_reply", "group", "handoff", "legacy_schedule"} {
+		input := wireMessage{Role: "user", Content: "Fixture input from " + origin, InputOrigin: origin}
+		if !isTaskInput(input) || isUserTurn(input) || userContinuityNotes([]wireMessage{input}) != "" {
+			t.Fatalf("%s must remain a task input with its own source", origin)
+		}
+		if payload := string(compactionPayload([]wireMessage{input})); !strings.Contains(payload, `"source":"historical_`+origin+`_input"`) {
+			t.Fatalf("%s provenance missing: %s", origin, payload)
+		}
+	}
+}
+
 func TestContextReservationIncludesSelectedThinkingBudget(t *testing.T) {
 	config := Config{ContextWindow: 32768, ReasoningKind: "budget", ReasoningBudget: 8192}
 	if contextOutputReserve(config) != 9216 {

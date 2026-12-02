@@ -119,14 +119,18 @@ func desktopControlID(sessionID string) string {
 }
 
 func (s *Server) DesktopState(userID string) map[string]any {
-	state := s.resources.DesktopState(userID)
+	return s.desktopStateFor(agent.RunScope{UserID: userID})
+}
+
+func (s *Server) desktopStateFor(scope agent.RunScope) map[string]any {
+	state := s.resources.DesktopState(scope.ComputerID())
 	if state["busy"] == true {
 		return state
 	}
 	if source := s.workspaceJobs(); source != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		jobs, err := source.ActiveJobs(ctx, userID)
+		jobs, err := source.ActiveJobs(agent.WithRunScope(ctx, scope), scope.UserID)
 		if err != nil {
 			state["busy"], state["unavailable"] = true, true
 		} else {
@@ -144,9 +148,12 @@ func (s *Server) DesktopState(userID string) map[string]any {
 }
 func (s *Server) AcquireDesktopControl(ctx context.Context, userID, sessionID string) error {
 	scope := agent.RunScope{UserID: userID, SessionID: sessionID}
+	return s.acquireDesktopControl(ctx, scope)
+}
+func (s *Server) acquireDesktopControl(ctx context.Context, scope agent.RunScope) error {
 	_, err := s.resources.wait(ctx, resourceRequest{
-		Owner: resourceOwner{UserID: userID, SessionID: sessionID, ControlID: desktopControlID(sessionID), Manual: true},
-		Keys:  []string{"desktop:" + userID}, NoCheckpoint: true,
+		Owner: resourceOwner{UserID: scope.UserID, SessionID: scope.SessionID, ControlID: desktopControlID(scope.SessionID), Manual: true},
+		Keys:  []string{"desktop:" + scope.ComputerID()}, NoCheckpoint: true,
 		Available: func(ctx context.Context) (bool, error) {
 			return s.jobClaimsAvailable(ctx, scope, []string{"desktop"}, true)
 		},
@@ -254,7 +261,7 @@ func (s *Server) jobClaimsAvailable(ctx context.Context, scope agent.RunScope, c
 	}
 	query, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	jobs, err := source.ActiveJobs(query, scope.UserID)
+	jobs, err := source.ActiveJobs(agent.WithRunScope(query, scope), scope.UserID)
 	if err != nil {
 		return false, err
 	}
@@ -271,12 +278,15 @@ func (s *Server) acquireToolResources(ctx context.Context, scope agent.RunScope,
 	if scope.ComputeOnly {
 		return resourceAdmission{}, nil
 	}
+	if scope.Bot && (computationTool(name) || name == "files_copy") && !hasClaim(claims, "desktop") && name != "job" {
+		claims = append(claims, "desktop")
+	}
 	keys := []string{}
 	if project := projectResource(scope.CWD); project != "" && hasClaim(claims, "project") {
 		keys = append(keys, "project:"+project)
 	}
 	if hasClaim(claims, "desktop") {
-		keys = append(keys, "desktop:"+scope.UserID)
+		keys = append(keys, "desktop:"+scope.ComputerID())
 	}
 	if len(keys) == 0 {
 		return resourceAdmission{}, nil
@@ -331,6 +341,6 @@ func (s *Server) waitToolResources(ctx context.Context, scope agent.RunScope, re
 		}
 	}
 	admission, err := s.resources.wait(ctx, request, wait)
-	admission.Fresh = hasClaim(admission.Acquired, "desktop:"+scope.UserID)
+	admission.Fresh = hasClaim(admission.Acquired, "desktop:"+scope.ComputerID())
 	return admission, err
 }

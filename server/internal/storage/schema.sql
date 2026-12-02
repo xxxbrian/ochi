@@ -19,6 +19,9 @@ CREATE TABLE app_settings (
     embedding_revision bigint DEFAULT 1 NOT NULL,
     client_releases jsonb DEFAULT '{}'::jsonb NOT NULL,
     speech_settings jsonb DEFAULT '{}'::jsonb NOT NULL,
+    bot_model_id text DEFAULT ''::text NOT NULL,
+    bot_effort text DEFAULT ''::text NOT NULL,
+    bot_process_visible boolean DEFAULT false NOT NULL,
     CONSTRAINT app_settings_id_check CHECK (id)
 );
 
@@ -36,7 +39,8 @@ CREATE TABLE artifacts (
     source_path text DEFAULT ''::text NOT NULL,
     version integer DEFAULT 1 NOT NULL,
     storage_key text DEFAULT ''::text NOT NULL,
-    generation jsonb
+    generation jsonb,
+    computer_id text NOT NULL DEFAULT ''
 );
 
 CREATE TABLE canonical_messages (
@@ -48,7 +52,9 @@ CREATE TABLE canonical_messages (
     provider_id text DEFAULT ''::text NOT NULL,
     payload jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    archived boolean DEFAULT false NOT NULL
+    archived boolean DEFAULT false NOT NULL,
+    staged boolean DEFAULT false NOT NULL,
+    published_seq bigint
 );
 
 ALTER TABLE canonical_messages ALTER COLUMN seq ADD GENERATED ALWAYS AS IDENTITY (
@@ -321,7 +327,22 @@ CREATE TABLE runs (
     resource text DEFAULT ''::text NOT NULL,
     schedule_id uuid,
     computer_granted boolean DEFAULT false NOT NULL,
-    timezone text DEFAULT 'UTC'::text NOT NULL
+    timezone text DEFAULT 'UTC'::text NOT NULL,
+    origin text DEFAULT 'human' NOT NULL CHECK (origin IN ('human','handoff','peer','peer_reply','routine','group','legacy_schedule')),
+    origin_id uuid,
+    origin_name text DEFAULT ''::text NOT NULL,
+    sender_id uuid,
+    hops integer DEFAULT 0 NOT NULL CHECK (hops >= 0),
+    background boolean DEFAULT false NOT NULL,
+    holds_thread boolean DEFAULT true NOT NULL,
+    attempt bigint DEFAULT 0 NOT NULL,
+    base_seq bigint,
+    observed_seq bigint NOT NULL DEFAULT 0,
+    run_compaction jsonb,
+    bot_suggestion uuid,
+    checkpoint jsonb,
+    checkpoint_answer text,
+    decisions jsonb DEFAULT '[]'::jsonb NOT NULL
 );
 
 CREATE TABLE schedule_executions (
@@ -402,7 +423,8 @@ CREATE TABLE sessions (
     title_source text DEFAULT 'pending'::text NOT NULL,
     title_attempts integer DEFAULT 0 NOT NULL,
     title_claimed_at timestamp with time zone,
-    memory_profile_expires_at timestamp with time zone
+    memory_profile_expires_at timestamp with time zone,
+    assistant_id uuid
 );
 
 CREATE TABLE user_plugins (
@@ -456,7 +478,7 @@ ALTER TABLE ONLY artifacts
     ADD CONSTRAINT artifacts_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY artifacts
-    ADD CONSTRAINT artifacts_user_id_path_key UNIQUE (user_id, path);
+    ADD CONSTRAINT artifacts_user_id_path_key UNIQUE (user_id, computer_id, path);
 
 ALTER TABLE ONLY canonical_messages
     ADD CONSTRAINT canonical_messages_pkey PRIMARY KEY (seq);
@@ -602,7 +624,7 @@ CREATE INDEX run_request_debug_run_started_idx ON run_request_debug USING btree 
 
 CREATE INDEX runs_created_id_idx ON runs USING btree (created_at DESC, id DESC);
 
-CREATE UNIQUE INDEX runs_session_active_idx ON runs USING btree (session_id) WHERE (status = ANY (ARRAY['running'::text, 'cancelling'::text, 'waiting_user'::text, 'waiting_resource'::text]));
+CREATE UNIQUE INDEX runs_session_active_idx ON runs USING btree (session_id) WHERE holds_thread AND (status = ANY (ARRAY['running'::text, 'cancelling'::text, 'waiting_user'::text, 'waiting_resource'::text]));
 
 CREATE INDEX runs_session_created_idx ON runs USING btree (session_id, created_at DESC);
 
@@ -760,6 +782,120 @@ ALTER TABLE ONLY verified_skills
 
 ALTER TABLE ONLY verified_skills
     ADD CONSTRAINT verified_skills_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+
+CREATE TABLE assistants (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('main','bot')),
+    computer_id text NOT NULL UNIQUE,
+    name text NOT NULL DEFAULT '',
+    description text NOT NULL DEFAULT '',
+    instructions text NOT NULL DEFAULT '',
+    avatar text NOT NULL DEFAULT '',
+    archived_at timestamptz,
+    version bigint NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id,id)
+);
+
+CREATE UNIQUE INDEX assistants_main_user_idx ON assistants (user_id) WHERE kind='main';
+CREATE INDEX assistants_bot_directory_idx ON assistants (user_id,name,id) WHERE kind='bot' AND archived_at IS NULL;
+
+ALTER TABLE sessions ADD CONSTRAINT sessions_assistant_owner_fkey
+    FOREIGN KEY (user_id,assistant_id) REFERENCES assistants(user_id,id) ON DELETE CASCADE;
+ALTER TABLE sessions ADD CONSTRAINT sessions_bot_assistant_check CHECK (source<>'bot' OR assistant_id IS NOT NULL);
+CREATE UNIQUE INDEX sessions_bot_assistant_idx ON sessions (assistant_id) WHERE source='bot';
+CREATE INDEX sessions_assistant_idx ON sessions (user_id,assistant_id);
+CREATE INDEX canonical_thread_publication_idx ON canonical_messages (session_id,(COALESCE(published_seq,seq))) WHERE NOT staged AND NOT archived;
+CREATE INDEX canonical_run_seq_idx ON canonical_messages (run_id,seq);
+CREATE INDEX runs_waiting_thread_idx ON runs (session_id,updated_at,id) WHERE status='waiting_user';
+
+CREATE TABLE assistant_memories (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    assistant_id uuid NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+    run_id uuid REFERENCES runs(id) ON DELETE SET NULL,
+    content text NOT NULL,
+    excerpt text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (assistant_id,content)
+);
+
+CREATE TABLE bot_plugin_grants (
+    assistant_id uuid NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+    plugin_id text NOT NULL REFERENCES plugins(id) ON DELETE CASCADE,
+    PRIMARY KEY (assistant_id,plugin_id)
+);
+
+CREATE TABLE bot_project_files (
+    assistant_id uuid NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+    project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    artifact_id uuid NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    PRIMARY KEY (assistant_id,artifact_id)
+);
+
+CREATE TABLE run_file_grants (
+    run_id uuid NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    artifact_id uuid NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    PRIMARY KEY (run_id,artifact_id)
+);
+
+CREATE TABLE bot_deliveries (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    sender_run_id uuid NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    sender_id uuid NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+    recipient_id uuid NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+    recipient_run_id uuid NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE,
+    response_run_id uuid UNIQUE REFERENCES runs(id) ON DELETE SET NULL,
+    occurrence text NOT NULL,
+    UNIQUE (sender_run_id,occurrence)
+);
+CREATE INDEX bot_deliveries_sender_open_idx ON bot_deliveries(sender_id,recipient_id) WHERE response_run_id IS NULL;
+
+CREATE TABLE bot_routines (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    assistant_id uuid NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+    definition jsonb NOT NULL,
+    enabled boolean NOT NULL,
+    next_run_at timestamptz NOT NULL,
+    version bigint NOT NULL DEFAULT 1
+);
+CREATE INDEX bot_routines_bot_idx ON bot_routines(assistant_id,id);
+CREATE INDEX bot_routines_due_idx ON bot_routines(next_run_at,id) WHERE enabled;
+CREATE INDEX runs_routine_idx ON runs(origin_id,created_at DESC) WHERE origin='routine';
+
+CREATE TABLE bot_groups (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name text NOT NULL,
+    version bigint NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX bot_groups_user_idx ON bot_groups(user_id,created_at);
+
+CREATE TABLE bot_group_members (
+    group_id uuid NOT NULL REFERENCES bot_groups(id) ON DELETE CASCADE,
+    assistant_id uuid NOT NULL REFERENCES assistants(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id,assistant_id)
+);
+
+CREATE TABLE bot_group_inputs (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    group_id uuid NOT NULL REFERENCES bot_groups(id) ON DELETE CASCADE,
+    body text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX bot_group_inputs_group_idx ON bot_group_inputs(group_id,created_at,id);
+CREATE INDEX runs_group_idx ON runs(origin_id,created_at) WHERE origin='group';
+
+CREATE TABLE run_effects (
+    run_id uuid NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    occurrence text NOT NULL,
+    tool text NOT NULL,
+    arguments jsonb NOT NULL,
+    state text NOT NULL CHECK (state IN ('dispatched','confirmed','uncertain')),
+    result jsonb,
+    PRIMARY KEY (run_id,occurrence)
+);
 
 INSERT INTO app_settings (id) VALUES (true);
 INSERT INTO search_settings (id) VALUES (true);

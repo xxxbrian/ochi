@@ -302,10 +302,11 @@ bounded budgets. Large files stay on disk for explicit analysis.
 ## Persistent Data
 
 The named database volume holds PostgreSQL; the artifacts volume holds immutable
-uploads/published bytes under `/var/lib/ochi/artifacts`. Per-user workspace
-volumes hold `/data`, including user files, dependencies, browser login state
-and desktop preferences. Compute scratch and shared extension storage are also
-managed by the server. Never treat those as disposable build caches.
+uploads/published bytes under `/var/lib/ochi/artifacts`. The main assistant
+and each named Bot have separate workspace volumes for `/data`, including
+files, dependencies, browser login state and desktop preferences. Compute
+scratch and shared extension storage are also managed by the server. Include
+these volumes in backups.
 
 Client release metadata lives in the singleton application settings row. The
 currently published APK is stored under the artifacts volume's `_clients`
@@ -328,17 +329,87 @@ an explicit one-off maintenance procedure and verified backup, or an explicitly
 authorized reset. Changing Compose project/volume names does not rename or move
 existing data; check target volumes before starting a changed deployment.
 
-For an existing database without session pinning, verify a backup first, then
-run the following statements in the application database during maintenance
-before starting the matching server build:
+### Assistant schema maintenance
 
-```sql
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
-DROP INDEX IF EXISTS sessions_chat_cursor_idx;
-CREATE INDEX sessions_chat_cursor_idx ON sessions USING btree (
-  user_id, (pinned_at IS NOT NULL) DESC, COALESCE(pinned_at, updated_at) DESC, id DESC
-) WHERE (source = 'chat'::text);
+The following one-off procedure applies to the `b7ce89e` schema. A fresh
+installation initializes the complete schema on startup. Check the stored
+schema and rehearse the procedure on a restored backup before applying it
+to an existing installation. Finish active work, stop the Go service, back
+up the database and its volumes, and keep the previous build for rollback.
+
+Run from the upgraded checkout using a maintenance connection to the selected
+database. The transaction associates ordinary Sessions with the same main
+assistant per account. It preserves session IDs, saved transcripts, memory,
+artifacts, workspace volume names, and existing Scheduled Tasks.
+
+```sh
+set -eu
+sql=$(mktemp)
+trap 'rm -f "$sql"' EXIT
+
+cat >"$sql" <<'SQL'
+ALTER TABLE artifacts ADD COLUMN computer_id text NOT NULL DEFAULT '';
+ALTER TABLE artifacts DROP CONSTRAINT artifacts_user_id_path_key;
+ALTER TABLE artifacts ADD CONSTRAINT artifacts_user_id_path_key UNIQUE (user_id, computer_id, path);
+
+ALTER TABLE canonical_messages
+  ADD COLUMN staged boolean NOT NULL DEFAULT false,
+  ADD COLUMN published_seq bigint;
+
+ALTER TABLE runs
+  ADD COLUMN origin text NOT NULL DEFAULT 'human'
+    CHECK (origin IN ('human','handoff','peer','peer_reply','routine','group','legacy_schedule')),
+  ADD COLUMN origin_id uuid,
+  ADD COLUMN origin_name text NOT NULL DEFAULT '',
+  ADD COLUMN sender_id uuid,
+  ADD COLUMN hops integer NOT NULL DEFAULT 0 CHECK (hops >= 0),
+  ADD COLUMN background boolean NOT NULL DEFAULT false,
+  ADD COLUMN holds_thread boolean NOT NULL DEFAULT true,
+  ADD COLUMN attempt bigint NOT NULL DEFAULT 0,
+  ADD COLUMN base_seq bigint,
+  ADD COLUMN observed_seq bigint NOT NULL DEFAULT 0,
+  ADD COLUMN run_compaction jsonb,
+  ADD COLUMN bot_suggestion uuid,
+  ADD COLUMN checkpoint jsonb,
+  ADD COLUMN checkpoint_answer text,
+  ADD COLUMN decisions jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE app_settings
+  ADD COLUMN bot_model_id text NOT NULL DEFAULT '',
+  ADD COLUMN bot_effort text NOT NULL DEFAULT '',
+  ADD COLUMN bot_process_visible boolean NOT NULL DEFAULT false;
+
+DROP INDEX runs_session_active_idx;
+CREATE UNIQUE INDEX runs_session_active_idx ON runs (session_id)
+  WHERE holds_thread AND status IN ('running','cancelling','waiting_user','waiting_resource');
+ALTER TABLE sessions ADD COLUMN assistant_id uuid;
+SQL
+
+awk '
+  /^CREATE TABLE assistants \(/ { section=1 }
+  /^INSERT INTO app_settings / { section=0 }
+  section { print }
+' server/internal/storage/schema.sql >>"$sql"
+
+cat >>"$sql" <<'SQL'
+INSERT INTO assistants(user_id,kind,computer_id)
+  SELECT id,'main',id FROM users;
+UPDATE sessions s SET assistant_id=a.id FROM assistants a
+  WHERE a.user_id=s.user_id AND a.kind='main';
+UPDATE runs r SET origin='legacy_schedule'
+  WHERE r.schedule_id IS NOT NULL
+     OR EXISTS (SELECT 1 FROM sessions s WHERE s.id=r.session_id AND s.source='schedule')
+     OR EXISTS (SELECT 1 FROM schedule_executions e WHERE e.run_id=r.id);
+SQL
+
+psql "$OCHI_MAINTENANCE_DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$sql"
 ```
+
+After starting the upgraded service, verify ordinary Sessions, saved memory,
+file downloads and existing schedules before enabling Bot routines. Use the
+matching Web and native clients when accepting the change. If the upgrade is
+rolled back, restore the matching database and volumes from the backup before
+starting the previous build.
 
 Schedule explicit workspace maintenance around active work. A successful image
 build is not evidence that existing desktops were replaced or that Dokploy

@@ -128,9 +128,13 @@ func (d *Docker) ensureWorkspaceLocked(ctx context.Context, userID string) (stri
 			env = append(env, "OCHI_CONTROL_ONLY=1")
 			mounts = append(mounts, map[string]any{"Type": "volume", "Source": "ochi-plugin-control", "Target": "/var/lib/ochi-control"})
 		}
+		labels := map[string]string{"app": "ochi", "workspace": name}
+		if strings.HasPrefix(userID, "bot:") {
+			labels["scope"], labels["computer"] = "bot", userID
+		}
 		container := map[string]any{
 			"Image":  d.config.Image,
-			"Labels": map[string]string{"app": "ochi", "workspace": name},
+			"Labels": labels,
 			"Env":    env,
 			"HostConfig": map[string]any{
 				"NetworkMode": d.config.Network,
@@ -605,10 +609,7 @@ func (d *Docker) rememberBridgeToken(key string, env []string) error {
 }
 
 func (d *Docker) setBridgeAuth(req *http.Request, userID string) {
-	key := userID
-	if scope, ok := agent.ScopeFromContext(req.Context()); ok && scope.ComputeOnly {
-		key = computeContainer(userID, scope.SessionID)
-	}
+	key := workspaceKey(req.Context(), userID)
 	d.tokenMu.RLock()
 	req.Header.Set("Authorization", "Bearer "+d.tokens[key])
 	d.tokenMu.RUnlock()
@@ -629,11 +630,16 @@ func (d *Docker) DesktopURL(ctx context.Context, userID string) (string, error) 
 	if _, err := d.ensure(ctx, userID); err != nil {
 		return "", err
 	}
-	return "ws://" + userContainer(userID) + ":6080/websockify", nil
+	return "ws://" + userContainer(workspaceKey(ctx, userID)) + ":6080/websockify", nil
 }
 func (d *Docker) DesktopViewURL(ctx context.Context, userID string) (string, error) {
 	if _, err := d.ensure(ctx, userID); err != nil {
 		return "", err
 	}
-	return "ws://" + userContainer(userID) + ":6081/websockify", nil
+	return "ws://" + userContainer(workspaceKey(ctx, userID)) + ":6081/websockify", nil
+}
+
+func (d *Docker) BorrowDesktop(ctx context.Context, userID string) (func(), error) {
+	_, release, err := d.borrow(ctx, userID)
+	return release, err
 }
