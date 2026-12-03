@@ -105,6 +105,130 @@ function mixOklab(colorA, weightA, colorB) {
   };
 }
 
+// Bot colour rules adapted from Rakazo (https://github.com/elie222/rakazo, Apache-2.0),
+// packages/core/src/avatars/bot-avatar-colors.ts. See THIRD_PARTY_NOTICES.md.
+const BUBBLE_TEXT_CONTRAST = 3;
+const BOT_BUBBLE_TEXT = '#ffffff';
+
+function hexChannels(hex) {
+  return [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255);
+}
+
+export function contrastRatio(a, b) {
+  const luminance = (hex) => {
+    const [r, g, bl] = hexChannels(hex).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+}
+
+function hexToOklch(hex) {
+  const [r, g, b] = hexChannels(hex).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const lightness = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return [lightness, Math.hypot(a, bb), Math.atan2(bb, a)];
+}
+
+// Channels clip rather than gamut-map, as in the source, so bubbles keep its exact colours.
+function oklchToHex(lightness, chroma, hue) {
+  const a = chroma * Math.cos(hue);
+  const b = chroma * Math.sin(hue);
+  const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return `#${[
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ].map((value) => {
+    const v = Math.min(1, Math.max(0, value));
+    const srgb = v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
+    return Math.round(srgb * 255).toString(16).padStart(2, '0');
+  }).join('')}`;
+}
+
+// chatUserBubbleColors: deepen in OKLCH, keeping hue and chroma, only until white text reads.
+function botBubbleFill(body) {
+  const [lightness, chroma, hue] = hexToOklch(body);
+  let fill = body;
+  for (let l = lightness; contrastRatio(fill, BOT_BUBBLE_TEXT) < BUBBLE_TEXT_CONTRAST;) {
+    l -= 0.01;
+    fill = oklchToHex(l, chroma, hue);
+  }
+  return fill;
+}
+
+// botEyeTone: eyes are cut-outs in the page colour unless a pale or dark body would hide them.
+function botEyeTone(body) {
+  if (contrastRatio(body, '#ffffff') < 2.4) return 'dark';
+  if (contrastRatio(body, '#000000') < 2) return 'light';
+  return 'page';
+}
+
+// White has no bubble colour of its own: it wears the neutral user fill (`fill: null`).
+function botColors(tokens) {
+  return Object.entries(tokens.bot.colors).map(([key, [l, c, h]]) => {
+    const body = formatColor(oklch(l, c, h));
+    return { key, body, fill: body === '#ffffff' ? null : botBubbleFill(body), tone: botEyeTone(body) };
+  });
+}
+
+// The page's own background or ink, whichever the tone asks for in this theme.
+function botEyeRole(tone, theme) {
+  if (tone === 'page') return 'canvas';
+  const darker = theme === 'dark' ? 'canvas' : 'ink';
+  return tone === 'dark' ? darker : darker === 'ink' ? 'canvas' : 'ink';
+}
+
+// Bot avatars and chat bubbles for Web. `--user-fill-bot` has to resolve on the chat container,
+// which sets --bot-bubble/--bot-on and carries data-bot-chat; a look can keep its own user fill.
+function generateBotCss(tokens) {
+  const colors = botColors(tokens);
+  const block = (selector, lines) => `${selector} {\n${lines.map((line) => `    ${line};`).join('\n')}\n}\n`;
+  const eye = ({ key, tone }, theme) => `--bot-${key}-eye: var(--${botEyeRole(tone, theme)})`;
+  const incoming = (spec, theme) => (typeof spec.inFill === 'string'
+    ? `var(--${spec.inFill})`
+    : `oklch(${spec.inFill[theme]} var(--n-c) var(--n-h))`);
+  const ring = (spec) => (spec.inRing ? `inset 0 0 0 1px var(--${spec.inRing})` : 'none');
+  const base = tokens.bubble;
+  const tinted = ['--user-fill-bot: var(--bot-bubble, var(--user-fill))', '--user-ink-bot: var(--bot-on, var(--user-ink))'];
+  const plain = ['--user-fill-bot: var(--user-fill)', '--user-ink-bot: var(--user-ink)'];
+
+  const root = block(':root', [
+    ...colors.flatMap((color) => [
+      `--bot-${color.key}: ${color.body}`,
+      `--bot-${color.key}-bubble: ${color.fill ?? 'var(--accent)'}`,
+      `--bot-${color.key}-on: ${color.fill ? BOT_BUBBLE_TEXT : 'var(--accent-ink)'}`,
+      eye(color, 'light'),
+    ]),
+    `--radius-bubble: ${base.radius}px`,
+    `--bubble-in-fill: ${incoming(base, 'light')}`,
+    `--bubble-in-ring: ${ring(base)}`,
+    ...plain,
+  ]);
+  const dark = block(':root[data-theme="dark"]', [
+    ...colors.filter(({ tone }) => botEyeRole(tone, 'dark') !== botEyeRole(tone, 'light')).map((color) => eye(color, 'dark')),
+    `--bubble-in-fill: ${incoming(base, 'dark')}`,
+  ]);
+  const chat = block('[data-bot-chat]', base.botTint ? tinted : plain);
+  const looks = Object.entries(tokens.looks).map(([name, look]) => {
+    if (!look.bubble) return '';
+    const spec = { ...base, ...look.bubble };
+    const selector = `:root[data-look="${name}"]`;
+    return block(selector, [
+      `--radius-bubble: ${spec.radius}px`,
+      `--bubble-in-fill: ${incoming(spec, 'light')}`,
+      `--bubble-in-ring: ${ring(spec)}`,
+    ]) + (spec.botTint === base.botTint ? '' : block(`${selector} [data-bot-chat]`, spec.botTint ? tinted : plain));
+  }).join('');
+  return `/* Bot identity and chat bubbles. */\n${root}${dark}${chat}${looks}`;
+}
+
 function parseBezier(value) {
   const match = /^cubic-bezier\(\s*([\d.-]+)\s*,\s*([\d.-]+)\s*,\s*([\d.-]+)\s*,\s*([\d.-]+)\s*\)$/.exec(value);
   if (!match) throw new Error(`Invalid cubic-bezier token: ${value}`);
@@ -294,7 +418,7 @@ ${decls({
     --sh-composer-focus: 0 0 0 1px var(--accent-line), 0 0 0 4px var(--accent-soft), 0 1px 2px rgb(var(--shadow-rgb) / 0.04), 0 12px 32px -8px rgb(var(--shadow-rgb) / calc(0.14 * var(--shadow-k))), inset 0 1px 0 var(--hl);
 }
 `;
-  return '/* Generated from tokens.json. Edit the source, not this file. */\n' + root + light + dark + derived + composerShadows + looks + legacy;
+  return '/* Generated from tokens.json. Edit the source, not this file. */\n' + root + light + dark + derived + composerShadows + looks + legacy + generateBotCss(tokens);
 }
 
 function buildNativePalette(tokens, theme, lookName) {
@@ -410,6 +534,9 @@ function buildNativePalette(tokens, theme, lookName) {
       : raw[userSpec.fill] ?? accent;
   const userInkColor = userSpec.fill === 'accent' ? accentInk : raw.ink;
 
+  const bubble = { ...tokens.bubble, ...(look.bubble ?? {}) };
+  const bubbleInFill = typeof bubble.inFill === 'string' ? raw[bubble.inFill] : oklch(bubble.inFill[theme], nC, nH);
+
   const colors = {
     backdrop: formatColor(raw.backdrop),
     canvas: formatColor(raw.canvas),
@@ -456,6 +583,8 @@ function buildNativePalette(tokens, theme, lookName) {
     },
     userFill: formatColor(userFillColor),
     userInk: formatColor(userInkColor),
+    bubbleInFill: formatColor(bubbleInFill),
+    bubbleInRing: bubble.inRing ? formatColor(raw[bubble.inRing]) : 'transparent',
     glass: {
       fill: formatColor(raw.glassFill),
       border: formatColor(raw.glassBorder),
@@ -521,6 +650,7 @@ function buildNativePalette(tokens, theme, lookName) {
     dialog: Math.round(radiusBase * 2),
     composer: Math.round(radiusBase * 2),
     pill: 999,
+    bubble: tokens.bubble.radius,
   };
   const radius = { ...derivedRadius, ...(look.native?.radius ?? {}) };
 
@@ -594,9 +724,17 @@ function buildNativePalette(tokens, theme, lookName) {
     fontScale,
     shadowK,
     lineA,
+    botTint: bubble.botTint,
   };
 
-  return { colors, tiles, fileTiles, radius, control, space, type, motion, shadow, userMessage, flags };
+  const bots = Object.fromEntries(botColors(tokens).map(({ key, body, fill, tone }) => [key, {
+    body,
+    bubble: fill ?? colors.userFill,
+    onBubble: fill ? BOT_BUBBLE_TEXT : colors.userInk,
+    eye: colors[botEyeRole(tone, theme)],
+  }]));
+
+  return { colors, tiles, fileTiles, radius, control, space, type, motion, shadow, userMessage, flags, bots };
 }
 
 export function generateNativeTokens(tokens) {
@@ -678,6 +816,13 @@ ${unionLines(Object.keys(sample.tiles))};
 export type FileTileKind =
 ${unionLines(Object.keys(sample.fileTiles))};
 
+export type BotColorKey =
+${unionLines(Object.keys(sample.bots))};
+
+export type BotColors = {
+${objectProps(Object.values(sample.bots)[0], () => 'string')}
+};
+
 export type SyntaxColors = {
 ${objectProps(sample.colors.syntax, () => 'string')}
 };
@@ -756,6 +901,7 @@ export type NativePalette = {
   shadow: NativeShadows;
   userMessage: NativeUserMessage;
   flags: NativeLookFlags;
+  bots: Record<BotColorKey, BotColors>;
 };
 
 export type NativeTokens = {

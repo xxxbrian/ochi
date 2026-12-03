@@ -63,7 +63,7 @@ export function publicReply(snapshot: Pick<Snapshot, "items" | "status">) {
   return joinText(snapshot.status === "completed" && finals.some((item) => item.text?.trim()) ? finals : text);
 }
 
-export function projectRun(snapshot: Snapshot) {
+export function projectRun(snapshot: Pick<Snapshot, "items" | "status">) {
   const entries = snapshot.items.map(processEntry);
   const plan = transcriptPlan(entries, snapshot.status);
   return {

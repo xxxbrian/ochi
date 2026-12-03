@@ -230,3 +230,75 @@
 }
 :root[data-theme="dark"] { --tile-tint: 24%; }
 :root[data-look="mono"] { --tile-tint: 0%; }
+/* Bot identity and chat bubbles. */
+:root {
+    --bot-white: #ffffff;
+    --bot-white-bubble: var(--accent);
+    --bot-white-on: var(--accent-ink);
+    --bot-white-eye: var(--ink);
+    --bot-violet: #a97efe;
+    --bot-violet-bubble: #a67bfb;
+    --bot-violet-on: #ffffff;
+    --bot-violet-eye: var(--canvas);
+    --bot-green: #00c972;
+    --bot-green-bubble: #00a954;
+    --bot-green-on: #ffffff;
+    --bot-green-eye: var(--ink);
+    --bot-orange: #ff781c;
+    --bot-orange-bubble: #f16b00;
+    --bot-orange-on: #ffffff;
+    --bot-orange-eye: var(--canvas);
+    --bot-cyan: #1cc3b0;
+    --bot-cyan-bubble: #00a694;
+    --bot-cyan-on: #ffffff;
+    --bot-cyan-eye: var(--ink);
+    --bot-blue: #2a92fe;
+    --bot-blue-bubble: #2a92fe;
+    --bot-blue-on: #ffffff;
+    --bot-blue-eye: var(--canvas);
+    --bot-yellow: #ffaf38;
+    --bot-yellow-bubble: #d08300;
+    --bot-yellow-on: #ffffff;
+    --bot-yellow-eye: var(--ink);
+    --bot-brown: #a27952;
+    --bot-brown-bubble: #a27952;
+    --bot-brown-on: #ffffff;
+    --bot-brown-eye: var(--canvas);
+    --bot-red: #ff3e51;
+    --bot-red-bubble: #ff3e51;
+    --bot-red-on: #ffffff;
+    --bot-red-eye: var(--canvas);
+    --bot-magenta: #ff5eb1;
+    --bot-magenta-bubble: #f857ab;
+    --bot-magenta-on: #ffffff;
+    --bot-magenta-eye: var(--canvas);
+    --bot-gray: #94a3b8;
+    --bot-gray-bubble: #8594a8;
+    --bot-gray-on: #ffffff;
+    --bot-gray-eye: var(--canvas);
+    --radius-bubble: 20px;
+    --bubble-in-fill: oklch(0.955 var(--n-c) var(--n-h));
+    --bubble-in-ring: none;
+    --user-fill-bot: var(--user-fill);
+    --user-ink-bot: var(--user-ink);
+}
+:root[data-theme="dark"] {
+    --bot-white-eye: var(--canvas);
+    --bot-green-eye: var(--canvas);
+    --bot-cyan-eye: var(--canvas);
+    --bot-yellow-eye: var(--canvas);
+    --bubble-in-fill: oklch(0.269 var(--n-c) var(--n-h));
+}
+[data-bot-chat] {
+    --user-fill-bot: var(--bot-bubble, var(--user-fill));
+    --user-ink-bot: var(--bot-on, var(--user-ink));
+}
+:root[data-look="mono"] {
+    --radius-bubble: 6px;
+    --bubble-in-fill: var(--sunken);
+    --bubble-in-ring: inset 0 0 0 1px var(--line);
+}
+:root[data-look="mono"] [data-bot-chat] {
+    --user-fill-bot: var(--user-fill);
+    --user-ink-bot: var(--user-ink);
+}

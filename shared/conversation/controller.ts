@@ -1,4 +1,4 @@
-import type { Artifact, Message, PendingRun, RunOptions, Session, SessionHead, SessionPatch, Snapshot } from "../contracts";
+import type { Artifact, BotRunHead, Message, PendingRun, RunOptions, Session, SessionHead, SessionPatch, Snapshot } from "../contracts";
 import { isStreamableStatus } from "./events";
 import { createRunStream, type RunTransport } from "./runStream";
 import { canSupplementRun, createRunInstructionsStore, emptyInstructionState, type InstructionState } from "./instructions";
@@ -16,7 +16,7 @@ export type ConversationTransport = RunTransport & {
   startRun(id: string, content: string, options?: RunOptions): Promise<Snapshot>;
   updateSession(id: string, patch: SessionPatch): Promise<Session>;
   cancelRun(id: string): Promise<Snapshot>;
-  resumeRun(id: string, answer: string): Promise<Snapshot>;
+  resumeRun(id: string, answer: string, checkpointId?: string): Promise<Snapshot>;
   cancelQueuedRun(sessionId: string, runId: string): Promise<unknown>;
   updateQueuedRun(sessionId: string, runId: string, patch: { message: string }): Promise<unknown>;
   runInstructions: Parameters<typeof createRunInstructionsStore>[0]["runInstructions"];
@@ -30,6 +30,7 @@ export type ConversationState = {
   session: Session | null;
   messages: Message[];
   run: Snapshot | null;
+  botRuns: BotRunHead[];
   pending: PendingRun[];
   loading: boolean;
   posting: boolean;
@@ -42,7 +43,7 @@ export type ConversationState = {
 export type CreatedConversation = { session: Session; run?: Snapshot; error?: unknown };
 
 export function emptyConversation(owner: ConversationOwner): ConversationState {
-  return { owner, ownerKey: conversationKey(owner), session: null, messages: [], run: null, pending: [],
+  return { owner, ownerKey: conversationKey(owner), session: null, messages: [], run: null, botRuns: [], pending: [],
     loading: Boolean(owner.sessionId), posting: false, loadingOlder: false, hasOlder: false, error: null,
     reconnecting: false, instructions: emptyInstructionState };
 }
@@ -163,6 +164,7 @@ export function createConversationController(transport: ConversationTransport, c
           if (!valid()) continue;
           const sessionChanged = !head || JSON.stringify(head.session) !== JSON.stringify(incoming.session);
           const patch: Partial<ConversationState> = { session: incoming.session, loading: false, error: null };
+          if (JSON.stringify(state.botRuns) !== JSON.stringify(incoming.bot_runs ?? [])) patch.botRuns = incoming.bot_runs ?? [];
           if (messages) {
             older?.abort(); older = null;
             patch.loadingOlder = false;
@@ -297,16 +299,17 @@ export function createConversationController(transport: ConversationTransport, c
         if (owns(token)) { emit({ posting: false }); schedule(); }
       }
     },
-    stop() {
-      const run = state.run;
-      return !run ? Promise.resolve(undefined) : command(() => transport.cancelRun(run.run_id), async (value) => {
-        if (stream.getCurrent()?.run_id === run.run_id) stream.follow(value);
+    stop(id = state.run?.run_id) {
+      if (!id || (id !== state.run?.run_id && !state.botRuns.some((item) => item.run_id === id))) return Promise.resolve(undefined);
+      return command(() => transport.cancelRun(id), (value) => {
+        if (stream.getCurrent()?.run_id === id) stream.follow(value);
       });
     },
-    resume(answer: string) {
-      const run = state.run;
-      return !run ? Promise.resolve(undefined) : command(() => transport.resumeRun(run.run_id, answer), async (value) => {
-        if (stream.getCurrent()?.run_id === run.run_id) stream.follow(value);
+    resume(answer: string, id = state.run?.run_id, checkpointId?: string) {
+      const run = state.botRuns.find((item) => item.run_id === id) ?? (state.run?.run_id === id ? state.run : null);
+      if (!run) return Promise.resolve(undefined);
+      return command(() => transport.resumeRun(run.run_id, answer, checkpointId ?? run.waiting_input?.id), (value) => {
+        if (stream.getCurrent()?.run_id === id && value.status !== "queued") stream.follow(value);
       });
     },
     updateSession(patch: SessionPatch) {
@@ -324,7 +327,8 @@ export function createConversationController(transport: ConversationTransport, c
     supplement(content: string) { return receipts.send(state.ownerKey, content); },
     retrySupplement: () => receipts.retry(),
     refreshInstructions: () => receipts.refresh(),
-    canSupplement: () => enabled && canSupplementRun(state.run?.status) && !state.instructions.retry,
+    canSupplement: () => enabled && (!state.run?.origin || state.run.origin === "human" || state.run.origin === "handoff") &&
+      canSupplementRun(state.run?.status) && !state.instructions.retry,
     dispose() {
       enabled = false; generation++; clearTimeout(pollTimer);
       sync?.request.abort(); older?.abort();

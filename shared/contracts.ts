@@ -340,6 +340,83 @@ export type ProjectDetail = Project & {
   sessions: Session[];
   next_cursor?: string;
 };
+/** Unfinished work shown on a list row. */
+export type RunActivity = {
+  run_status?: Extract<RunStatus, "running" | "queued" | "waiting_user" | "waiting_resource" | "cancelling">;
+  waiting?: boolean;
+  waiting_kind?: "approval" | "question" | "computer_permission" | "uncertain";
+};
+export type Bot = RunActivity & {
+  id: string;
+  session_id: string;
+  name: string;
+  description: string;
+  instructions?: string;
+  /** "shape:color"; empty or absent derives both from the id. */
+  avatar?: string;
+  archived_at?: string;
+  version: number;
+  /** The activity and run fields come from list and get responses, not from saves. */
+  last_activity_at?: string;
+  excerpt?: string;
+};
+/** Site-wide Bot presentation set by an administrator (`GET /api/bot-settings`). */
+export type BotPolicy = {
+  /** Show processing steps, tool calls and reasoning in Bot chats. Off by default. */
+  process_visible: boolean;
+};
+export type BotMemory = { id: string; content: string; excerpt: string; created_at: string };
+export type ProjectFileGrant = { project_id: string; artifact_id: string; name: string };
+export type BotAccess = { plugins: string[]; files: ProjectFileGrant[] };
+export type BotRoutine = {
+  id: string;
+  bot_id: string;
+  schedule: Schedule;
+  in_chat: boolean;
+  version: number;
+  /** Recent runs; `expired` marks a cancelled run whose wait expired unanswered. */
+  results?: (Pick<Snapshot, "run_id" | "status" | "created_at"> & { expired?: boolean })[];
+};
+export type BotGroup = RunActivity & {
+  id: string;
+  name: string;
+  members: string[];
+  version: number;
+  /** The activity and run fields come from the group list, not from saves. */
+  last_activity_at?: string;
+  excerpt?: string;
+  excerpt_bot_name?: string;
+};
+export type BotGroupMessage = {
+  id: string;
+  bot_id?: string;
+  bot_name?: string;
+  run_id?: string;
+  status?: RunStatus;
+  body: string;
+  created_at: string;
+  attachments?: Artifact[];
+  waiting_input?: WaitingInput;
+  decisions?: RunDecision[];
+  /** Process summary of the reply's run, as on direct-chat messages. */
+  step_count?: number;
+  has_reasoning?: boolean;
+  has_process?: boolean;
+};
+export type BotHandoff = { source_session_id: string; source_message_ids: string[] };
+export type BotDraft = BotHandoff & { botId: string; message: string; files: Artifact[] };
+export type BotDraftState = {
+  draft: BotDraft;
+  composer: { current?: { text: string; files: Artifact[] } };
+};
+export type RunOrigin = {
+  origin?: "human" | "handoff" | "peer" | "peer_reply" | "routine" | "group" | "legacy_schedule";
+  origin_id?: string;
+  /** The source's name when the run was created (a routine's name); kept after a rename or removal. */
+  origin_name?: string;
+  sender_id?: string;
+  background?: boolean;
+};
 export type PendingRun = {
   run_id: string;
   session_id: string;
@@ -365,9 +442,22 @@ export type ComputerState = {
 };
 export type ComputerPermissionAnswer = "allow_once" | "allow_session" | "deny";
 export type WaitingInput = {
-  kind?: "question" | "computer_permission";
+  id?: string;
+  kind?: "question" | "computer_permission" | "approval" | "uncertain";
   question: string;
   options?: string[];
+  renewed?: boolean;
+  /** RFC3339; set on Bot decisions. */
+  expires_at?: string;
+};
+/** How a settled Bot wait ended, as recorded by the server. Never inferred from run status. */
+export type DecisionOutcome = "approved" | "denied" | "allowed_once" | "allowed_chat" | "continued" | "stopped" | "answered" | "expired";
+/** A settled Bot wait: the request as it was shown, the answer given and its outcome. */
+export type RunDecision = WaitingInput & {
+  answer?: string;
+  outcome: DecisionOutcome;
+  /** RFC3339 */
+  at: string;
 };
 
 export type SessionPage = {
@@ -377,6 +467,8 @@ export type SessionPage = {
 
 export type Session = {
   id: string;
+  source?: "chat" | "schedule" | "bot";
+  assistant_id?: string;
   title: string;
   title_source?: "pending" | "automatic" | "manual" | "fallback";
   excerpt?: string;
@@ -396,7 +488,7 @@ export type Session = {
   latest_run?: Snapshot | null;
 };
 
-export type Message = {
+export type Message = RunOrigin & {
   id: string;
   run_id?: string;
   run_status?: RunStatus;
@@ -414,6 +506,10 @@ export type Message = {
   model_name?: string;
   effort?: string;
   attachments?: Artifact[];
+  bot_suggestion?: string;
+  bot_suggestion_name?: string;
+  /** Settled Bot waits of this assistant row's run, oldest first. */
+  decisions?: RunDecision[];
 };
 
 export type RunStatus =
@@ -438,7 +534,7 @@ export type Step = {
   duration_ms?: number;
 };
 
-export type Snapshot = {
+export type Snapshot = RunOrigin & {
   run_id: string;
   session_id: string;
   status: RunStatus;
@@ -456,6 +552,8 @@ export type Snapshot = {
   computer_granted?: boolean;
   resource?: string;
   artifacts?: Artifact[];
+  /** Settled Bot waits of this run, oldest first. */
+  decisions?: RunDecision[];
 };
 
 export type ReasoningPart = {
@@ -492,14 +590,16 @@ export type RunItem = {
 };
 
 export type RunHead = Pick<Snapshot, "run_id" | "seq" | "status" | "updated_at">;
+export type BotRunHead = RunHead & RunOrigin & { waiting_input?: WaitingInput; decisions?: RunDecision[] };
 export type SessionHead = {
   session: Session;
   latest_run: RunHead | null;
   history_revision: string;
   queue_revision: string;
+  bot_runs?: BotRunHead[];
 };
 
-export type RunOptions = {
+export type RunOptions = Partial<BotHandoff> & {
   model_id?: string;
   effort?: string;
   attachment_ids?: string[];

@@ -43,6 +43,7 @@ const messages = {
 
   "status.failed": entry("Incomplete", "未完成", "未完成"),
   "status.stopped": entry("Stopped", "已停止", "已停止"),
+  "status.expired": entry("Expired", "已失效", "已失效"),
   "status.stopping": entry("Stopping", "正在停止", "正在停止"),
   "status.queued": entry("Queued", "排队中", "排隊中"),
   "status.awaitingPermission": entry("Awaiting permission", "等待授权", "等待授權"),
@@ -157,6 +158,7 @@ const messages = {
   "process.processed": entry("Processed", "已处理", "已處理"),
   "process.failedAfter": entry("Stopped by an error after {duration}", "处理 {duration} 后出错", "處理 {duration} 後出錯"),
   "process.stoppedAfter": entry("Stopped · processed {duration}", "已停止 · 处理了 {duration}", "已停止 · 處理了 {duration}"),
+  "process.expiredAfter": entry("Expired · processed {duration}", "已失效 · 处理了 {duration}", "已失效 · 處理了 {duration}"),
   "process.toolCalls": {
     en: { one: "{count} tool call", other: "{count} tool calls" },
     "zh-CN": "{count} 个工具调用",

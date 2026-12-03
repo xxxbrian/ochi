@@ -28,12 +28,14 @@ export type DescribeHeaderInput = {
   waitingKind?: WaitingInput["kind"];
   resource?: string;
   durationMs: number | null;
+  /** A cancelled run whose parked wait expired (recorded decision); it reads as expired, not stopped. */
+  expired?: boolean;
 };
 
 const clip = (value: string, length: number) => (value.length > length ? `${value.slice(0, length)}…` : value);
 
 export function describeHeader(
-  { status, active, entries, waitingKind, resource, durationMs }: DescribeHeaderInput,
+  { status, active, entries, waitingKind, resource, durationMs, expired = false }: DescribeHeaderInput,
   translate: ProcessTranslator = processT,
 ): HeaderModel {
   const ordered = orderedProcessEntries(entries);
@@ -61,6 +63,7 @@ export function describeHeader(
   });
 
   if (failed) return model("failed", duration ? translate("process.failedAfter", { duration }) : translate("status.failed"));
+  if (stopped && expired) return model("expired", duration ? translate("process.expiredAfter", { duration }) : translate("status.expired"));
   if (stopped) return model("stopped", duration ? translate("process.stoppedAfter", { duration }) : translate("status.stopped"));
   if (status === "cancelling") return model("stopping", translate("status.stopping"));
   if (status === "queued") return model("queued", translate("status.queued"));
@@ -102,4 +105,41 @@ export function describeHeader(
     );
   }
   return model("done", status === "completed" ? translate("status.completed") : translate("process.title"));
+}
+
+export type WorkStatus = { state: HeaderState; label: string };
+
+export type DescribeWorkStatusInput = {
+  status?: RunStatus;
+  waitingKind?: WaitingInput["kind"];
+  resource?: string;
+  /** A cancelled run whose parked wait expired (recorded decision). */
+  expired?: boolean;
+};
+
+/**
+ * Status-only line for chats whose processing steps are hidden (Bot policy): working, waiting and
+ * stopped states without any tool, reasoning or step detail. Completed and failed runs return null;
+ * their answer and error render on their own.
+ */
+export function describeWorkStatus(
+  { status, waitingKind, resource, expired = false }: DescribeWorkStatusInput,
+  translate: ProcessTranslator = processT,
+): WorkStatus | null {
+  switch (status) {
+    case "running":
+      return { state: "running", label: translate("status.processing") };
+    case "queued":
+      return { state: "running", label: translate("status.queued") };
+    case "cancelling":
+      return { state: "running", label: translate("status.stopping") };
+    case "waiting_user":
+      return { state: "waiting", label: translate(waitingKind === "computer_permission" ? "status.awaitingPermission" : "status.awaitingReply") };
+    case "waiting_resource":
+      return { state: "waiting", label: translate(resource?.includes("desktop") || resource?.includes("computer") ? "process.waitComputer" : "process.waitProject") };
+    case "cancelled":
+      return { state: "stopped", label: translate(expired ? "status.expired" : "status.stopped") };
+    default:
+      return null;
+  }
 }

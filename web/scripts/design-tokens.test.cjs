@@ -86,7 +86,7 @@ test('tokens.native.json resolves every theme x look role with valid colors, rad
     'reasoning', 'group', 'generic', 'integration', 'plain', 'error', 'waiting', 'running',
   ];
   const requiredFileKinds = ['code', 'html', 'svg', 'markdown', 'pdf', 'csv', 'image', 'binary'];
-  const requiredRadii = ['xs', 'sm', 'md', 'lg', 'xl', 'field', 'item', 'panel', 'dialog', 'composer', 'pill'];
+  const requiredRadii = ['xs', 'sm', 'md', 'lg', 'xl', 'field', 'item', 'panel', 'dialog', 'composer', 'pill', 'bubble'];
 
   for (const theme of native.themes) {
     for (const look of native.looks) {
@@ -160,7 +160,7 @@ test('tokens.native.json resolves every theme x look role with valid colors, rad
   assert.equal(darkMono.tiles.terminal.ink, darkMono.colors.muted);
   assert.deepEqual(darkMono.radius, {
     xs: 2, sm: 3, md: 4, lg: 6, xl: 8,
-    field: 4, item: 4, panel: 6, dialog: 10, composer: 8, pill: 999,
+    field: 4, item: 4, panel: 6, dialog: 10, composer: 8, pill: 999, bubble: 8,
   });
 
   // Glass derives from the neutral inputs: achromatic in Mono, cool like the canvas in Quiet.
@@ -179,4 +179,81 @@ test('tokens.native.json resolves every theme x look role with valid colors, rad
   assert.notEqual(lightQuiet.tiles.terminal.fill, lightQuiet.colors.hover);
   assert.equal(lightQuiet.type.uiFamily, 'sans');
   assert.equal(lightQuiet.type.families.ui, 'Geist');
+});
+
+// WCAG ratio, kept independent of the generator's own implementation.
+function contrast(a, b) {
+  const luminance = (hex) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+}
+
+// Rakazo's BOT_COLOR_LIST: the OKLCH inputs must resolve back to these bodies.
+const BOT_BODIES = {
+  white: '#ffffff', violet: '#a97efe', green: '#00c972', orange: '#ff781c', cyan: '#1cc3b0', blue: '#2a92fe',
+  yellow: '#ffaf38', brown: '#a27952', red: '#ff3e51', magenta: '#ff5eb1', gray: '#94a3b8',
+};
+
+test('every theme x look carries the bot palette with readable bubbles', () => {
+  const native = JSON.parse(fs.readFileSync(checkedNativePath, 'utf8'));
+  for (const theme of native.themes) {
+    for (const look of native.looks) {
+      const prefix = `${theme}.${look}`;
+      const p = native.palettes[theme][look];
+      assert.deepEqual(Object.keys(p.bots), Object.keys(BOT_BODIES), `${prefix}.bots`);
+      for (const [key, bot] of Object.entries(p.bots)) {
+        assert.equal(bot.body, BOT_BODIES[key], `${prefix}.bots.${key}.body`);
+        for (const role of ['bubble', 'onBubble', 'eye']) assertValidColor(bot[role], `${prefix}.bots.${key}.${role}`);
+        assert.ok(contrast(bot.bubble, bot.onBubble) >= 3, `${prefix}.bots.${key} bubble text contrast`);
+        assert.ok([p.colors.canvas, p.colors.ink].includes(bot.eye), `${prefix}.bots.${key}.eye is page ink or cut-out`);
+      }
+      assert.equal(p.bots.white.bubble, p.colors.userFill);
+      assert.equal(p.bots.white.onBubble, p.colors.userInk);
+      assert.equal(p.flags.botTint, look === 'quiet', `${prefix}.flags.botTint`);
+      assert.equal(p.radius.bubble, look === 'quiet' ? 20 : 8, `${prefix}.radius.bubble`);
+      assertValidColor(p.colors.bubbleInFill, `${prefix}.colors.bubbleInFill`);
+      assert.equal(p.colors.bubbleInRing, look === 'quiet' ? 'transparent' : p.colors.line, `${prefix}.colors.bubbleInRing`);
+      if (look === 'mono') {
+        assert.equal(p.colors.bubbleInFill, p.colors.sunken);
+        assert.equal(p.userMessage.fill, p.colors.ink, 'Mono user bubble stays ink');
+        assert.equal(p.userMessage.ink, p.colors.canvas);
+      }
+    }
+    // Pale bodies keep a dark eye in both themes; the rest are cut-outs in the page colour.
+    const { bots, colors } = native.palettes[theme].quiet;
+    const dark = theme === 'dark' ? colors.canvas : colors.ink;
+    for (const key of ['white', 'green', 'cyan', 'yellow']) assert.equal(bots[key].eye, dark, `${theme}.${key} eye`);
+    for (const key of ['violet', 'blue', 'red', 'gray']) assert.equal(bots[key].eye, colors.canvas, `${theme}.${key} eye`);
+  }
+});
+
+test('tokens.css declares bot colours, incoming bubbles and the per-look bot user fill', () => {
+  const css = fs.readFileSync(checkedCssPath, 'utf8');
+  const bot = css.slice(css.indexOf('/* Bot identity and chat bubbles. */'));
+  const body = (selector) => {
+    const start = bot.indexOf(`\n${selector} {`);
+    assert.notEqual(start, -1, `${selector} block missing`);
+    return bot.slice(start, bot.indexOf('\n}', start));
+  };
+  const light = body(':root');
+  const palette = JSON.parse(fs.readFileSync(checkedNativePath, 'utf8')).palettes.light.quiet.bots;
+  for (const [key, hex] of Object.entries(BOT_BODIES)) {
+    assert.ok(light.includes(`--bot-${key}: ${hex};`), key);
+    const bubble = key === 'white' ? 'var(--accent)' : palette[key].bubble;
+    const on = key === 'white' ? 'var(--accent-ink)' : palette[key].onBubble;
+    assert.ok(light.includes(`--bot-${key}-bubble: ${bubble};`), `${key} bubble`);
+    assert.ok(light.includes(`--bot-${key}-on: ${on};`), `${key} on`);
+    assert.match(light, new RegExp(`--bot-${key}-eye: var\\(--(canvas|ink)\\);`), `${key} eye`);
+  }
+  assert.match(light, /--radius-bubble: 20px;/);
+  assert.match(light, /--bubble-in-ring: none;/);
+  assert.match(light, /--user-fill-bot: var\(--user-fill\);/);
+  assert.match(body(':root[data-theme="dark"]'), /--bot-yellow-eye: var\(--canvas\);[\s\S]*--bubble-in-fill: oklch\(0\.269 /);
+  assert.match(body('[data-bot-chat]'), /--user-fill-bot: var\(--bot-bubble, var\(--user-fill\)\);\s+--user-ink-bot: var\(--bot-on, var\(--user-ink\)\);/);
+  assert.match(body(':root[data-look="mono"]'), /--radius-bubble: 6px;\s+--bubble-in-fill: var\(--sunken\);\s+--bubble-in-ring: inset 0 0 0 1px var\(--line\);/);
+  assert.match(body(':root[data-look="mono"] [data-bot-chat]'), /--user-fill-bot: var\(--user-fill\);\s+--user-ink-bot: var\(--user-ink\);/);
 });

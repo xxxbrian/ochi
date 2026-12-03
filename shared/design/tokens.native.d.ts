@@ -45,6 +45,26 @@ export type FileTileKind =
   | 'csv'
   | 'binary';
 
+export type BotColorKey =
+  | 'white'
+  | 'violet'
+  | 'green'
+  | 'orange'
+  | 'cyan'
+  | 'blue'
+  | 'yellow'
+  | 'brown'
+  | 'red'
+  | 'magenta'
+  | 'gray';
+
+export type BotColors = {
+  body: string;
+  bubble: string;
+  onBubble: string;
+  eye: string;
+};
+
 export type SyntaxColors = {
   keyword: string;
   string: string;
@@ -111,6 +131,8 @@ export type NativeColors = {
   syntax: SyntaxColors;
   userFill: string;
   userInk: string;
+  bubbleInFill: string;
+  bubbleInRing: string;
   glass: GlassMaterial;
 };
 
@@ -126,6 +148,7 @@ export type NativeRadius = {
   dialog: number;
   composer: number;
   pill: number;
+  bubble: number;
 };
 
 export type NativeControl = {
@@ -207,6 +230,7 @@ export type NativeLookFlags = {
   fontScale: number;
   shadowK: number;
   lineA: number;
+  botTint: boolean;
 };
 
 export type NativePalette = {
@@ -221,6 +245,7 @@ export type NativePalette = {
   shadow: NativeShadows;
   userMessage: NativeUserMessage;
   flags: NativeLookFlags;
+  bots: Record<BotColorKey, BotColors>;
 };
 
 export type NativeTokens = {

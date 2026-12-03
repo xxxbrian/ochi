@@ -84,6 +84,8 @@
           },
           "userFill": "#2c6be7",
           "userInk": "#fcfcfc",
+          "bubbleInFill": "#eef0f4",
+          "bubbleInRing": "transparent",
           "glass": {
             "fill": "rgba(255, 255, 255, 0.85)",
             "border": "rgba(0, 0, 0, 0.125)",
@@ -227,7 +229,8 @@
           "panel": 14,
           "dialog": 20,
           "composer": 20,
-          "pill": 999
+          "pill": 999,
+          "bubble": 20
         },
         "control": {
           "row": 32,
@@ -332,7 +335,76 @@
           "density": 1,
           "fontScale": 1,
           "shadowK": 1,
-          "lineA": 1
+          "lineA": 1,
+          "botTint": true
+        },
+        "bots": {
+          "white": {
+            "body": "#ffffff",
+            "bubble": "#2c6be7",
+            "onBubble": "#fcfcfc",
+            "eye": "#151619"
+          },
+          "violet": {
+            "body": "#a97efe",
+            "bubble": "#a67bfb",
+            "onBubble": "#ffffff",
+            "eye": "#feffff"
+          },
+          "green": {
+            "body": "#00c972",
+            "bubble": "#00a954",
+            "onBubble": "#ffffff",
+            "eye": "#151619"
+          },
+          "orange": {
+            "body": "#ff781c",
+            "bubble": "#f16b00",
+            "onBubble": "#ffffff",
+            "eye": "#feffff"
+          },
+          "cyan": {
+            "body": "#1cc3b0",
+            "bubble": "#00a694",
+            "onBubble": "#ffffff",
+            "eye": "#151619"
+          },
+          "blue": {
+            "body": "#2a92fe",
+            "bubble": "#2a92fe",
+            "onBubble": "#ffffff",
+            "eye": "#feffff"
+          },
+          "yellow": {
+            "body": "#ffaf38",
+            "bubble": "#d08300",
+            "onBubble": "#ffffff",
+            "eye": "#151619"
+          },
+          "brown": {
+            "body": "#a27952",
+            "bubble": "#a27952",
+            "onBubble": "#ffffff",
+            "eye": "#feffff"
+          },
+          "red": {
+            "body": "#ff3e51",
+            "bubble": "#ff3e51",
+            "onBubble": "#ffffff",
+            "eye": "#feffff"
+          },
+          "magenta": {
+            "body": "#ff5eb1",
+            "bubble": "#f857ab",
+            "onBubble": "#ffffff",
+            "eye": "#feffff"
+          },
+          "gray": {
+            "body": "#94a3b8",
+            "bubble": "#8594a8",
+            "onBubble": "#ffffff",
+            "eye": "#feffff"
+          }
         }
       },
       "mono": {
@@ -382,6 +454,8 @@
           },
           "userFill": "#161616",
           "userInk": "#ffffff",
+          "bubbleInFill": "#f2f2f2",
+          "bubbleInRing": "rgba(22, 22, 22, 0.1105)",
           "glass": {
             "fill": "rgba(255, 255, 255, 0.85)",
             "border": "rgba(0, 0, 0, 0.125)",
@@ -525,7 +599,8 @@
           "panel": 6,
           "dialog": 10,
           "composer": 8,
-          "pill": 999
+          "pill": 999,
+          "bubble": 8
         },
         "control": {
           "row": 29,
@@ -630,7 +705,76 @@
           "density": 0.92,
           "fontScale": 0.96,
           "shadowK": 0.3,
-          "lineA": 1.3
+          "lineA": 1.3,
+          "botTint": false
+        },
+        "bots": {
+          "white": {
+            "body": "#ffffff",
+            "bubble": "#161616",
+            "onBubble": "#ffffff",
+            "eye": "#161616"
+          },
+          "violet": {
+            "body": "#a97efe",
+            "bubble": "#a67bfb",
+            "onBubble": "#ffffff",
+            "eye": "#ffffff"
+          },
+          "green": {
+            "body": "#00c972",
+            "bubble": "#00a954",
+            "onBubble": "#ffffff",
+            "eye": "#161616"
+          },
+          "orange": {
+            "body": "#ff781c",
+            "bubble": "#f16b00",
+            "onBubble": "#ffffff",
+            "eye": "#ffffff"
+          },
+          "cyan": {
+            "body": "#1cc3b0",
+            "bubble": "#00a694",
+            "onBubble": "#ffffff",
+            "eye": "#161616"
+          },
+          "blue": {
+            "body": "#2a92fe",
+            "bubble": "#2a92fe",
+            "onBubble": "#ffffff",
+            "eye": "#ffffff"
+          },
+          "yellow": {
+            "body": "#ffaf38",
+            "bubble": "#d08300",
+            "onBubble": "#ffffff",
+            "eye": "#161616"
+          },
+          "brown": {
+            "body": "#a27952",
+            "bubble": "#a27952",
+            "onBubble": "#ffffff",
+            "eye": "#ffffff"
+          },
+          "red": {
+            "body": "#ff3e51",
+            "bubble": "#ff3e51",
+            "onBubble": "#ffffff",
+            "eye": "#ffffff"
+          },
+          "magenta": {
+            "body": "#ff5eb1",
+            "bubble": "#f857ab",
+            "onBubble": "#ffffff",
+            "eye": "#ffffff"
+          },
+          "gray": {
+            "body": "#94a3b8",
+            "bubble": "#8594a8",
+            "onBubble": "#ffffff",
+            "eye": "#ffffff"
+          }
         }
       }
     },
@@ -682,6 +826,8 @@
           },
           "userFill": "#68a1ff",
           "userInk": "#090d16",
+          "bubbleInFill": "#252629",
+          "bubbleInRing": "transparent",
           "glass": {
             "fill": "rgba(34, 36, 39, 0.91)",
             "border": "rgba(255, 255, 255, 0.11)",
@@ -825,7 +971,8 @@
           "panel": 14,
           "dialog": 20,
           "composer": 20,
-          "pill": 999
+          "pill": 999,
+          "bubble": 20
         },
         "control": {
           "row": 32,
@@ -930,7 +1077,76 @@
           "density": 1,
           "fontScale": 1,
           "shadowK": 1,
-          "lineA": 1
+          "lineA": 1,
+          "botTint": true
+        },
+        "bots": {
+          "white": {
+            "body": "#ffffff",
+            "bubble": "#68a1ff",
+            "onBubble": "#090d16",
+            "eye": "#101114"
+          },
+          "violet": {
+            "body": "#a97efe",
+            "bubble": "#a67bfb",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "green": {
+            "body": "#00c972",
+            "bubble": "#00a954",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "orange": {
+            "body": "#ff781c",
+            "bubble": "#f16b00",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "cyan": {
+            "body": "#1cc3b0",
+            "bubble": "#00a694",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "blue": {
+            "body": "#2a92fe",
+            "bubble": "#2a92fe",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "yellow": {
+            "body": "#ffaf38",
+            "bubble": "#d08300",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "brown": {
+            "body": "#a27952",
+            "bubble": "#a27952",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "red": {
+            "body": "#ff3e51",
+            "bubble": "#ff3e51",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "magenta": {
+            "body": "#ff5eb1",
+            "bubble": "#f857ab",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          },
+          "gray": {
+            "body": "#94a3b8",
+            "bubble": "#8594a8",
+            "onBubble": "#ffffff",
+            "eye": "#101114"
+          }
         }
       },
       "mono": {
@@ -980,6 +1196,8 @@
           },
           "userFill": "#f3f3f3",
           "userInk": "#111111",
+          "bubbleInFill": "#0b0b0b",
+          "bubbleInRing": "rgba(255, 255, 255, 0.104)",
           "glass": {
             "fill": "rgba(36, 36, 36, 0.91)",
             "border": "rgba(255, 255, 255, 0.11)",
@@ -1123,7 +1341,8 @@
           "panel": 6,
           "dialog": 10,
           "composer": 8,
-          "pill": 999
+          "pill": 999,
+          "bubble": 8
         },
         "control": {
           "row": 29,
@@ -1228,7 +1447,76 @@
           "density": 0.92,
           "fontScale": 0.96,
           "shadowK": 0.3,
-          "lineA": 1.3
+          "lineA": 1.3,
+          "botTint": false
+        },
+        "bots": {
+          "white": {
+            "body": "#ffffff",
+            "bubble": "#f3f3f3",
+            "onBubble": "#111111",
+            "eye": "#111111"
+          },
+          "violet": {
+            "body": "#a97efe",
+            "bubble": "#a67bfb",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "green": {
+            "body": "#00c972",
+            "bubble": "#00a954",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "orange": {
+            "body": "#ff781c",
+            "bubble": "#f16b00",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "cyan": {
+            "body": "#1cc3b0",
+            "bubble": "#00a694",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "blue": {
+            "body": "#2a92fe",
+            "bubble": "#2a92fe",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "yellow": {
+            "body": "#ffaf38",
+            "bubble": "#d08300",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "brown": {
+            "body": "#a27952",
+            "bubble": "#a27952",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "red": {
+            "body": "#ff3e51",
+            "bubble": "#ff3e51",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "magenta": {
+            "body": "#ff5eb1",
+            "bubble": "#f857ab",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          },
+          "gray": {
+            "body": "#94a3b8",
+            "bubble": "#8594a8",
+            "onBubble": "#ffffff",
+            "eye": "#111111"
+          }
         }
       }
     }

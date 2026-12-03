@@ -89,6 +89,11 @@ export function toolInfo(name: string, translate: ProcessTranslator = processT):
   return { label: translate("tool.generic"), running: translate("tool.genericRunning"), kind: "tool", known: false };
 }
 
+/** The finished-label key of one of Ochi's own tools; MCP and unknown tools have none. */
+export function toolLabelKey(name: string): ProcessMessageKey | undefined {
+  return ownTool(name)?.label;
+}
+
 export function toolFamily(name: string): ToolFamily {
   return ownTool(name)?.kind ?? "tool";
 }
