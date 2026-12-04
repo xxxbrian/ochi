@@ -1,0 +1,73 @@
+/* Bot and group avatars. Adapted from Rakazo (https://github.com/elie222/rakazo, Apache-2.0),
+   packages/ui-web/src/styles.css (mascot avatar motion). Colours are tokens; motion honours reduced motion. */
+.bav { position: relative; display: inline-grid; place-items: center; flex: none; width: var(--bav-size); height: var(--bav-size); }
+.bav-figure { display: grid; place-items: center; width: 100%; height: 100%; }
+.bav-svg { display: block; overflow: visible; flex: none; }
+/* The white body would vanish on a light page: a hairline-weight shadow keeps every silhouette legible. */
+.bav-body {
+    fill: var(--av-body);
+    filter: drop-shadow(0 0 0.6px rgb(var(--shadow-rgb) / 0.42)) drop-shadow(0 2px 3px rgb(var(--shadow-rgb) / 0.12));
+}
+.bav-eyes { fill: var(--av-eye); transform-box: view-box; transform-origin: 114.27px 106.27px; }
+
+/* Resting blink (Rakazo RESTING_BLINK: 100 ms to shut, 220 ms to open). */
+.bav-figure[data-blink] .bav-eyes { animation: bav-blink 320ms linear both; }
+@keyframes bav-blink {
+    0% { transform: scaleY(1); animation-timing-function: cubic-bezier(0.4, 0, 1, 1); }
+    31% { transform: scaleY(0.08); animation-timing-function: cubic-bezier(0, 0, 0.2, 1); }
+    100% { transform: scaleY(1); }
+}
+
+/* Busy face: the eyes look around (Rakazo eye loops) and the body bobs a pixel. */
+.bav[data-busy] .bav-figure { animation: bav-bob 1.8s ease-in-out infinite; }
+.bav[data-busy][data-pattern="0"] .bav-eyes { animation: bav-eyes-0 6.6s ease-in-out infinite; }
+.bav[data-busy][data-pattern="1"] .bav-eyes { animation: bav-eyes-1 7.2s ease-in-out -1.4s infinite; }
+.bav[data-busy][data-pattern="2"] .bav-eyes { animation: bav-eyes-2 6.1s ease-in-out -3.2s infinite; }
+.bav[data-busy][data-pattern="3"] .bav-eyes { animation: bav-eyes-3 7.8s ease-in-out -2.1s infinite; }
+@keyframes bav-bob { 0%, 100% { translate: 0 0.5px; } 50% { translate: 0 -1px; } }
+@keyframes bav-eyes-0 {
+    0%, 100% { transform: translate(-9%, 1%) scaleY(0.94); } 18% { transform: translate(9%, -2%) scaleY(1.04); }
+    34% { transform: translate(0, -8%) scale(1.08); } 48% { transform: scale(1.12, 0.82); } 51% { transform: scale(1.05, 0.08); }
+    54% { transform: scale(1.12, 0.9); } 72% { transform: translate(-5%, 7%) scaleY(0.9); } 86% { transform: translate(7%, 3%); }
+}
+@keyframes bav-eyes-1 {
+    0%, 100% { transform: translate(0, -8%) scale(1.06); } 16% { transform: translate(8%, 2%); } 31% { transform: translate(0, 8%) scaleY(0.9); }
+    46% { transform: translate(-8%, 2%); } 61% { transform: scale(0.88, 1.1); } 76% { transform: translateY(-7%) scaleY(1.08); }
+    88% { transform: translateY(6%) scale(1.08, 0.86); }
+}
+@keyframes bav-eyes-2 {
+    0%, 100% { transform: scale(0.9, 1.08); } 20% { transform: scale(1.14, 0.84); } 24% { transform: scale(1.08, 0.08); }
+    28% { transform: scale(1.02); } 45% { transform: translate(-9%, -3%) scaleY(0.94); } 62% { transform: translate(9%, 2%) scaleY(1.05); }
+    80% { transform: translate(0, -8%) scale(1.06); }
+}
+@keyframes bav-eyes-3 {
+    0%, 100% { transform: translateY(7%) scaleY(0.9); } 14% { transform: translateY(-9%) scaleY(1.08); } 30% { transform: translate(8%, -2%); }
+    47% { transform: translate(-8%, 3%) scaleY(0.94); } 63% { transform: scale(1.12, 0.82); } 78% { transform: translate(0, -7%) scale(0.9, 1.08); }
+    91% { transform: translate(0, 5%) scale(1.06, 0.9); }
+}
+
+/* Waiting for the user: a dot at the avatar's top end, ringed in the surface colour it sits on. */
+.bav-dot {
+    position: absolute; top: -1px; inset-inline-end: -2px; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 0 2px var(--bav-ring, var(--canvas));
+    animation: bav-dot-in var(--dur-3) var(--ease-spring) both;
+}
+@keyframes bav-dot-in { from { scale: 0; } to { scale: 1; } }
+
+.gav { position: relative; display: inline-block; flex: none; }
+.gav-slot { position: absolute; display: grid; place-items: center; filter: drop-shadow(0 1px 1.5px rgb(var(--shadow-rgb) / 0.28)); }
+.gav-slot[data-x="start"] { inset-inline-start: 0; }
+.gav-slot[data-x="end"] { inset-inline-end: 0; }
+.gav-slot[data-x="center"] { inset-inline-start: var(--gav-center); }
+.gav-slot[data-y="start"] { top: 0; }
+.gav-slot[data-y="end"] { bottom: 0; }
+.gav-more {
+    position: absolute; z-index: 3; inset-inline-end: 0; bottom: 0; display: grid; place-items: center; border-radius: 50%;
+    background: var(--raised); color: var(--ink-2); font-weight: 600; box-shadow: 0 0 0 1px var(--line-strong), var(--sh-1);
+    font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
+}
+.gav-empty { position: absolute; inset: 0; border-radius: 50%; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+
+@media (prefers-reduced-motion: reduce) {
+    .bav-figure, .bav-eyes, .bav[data-busy] .bav-figure, .bav[data-busy] .bav-eyes, .bav-dot { animation: none !important; }
+}

@@ -2993,5 +2993,70 @@
     "en": "Could not load speech settings",
     "zh-CN": "未能加载语音设置",
     "zh-TW": "無法載入語音設定"
+  },
+  "botsSettings": {
+    "en": "Bots",
+    "zh-CN": "Bot",
+    "zh-TW": "Bot"
+  },
+  "botsSettingsDesc": {
+    "en": "Applies to every account's Bots, group chats, peer requests and routines. Ordinary Sessions keep each person's own model choice.",
+    "zh-CN": "适用于所有账户的 Bot、群聊、Bot 间请求和例程。普通会话仍由用户自行选择模型。",
+    "zh-TW": "適用於所有帳戶的 Bot、群組、Bot 間請求和例行任務。一般對話仍由使用者自行選擇模型。"
+  },
+  "botModel": {
+    "en": "Model",
+    "zh-CN": "模型",
+    "zh-TW": "模型"
+  },
+  "botModelDefault": {
+    "en": "Default chat model ({name})",
+    "zh-CN": "默认聊天模型（{name}）",
+    "zh-TW": "預設聊天模型（{name}）"
+  },
+  "botModelDefaultNone": {
+    "en": "Default chat model",
+    "zh-CN": "默认聊天模型",
+    "zh-TW": "預設聊天模型"
+  },
+  "botModelHint": {
+    "en": "A Bot run takes this choice when it starts. Runs already in progress keep the model they started with.",
+    "zh-CN": "Bot 任务开始时采用此设置；已开始的任务继续使用原来的模型。",
+    "zh-TW": "Bot 任務開始時採用此設定；已開始的任務繼續使用原來的模型。"
+  },
+  "botEffort": {
+    "en": "Reasoning effort",
+    "zh-CN": "推理强度",
+    "zh-TW": "推理強度"
+  },
+  "botEffortDefault": {
+    "en": "Model default",
+    "zh-CN": "模型默认",
+    "zh-TW": "模型預設"
+  },
+  "botProcess": {
+    "en": "Show processing steps",
+    "zh-CN": "显示处理过程",
+    "zh-TW": "顯示處理過程"
+  },
+  "botProcessHint": {
+    "en": "Shows Bot tool calls, steps and reasoning in chats. When off, people still see answers, working status, approvals, questions, Computer takeover, Bot requests and replies, routine results and errors. Runs keep recording every step for replay and diagnostics.",
+    "zh-CN": "在聊天中显示 Bot 的工具调用、步骤和推理。关闭后仍显示回答、工作状态、审批、提问、电脑接管、Bot 间请求与回复、例程结果和错误。任务仍完整记录每一步，供回放与诊断。",
+    "zh-TW": "在對話中顯示 Bot 的工具呼叫、步驟和推理。關閉後仍顯示回答、工作狀態、核准、提問、電腦接管、Bot 間請求與回覆、例行任務結果和錯誤。任務仍完整記錄每一步，供重播與診斷。"
+  },
+  "botProcessShown": {
+    "en": "Bot processing steps are shown",
+    "zh-CN": "已显示 Bot 处理过程",
+    "zh-TW": "已顯示 Bot 處理過程"
+  },
+  "botProcessHidden": {
+    "en": "Bot processing steps are hidden",
+    "zh-CN": "已隐藏 Bot 处理过程",
+    "zh-TW": "已隱藏 Bot 處理過程"
+  },
+  "botModelUnavailable": {
+    "en": "{name} · unavailable",
+    "zh-CN": "{name} · 不可用",
+    "zh-TW": "{name} · 無法使用"
   }
 }

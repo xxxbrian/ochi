@@ -13,6 +13,6 @@ const nativeComputer = window.location.pathname === '/native/computer'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {nativeComputer ? <ComputerPanel standalone onClose={() => window.history.back()} /> : <App />}
+    {nativeComputer ? <ComputerPanel standalone sessionId={new URLSearchParams(window.location.search).get('session_id') ?? undefined} onClose={() => window.history.back()} /> : <App />}
   </React.StrictMode>,
 )

@@ -1,5 +1,5 @@
 import { t, useI18n } from "../lib/i18n";
-import { Check, ChevronRight, CircleAlert, Hourglass, Square } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Clock, Hourglass, Square } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ProcessEntry, RunStatus, WaitingInput } from "../lib/types";
 import { groupProcessEntries, stepFamilies, type ToolFamily } from "../lib/processTimeline";
@@ -33,10 +33,10 @@ function RollingLabel({ id, shimmer, children }: { id: string; shimmer: boolean;
   );
 }
 
-function Indicator({ state }: { state: HeaderState }) {
+function Indicator({ state, expired }: { state: HeaderState; expired: boolean }) {
   if (state === "done") return <span className="ind ind-done"><Check className="ic" /></span>;
   if (state === "failed") return <span className="ind ind-bad"><CircleAlert className="ic" /></span>;
-  if (state === "stopped") return <span className="ind ind-stop"><Square className="ic" /></span>;
+  if (state === "stopped") return <span className="ind ind-stop">{expired ? <Clock className="ic" /> : <Square className="ic" />}</span>;
   if (state === "waiting") return <span className="ind ind-wait"><Hourglass className="ic" /></span>;
   return <span className="ind"><RunningBars count={4} /></span>;
 }
@@ -73,6 +73,8 @@ export type ProcessProps = {
   status?: RunStatus;
   waitingKind?: WaitingInput["kind"];
   resource?: string;
+  // A cancelled run whose wait expired reads as expired, not stopped.
+  expired?: boolean;
   error?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -91,7 +93,7 @@ export type ProcessProps = {
 };
 
 export const ProcessTimeline = memo(function ProcessTimeline({
-  timeline, active, status, waitingKind, resource, error, createdAt, updatedAt, expanded, onExpandedChange, renderBody, onAutoCollapse, clock: sharedClock, headerEntries, blockId,
+  timeline, active, status, waitingKind, resource, expired = false, error, createdAt, updatedAt, expanded, onExpandedChange, renderBody, onAutoCollapse, clock: sharedClock, headerEntries, blockId,
 }: ProcessProps) {
   useI18n();
   const ownClock = useEntryClock(timeline);
@@ -99,7 +101,7 @@ export const ProcessTimeline = memo(function ProcessTimeline({
   const rows = useMemo(() => groupProcessEntries(timeline.filter((entry) => entry.kind === "tool" ? Boolean(entry.step) : Boolean((entry.reasoning?.text ?? entry.text)?.trim()))), [timeline]);
   const hasRows = rows.length > 0 || Boolean(error);
   const durationMs = processElapsedMilliseconds(createdAt, updatedAt, false, 0);
-  const header = useMemo(() => describeHeader({ status, active, entries: headerEntries ?? timeline, waitingKind, resource, durationMs }), [status, active, timeline, headerEntries, waitingKind, resource, durationMs]);
+  const header = useMemo(() => describeHeader({ status, active, entries: headerEntries ?? timeline, waitingKind, resource, durationMs, expired }), [status, active, timeline, headerEntries, waitingKind, resource, durationMs, expired]);
   const [localTouched, setLocalTouched] = useState<boolean | undefined>(undefined);
   const touched = expanded ?? localTouched;
   const peek = active && touched !== true;
@@ -124,7 +126,7 @@ export const ProcessTimeline = memo(function ProcessTimeline({
   const lastIndex = rows.length - 1;
 
   const label = <>
-    <Indicator state={header.state} />
+    <Indicator state={header.state} expired={expired} />
     <RollingLabel id={header.id} shimmer={shimmer}>
       <span className="lbl-main">{header.label}</span>
       {header.sub ? <span className={`lbl-sub${header.mono ? " mono" : ""}`}>{header.sub}</span> : null}

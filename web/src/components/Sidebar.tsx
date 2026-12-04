@@ -1,4 +1,7 @@
 import { t, useI18n } from "../lib/i18n";
+import { Bot as BotIcon } from "lucide-react";
+import type { Bot, BotGroup } from "../../../shared/contracts";
+import { SidebarBots } from "./bots/SidebarBots";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import {
@@ -38,6 +41,15 @@ export const modKey = isMac ? "⌘" : "Ctrl";
 
 type Props = {
   sessions: Session[];
+  bots: Bot[];
+  groups: BotGroup[];
+  /** The open Bot or group chat. */
+  selectedBot?: string;
+  botsActive: boolean;
+  onBots: () => void;
+  onSelectBot: (id: string) => void;
+  onSelectGroup: (id: string) => void;
+  onCreateBot: () => void;
   selectedId: string | null;
   user: User;
   /** Expanded, or collapsed to the icon rail (desktop) / hidden drawer (compact). */
@@ -163,13 +175,13 @@ function ResizeHandle({ onDragging }: { onDragging: (value: boolean) => void }) 
   );
 }
 
-const NAV_ORDER = ["new", "search", "projects", "computer", "tasks"] as const;
+const NAV_ORDER = ["new", "search", "bots", "projects", "computer", "tasks"] as const;
 
 export function Sidebar(props: Props) {
   const {
     sessions, selectedId, user, expanded, compact, disabled, onToggle, onPin, onCreate, onSelect, onRename, onDelete, onLogout,
     onSettings, onAdmin, onComputer, newActive, computerActive, onSchedules, onProjects, projectsActive, tasksActive, moreAvailable, moreLoading, onLoadMore,
-    searchOpen, onSearchOpenChange, searchCommands,
+    searchOpen, onSearchOpenChange, searchCommands, bots, groups: botGroups, selectedBot, botsActive, onBots, onSelectBot, onSelectGroup, onCreateBot,
   } = props;
   useI18n();
   const rail = !compact && !expanded;
@@ -180,7 +192,7 @@ export function Sidebar(props: Props) {
     const stored = storedWidth();
     if (stored) aside.current?.closest<HTMLElement>(".app-shell")?.style.setProperty("--sidebar-w", `${stored}px`);
   }, []);
-  const navActive = searchOpen ? "search" : computerActive ? "computer" : projectsActive ? "projects" : tasksActive ? "tasks" : newActive ? "new" : null;
+  const navActive = searchOpen ? "search" : computerActive ? "computer" : botsActive ? "bots" : projectsActive ? "projects" : tasksActive ? "tasks" : newActive ? "new" : null;
   const [renaming, setRenaming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Session | null>(null);
   const [saving, setSaving] = useState(false);
@@ -288,6 +300,9 @@ export function Sidebar(props: Props) {
             <button className="sb-link" data-active={navActive === "search" || undefined} onClick={() => onSearchOpenChange(true)} title={rail ? t("search.conversations") : undefined}>
               <Search className="ic" /><span>{t("sidebar.search")}</span><kbd aria-hidden="true">{modKey}K</kbd>
             </button>
+            <button className="sb-link" data-active={navActive === "bots" || undefined} onClick={onBots} title={rail ? t("bot.title") : undefined}>
+              <BotIcon className="ic" /><span>{t("bot.title")}</span>
+            </button>
             <button className="sb-link" data-active={navActive === "projects" || undefined} onClick={onProjects} title={rail ? t("projects.title") : undefined}>
               <Folder className="ic" /><span>{t("projects.title")}</span>
             </button>
@@ -299,6 +314,8 @@ export function Sidebar(props: Props) {
             </button>
           </nav>
           <nav className="sb-scroll" aria-label={t("chat.conversations")} inert={rail ? true : undefined}>
+            <SidebarBots bots={bots} groups={botGroups} selected={selectedBot} onOpenBot={onSelectBot} onOpenGroup={onSelectGroup}
+              onCreate={onCreateBot} onAll={onBots} />
             {pinnedSessions.length > 0 && (
               <section aria-label={t("sidebar.pinned")}>
                 <div className="sb-label"><Pin className="ic" style={{ width: 11, height: 11 }} />{t("sidebar.pinned")}</div>

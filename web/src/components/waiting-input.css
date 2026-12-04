@@ -1,13 +1,69 @@
-/* Questions Ochi asks mid-run (Design Lab "ask" card): options, free text, resolved answer. */
-.ask-card { margin: var(--pad-3) 0 var(--pad-5); padding: 14px; border-radius: var(--r-lg); background: var(--raised); box-shadow: 0 0 0 1px var(--line-strong), var(--sh-1); animation: rise var(--dur-3) var(--ease) both; }
-.ask-card .q { margin: 0; font-size: var(--fs-ui); font-weight: var(--weight-medium); line-height: 1.5; overflow-wrap: anywhere; }
-.ask-card .opts { display: grid; gap: 6px; margin: 10px 0; }
-.ask-card .opt { display: flex; flex-direction: column; text-align: left; padding: 8px 12px; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); transition: box-shadow var(--dur-2), background var(--dur-2), transform var(--dur-1); }
-.ask-card .opt b { font-weight: var(--weight-normal); overflow-wrap: anywhere; }
-.ask-card .opt:hover:not(:disabled) { background: var(--hover); }
-.ask-card .opt:active:not(:disabled) { transform: scale(0.99); }
-.ask-card .opt[aria-pressed="true"] { background: var(--accent-soft); box-shadow: 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-soft); }
-.ask-card .opt:disabled { opacity: 0.6; }
-.ask-card .free { display: flex; gap: 8px; }
-.ask-card .free .input { flex: 1; min-width: 0; }
-.ask-card .form-error { margin: 8px 0 0; }
+/* Waiting / approval cards (Rakazo 19 card style): one component for Sessions and Bots. A raised
+   bubble-radius card aligned with assistant bubbles; settled decisions collapse to one line. */
+.wait-card {
+    width: min(100%, 560px); margin: var(--pad-3) 0 var(--pad-4); padding: 14px 16px; border-radius: var(--radius-bubble);
+    background: var(--bubble-in-fill); box-shadow: var(--bubble-in-ring); filter: drop-shadow(0 1px 1.5px rgb(var(--shadow-rgb) / calc(0.08 * var(--shadow-k)))); color: var(--ink);
+    display: flex; flex-direction: column; gap: 10px; animation: rise var(--dur-3) var(--ease) both; overflow-wrap: anywhere;
+}
+.wc-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wc-title { font-weight: 550; font-size: var(--fs-ui); line-height: 1.4; min-width: 0; }
+.wc-mark { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent); }
+.wc-mark .ic { width: 13px; height: 13px; }
+.wc-renewed, .wc-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.45; }
+.wc-renewed { color: color-mix(in oklab, var(--warn) 75%, var(--ink)); }
+.wc-renewed .ic, .wc-note .ic { width: 14px; height: 14px; flex: none; margin-top: 2px; }
+.wc-reason { margin: 0; color: var(--ink-2); font-size: var(--fs-ui); line-height: 1.5; white-space: pre-wrap; }
+.wc-question { margin: 0; font-size: calc(var(--fs-ui) + 1px); line-height: 1.45; white-space: pre-wrap; }
+
+.wc-fields { margin: 0; display: grid; grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); column-gap: 14px; row-gap: 8px; font-size: var(--fs-ui); }
+.wc-field { display: contents; }
+.wc-field dt { color: var(--muted); font-size: var(--fs-sm); padding-top: 1px; }
+.wc-field dd { margin: 0; min-width: 0; white-space: pre-wrap; line-height: 1.45; }
+.wc-field dt:empty, .wc-field:not(:has(dt)) dd { grid-column: 1 / -1; }
+.wc-field dd[data-clamped] { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.wc-field dd code { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--ink-2); }
+.wc-empty { color: var(--subtle); }
+.wc-more { grid-column: 2; justify-self: start; margin-top: -4px; font-size: var(--fs-xs); color: var(--muted); }
+.wc-more:hover { color: var(--ink); }
+.wc-raw-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--muted); }
+.wc-raw-toggle:hover { color: var(--ink-2); }
+.wc-raw-toggle .ic { width: 13px; height: 13px; transition: rotate var(--dur-2) var(--ease); }
+.wc-raw-toggle[aria-expanded="true"] .ic { rotate: 90deg; }
+.wc-raw pre {
+    margin: 8px 0 0; padding: 10px 12px; max-height: 240px; overflow: auto; border-radius: var(--r-md); background: var(--sunken); box-shadow: inset 0 0 0 1px var(--line);
+    font: var(--fs-xs)/1.5 var(--font-mono); color: var(--ink-2); white-space: pre-wrap;
+}
+.wc-caps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.wc-caps li { display: grid; grid-template-columns: 16px max-content minmax(0, 1fr); align-items: baseline; gap: 8px; font-size: var(--fs-sm); }
+.wc-caps .ic { width: 14px; height: 14px; color: var(--muted); align-self: center; }
+.wc-caps span { color: var(--muted); }
+.wc-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+.wc-actions .btn.primary, .wc-actions .btn.secondary { border-radius: var(--radius-bubble); }
+.wc-actions .btn.ghost { border-radius: var(--radius-bubble); box-shadow: inset 0 0 0 1px var(--line-strong); }
+
+/* question options: Rakazo A/B/C/D rows */
+.wc-options { display: flex; flex-direction: column; gap: 4px; margin: 0 -8px; }
+.wc-option {
+    display: flex; align-items: center; gap: 14px; min-height: calc(46px * var(--density)); padding: 6px 8px; border-radius: var(--r-lg); text-align: start;
+    font-size: calc(var(--fs-ui) + 1px); transition: background var(--dur-1), transform var(--dur-1) var(--ease);
+}
+.wc-option:hover:not(:disabled) { background: var(--hover); }
+.wc-option:active:not(:disabled) { transform: scale(0.99); }
+.wc-option:disabled { opacity: 0.6; }
+.wc-letter {
+    width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: var(--r-md);
+    box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
+}
+.wc-option:hover .wc-letter { color: var(--ink); }
+.wc-free { display: flex; gap: 8px; }
+.wc-free .input { flex: 1; min-width: 0; }
+
+/* settled */
+.wc-settled {
+    display: flex; width: fit-content; align-items: center; gap: 6px; margin: 8px 0 4px; padding: 4px 10px; border-radius: var(--radius-bubble);
+    font-size: var(--fs-sm); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); animation: fade var(--dur-2) both;
+}
+.wc-settled .ic { width: 13px; height: 13px; }
+.wc-settled[data-kind="approved"] .ic, .wc-settled[data-kind^="allowed"] .ic, .wc-settled[data-kind="continued"] .ic, .wc-settled[data-kind="answered"] .ic { color: var(--success); }
+.wc-settled[data-kind="denied"] .ic, .wc-settled[data-kind="stopped"] .ic { color: var(--danger); }
+@media (prefers-reduced-motion: reduce) { .wait-card, .wc-settled { animation: none; } }

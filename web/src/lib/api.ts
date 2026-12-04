@@ -1,4 +1,6 @@
 import { getLocale, t } from "./i18n";
+import { createBotAPI } from "../../../shared/bots";
+import type { RunOptions } from "../../../shared/contracts";
 import { translateError } from "../../../shared/i18n/errors";
 import type { MessageParams } from "../../../shared/i18n";
 import { speechOutputMediaTypes } from "../../../shared/speech";
@@ -153,6 +155,8 @@ function recordingBody(file: File, target?: Pick<SpeechSettings["dictation"], "p
   return body;
 }
 
+export const botsApi = createBotAPI(request);
+
 export const api = {
   clientReleases: (signal?: AbortSignal) =>
     request<ClientReleases>("/api/client-releases", { signal }, { quiet: true }),
@@ -212,16 +216,7 @@ export const api = {
   startRun: (
     sessionId: string,
     message: string,
-    options: {
-      model_id?: string;
-      effort?: string;
-      attachment_ids?: string[];
-      edit_message_id?: string;
-      retry_run_id?: string;
-      stop_current?: boolean;
-      budget_tokens?: number;
-      reasoning_enabled?: boolean;
-    } = {},
+    options: RunOptions = {},
   ) =>
     request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/runs`, {
       method: "POST",
@@ -272,10 +267,10 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
-  resumeRun: (runId: string, answer: string) =>
+  resumeRun: (runId: string, answer: string, checkpoint_id?: string) =>
     request<Snapshot>(`/api/runs/${encodeURIComponent(runId)}/resume`, {
       method: "POST",
-      body: JSON.stringify({ answer }),
+      body: JSON.stringify({ answer, checkpoint_id }),
     }),
   upload: (file: File, signal?: AbortSignal) => {
     const body = new FormData();
@@ -283,14 +278,17 @@ export const api = {
     return request<Artifact>("/api/files", { method: "POST", body, signal });
   },
   files: (signal?: AbortSignal) => request<Artifact[]>("/api/files", { signal }),
-  computerState: () => request<ComputerState>("/api/computer/state"),
+  computerState: (sessionId?: string) => request<ComputerState>(
+    `/api/computer/state${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`,
+  ),
   computerControl: (
     enabled: boolean,
     signal?: AbortSignal,
+    session_id?: string,
   ) =>
     request<ComputerState>("/api/computer/control", {
       method: "POST",
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify({ enabled, session_id }),
       signal,
     }),
   desktopUrl: (path: string) => {

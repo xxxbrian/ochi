@@ -244,14 +244,15 @@ test('global request pagination stays scoped and clear waits for explicit confir
   h.unmount();
 });
 
-function settingsHarness(saveSettings, settings = { debug_mode: false, system_prompt: 'Saved prompt', max_tool_rounds: 40 }) {
+function settingsHarness(saveSettings, settings = { debug_mode: false, system_prompt: 'Saved prompt', max_tool_rounds: 40 }, models = []) {
   return hookHarness('src/pages/admin/SystemPages.tsx', 'SystemPage', {
-    '../../lib/api': { adminApi: { settings: async () => settings, models: async () => [], saveSettings } },
+    '../../lib/api': { adminApi: { settings: async () => settings, models: async () => models, saveSettings } },
     '../../components/Modal': { Modal: 'Modal' }, '../../components/ui/Select': { SelectField: 'SelectField' },
     '../../lib/router': { statusLabel: (status) => status },
     './ui': uiStub, './CopyButton': { CopyButton: 'CopyButton' }, '../../components/ui/Menu': { ActionMenu: 'ActionMenu', MenuAction: 'MenuAction' }, './Fields': { ErrorNotice: 'ErrorNotice', Field: 'Field', Toggle: 'Toggle' },
     '../../components/ProcessSteps': { StepList: 'StepList' }, '../../components/FileCards': { FileCards: 'FileCards' },
     './RequestDiagnostics': { RequestDiagnostics: 'RequestDiagnostics' },
+    '../../lib/reasoningLabels': { effortLabel: (value) => `effort:${value}` },
     './UpdateCard': { UpdateCard: 'UpdateCard' },
     './ClientReleasesCard': { ClientReleasesCard: 'ClientReleasesCard' },
   });
@@ -300,5 +301,59 @@ test('a failed immediate Debug patch keeps the confirmed value and exposes a ret
   assert.equal(debugToggle(h).props.value, false);
   assert.equal(debugToggle(h).props.disabled, false);
   assert.equal(h.nodes().find((node) => node.type === 'ErrorNotice').props.error, 'Debug save failed');
+  h.unmount();
+});
+
+// The harness renders the administrator page in Simplified Chinese.
+const botProcessToggle = (harness) => harness.nodes().find((node) => node.type === 'Toggle' && node.props.title === '显示处理过程');
+const botField = (harness, title) => harness.nodes().find((node) => node.type === 'Field' && node.props.title === title);
+
+test('the Bot process policy saves immediately and the form never resubmits it', async () => {
+  const toggle = deferred(), general = deferred(), patches = [];
+  const h = settingsHarness((value) => { patches.push(plain(value)); return patches.length === 1 ? toggle.promise : general.promise; },
+    { debug_mode: false, bot_process_visible: false, bot_model_id: '', bot_effort: '', system_prompt: 'Saved prompt', max_tool_rounds: 40 });
+  await h.settle();
+  assert.equal(botProcessToggle(h).props.value, false, 'Bot processing steps start hidden');
+  h.nodes().find((node) => node.type === 'textarea').props.onChange({ target: { value: 'Unsaved prompt' } });
+  h.render();
+  botProcessToggle(h).props.onChange(true);
+  h.render();
+  assert.deepEqual(patches, [{ bot_process_visible: true }]);
+  assert.equal(botProcessToggle(h).props.disabled, true);
+  assert.ok(h.nodes().find((node) => node.type === 'AdminHeader').props.actions.props.disabled, 'general saves wait for the policy patch');
+  toggle.resolve({ debug_mode: false, bot_process_visible: true, system_prompt: 'Saved prompt', max_tool_rounds: 40 });
+  await h.settle();
+  assert.equal(botProcessToggle(h).props.value, true);
+  assert.equal(h.nodes().find((node) => node.type === 'textarea').props.value, 'Unsaved prompt');
+  settingsSubmit(h);
+  h.render();
+  assert.equal(Object.hasOwn(patches[1], 'bot_process_visible'), false);
+  general.resolve({ ...patches[1], bot_process_visible: true });
+  await h.settle();
+  h.unmount();
+});
+
+test('the Bot model offers published chat models and drops an effort the new model lacks', async () => {
+  const patches = [];
+  const models = [
+    { id: 'default', name: 'Default', provider_name: 'P', kind: 'chat', enabled: true, available: true, is_default: true, efforts: [] },
+    { id: 'deep', name: 'Deep', provider_name: 'P', kind: 'chat', enabled: true, available: true, effort_parameter: 'reasoning_effort', reasoning_kind: 'effort', efforts: ['low', 'high'] },
+    { id: 'off', name: 'Off', provider_name: 'P', kind: 'chat', enabled: false, available: true, efforts: [] },
+    { id: 'voice', name: 'Voice', provider_name: 'P', kind: 'embedding', enabled: true, available: true, efforts: [] },
+  ];
+  const h = settingsHarness(async (value) => { patches.push(plain(value)); return value; },
+    { debug_mode: false, bot_process_visible: false, bot_model_id: 'deep', bot_effort: 'high', system_prompt: '', max_tool_rounds: 40 }, models);
+  await h.settle();
+  const select = () => walk(botField(h, '模型').props.children).find((node) => node.type === 'SelectField');
+  assert.deepEqual(plain(select().props.options.map((option) => option.value)), ['', 'default', 'deep']);
+  assert.match(select().props.options[0].label, /Default/);
+  assert.equal(walk(botField(h, '推理强度').props.children).find((node) => node.type === 'SelectField').props.value, 'high');
+  select().props.onChange('default');
+  h.render();
+  assert.equal(botField(h, '推理强度'), undefined, 'a model without efforts hides the effort control');
+  settingsSubmit(h);
+  await h.settle();
+  assert.equal(patches.at(-1).bot_model_id, 'default');
+  assert.equal(patches.at(-1).bot_effort, '');
   h.unmount();
 });

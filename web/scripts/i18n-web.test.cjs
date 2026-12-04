@@ -21,6 +21,9 @@ function evaluate(source, imports = {}, globals = {}) {
     require(name) {
       if (name in imports) return imports[name];
       if (name === "./messages.process") return evaluate(read("src/lib/messages.process.ts"));
+      if (name === "../../../shared/i18n/bots") {
+        return sharedLoad(path.resolve(__dirname, "../../shared/i18n/bots.ts"));
+      }
       if (name === "../../../shared/i18n/process") {
         return evaluate(fs.readFileSync(path.resolve(__dirname, "../../shared/i18n/process.ts"), "utf8"), {
           "./index": createI18nHarness("en").runtime,
@@ -104,11 +107,13 @@ test("mounted Computer permission choices follow language changes without resett
         if (!(index in state)) state[index] = initial;
         return [state[index], (value) => { state[index] = value; }];
       },
+      useMemo: (callback) => callback(),
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "lucide-react": new Proxy({}, { get: (_, name) => String(name) }),
-    "../lib/computerAction": { permissionAnswerDecision: (value) => (value === "deny" ? "denied" : value === "allow_once" ? "once" : "conversation") },
-    "./ComputerSteps": { PermissionResult: () => null },
+    "../../../shared/botMessages": sharedLoad(path.resolve(__dirname, "../../shared/botMessages.ts")),
+    "../../../shared/botDecisions": sharedLoad(path.resolve(__dirname, "../../shared/botDecisions.ts")),
+    "./bots/BotAvatar": { BotAvatar: () => null },
     "./waiting-input.css": {},
   });
   const answers = [];
@@ -128,16 +133,13 @@ test("mounted Computer permission choices follow language changes without resett
     return node.type === "button" ? [node] : buttons(node.props?.children);
   };
   let actions = buttons(render());
-  assert.deepEqual(actions.map((button) => button.props.children), [
-    i18n.web.t("permission.deny"), i18n.web.t("permission.once"), i18n.web.t("permission.conversation"),
-  ]);
-  actions[1].props.onClick();
+  const labels = () => [i18n.web.t("bot.allowOnce"), i18n.web.t("bot.alwaysAllowChat"), i18n.web.t("bot.deny")];
+  assert.deepEqual(actions.map((button) => button.props.children), labels());
+  actions[0].props.onClick();
   assert.deepEqual(answers, [{ runId: "R", answer: "allow_once" }]);
   i18n.runtime.setLanguage("zh-TW");
   actions = buttons(render());
-  assert.deepEqual(actions.map((button) => button.props.children), [
-    i18n.web.t("permission.deny"), i18n.web.t("permission.once"), i18n.web.t("permission.conversation"),
-  ]);
+  assert.deepEqual(actions.map((button) => button.props.children), labels());
   assert.ok(actions.every((button) => button.props.disabled), "the existing pending answer stays pending");
   complete();
   await new Promise(setImmediate);

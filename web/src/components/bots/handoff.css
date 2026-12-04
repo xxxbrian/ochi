@@ -1,0 +1,40 @@
+/* Session → Bot handoff: suggestion card, context sheet and its preview popover. */
+.handoff-card {
+    position: relative; display: flex; align-items: flex-start; gap: 12px; width: min(100%, 560px); margin: 14px 0 8px; padding: 12px 40px 12px 14px;
+    border-radius: var(--radius-bubble); background: var(--bubble-in-fill); box-shadow: var(--bubble-in-ring); filter: drop-shadow(0 1px 1.5px rgb(var(--shadow-rgb) / calc(0.08 * var(--shadow-k))));
+    animation: mention-in var(--dur-2) var(--ease) both;
+}
+.handoff-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.handoff-card-title { margin: 2px 0 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-ui); line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
+.handoff-card-title b { font-weight: 550; }
+.handoff-card-title span { color: var(--muted); font-size: var(--fs-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.handoff-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.handoff-card-actions .btn { border-radius: var(--radius-bubble); }
+.handoff-here { color: var(--muted); }
+.handoff-dismiss { position: absolute; top: 8px; inset-inline-end: 8px; }
+
+.handoff-sheet .modal-footer { flex-wrap: wrap; }
+.handoff-count { margin-inline-end: auto; font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.handoff-intro { margin: 0 0 10px; font-size: var(--fs-sm); color: var(--muted); }
+.handoff-list { display: flex; flex-direction: column; gap: 6px; }
+.handoff-row { border-radius: var(--r-lg); background: var(--bubble-in-fill); box-shadow: var(--bubble-in-ring); transition: box-shadow var(--dur-1); }
+.handoff-row[data-on] { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.handoff-pick { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px 12px; text-align: start; border-radius: inherit; }
+.handoff-pick:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
+.handoff-pick .member-check { margin-top: 1px; }
+.handoff-row[data-on] .member-check { background: var(--ink); box-shadow: none; color: var(--canvas); }
+.handoff-pick-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.handoff-pick-text b { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.handoff-pick-text span { color: var(--ink-2); font-size: var(--fs-ui); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.handoff-files { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px 44px; }
+.handoff-file {
+    display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 26px; padding: 0 10px; border-radius: var(--radius-bubble);
+    font-size: var(--fs-sm); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.handoff-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.handoff-file .ic { width: 13px; height: 13px; flex: none; color: var(--muted); }
+.handoff-file[aria-pressed="true"] { background: var(--ink); color: var(--canvas); box-shadow: none; }
+.handoff-file[aria-pressed="true"] .ic { color: var(--canvas); }
+.handoff-preview { width: min(420px, calc(100vw - 32px)); max-height: 320px; padding: 8px; }
+.handoff-preview .handoff-quotes { padding-top: 0; }
+@media (prefers-reduced-motion: reduce) { .handoff-card { animation: none; } }

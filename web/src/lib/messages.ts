@@ -1,7 +1,9 @@
 import type { Messages } from "../../../shared/i18n";
+import { botMessages } from "../../../shared/i18n/bots";
 import { processMessages } from "./messages.process";
 
 export const messages = {
+  ...botMessages,
   "error.loadTemporary": {
     "en": "Unable to load right now",
     "zh-CN": "暂时无法加载",

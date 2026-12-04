@@ -95,9 +95,11 @@ function ScanMonitor({ size }: { size: number }) {
 export function ComputerPanel({
   onClose,
   standalone = false,
+  sessionId,
 }: {
   onClose: () => void;
   standalone?: boolean;
+  sessionId?: string;
 }) {
   useI18n();
   const [state, setState] = useState<ComputerState | null>(null);
@@ -213,7 +215,7 @@ export function ComputerPanel({
   const refreshState = useCallback(async () => {
     let value: ComputerState;
     try {
-      value = await api.computerState();
+      value = await api.computerState(sessionId);
     } catch (reason) {
       if (
         mounted.current &&
@@ -240,7 +242,7 @@ export function ComputerPanel({
       setRetry((current) => current + 1);
     }
     return value;
-  }, [disconnectClient]);
+  }, [disconnectClient, sessionId]);
   useEffect(() => {
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -338,9 +340,9 @@ export function ComputerPanel({
       mounted.current = false;
       controlRequest.current?.abort();
       if (stateRef.current?.control_enabled)
-        void api.computerControl(false).catch(() => undefined);
+        void api.computerControl(false, undefined, sessionId).catch(() => undefined);
     };
-  }, []);
+  }, [sessionId]);
   async function control() {
     if (busy) {
       controlRequest.current?.abort();
@@ -355,6 +357,7 @@ export function ComputerPanel({
       const value = await api.computerControl(
         !state?.control_enabled,
         controller.signal,
+        sessionId,
       );
       if (
         !mounted.current ||

@@ -198,3 +198,15 @@ test("thinking streams in a short box that follows new text, then settles into a
   const idle = ThinkingContent({ part: { id: "R", kind: "reasoning", text: "History" } });
   assert.doesNotMatch(idle.props.className, /\blive\b/);
 });
+
+test("header model: a cancelled run reads expired only when its wait expired", () => {
+  const stopped = headerOf({ status: "cancelled" });
+  const expired = headerOf({ status: "cancelled", expired: true });
+  assert.equal(stopped.state, "stopped");
+  assert.equal(expired.state, "stopped", "expiry keeps the settled, muted stop state");
+  assert.equal(expired.id, "expired", "the label rolls when a stop becomes known as expiry");
+  assert.match(stopped.label, /^已停止/);
+  assert.match(expired.label, /^已失效/);
+  assert.equal(headerOf({ status: "cancelled", expired: true, durationMs: null }).label, "已失效");
+  assert.equal(headerOf({ status: "completed", expired: true, entries: [] }).id, "done", "only a cancelled run can read expired");
+});

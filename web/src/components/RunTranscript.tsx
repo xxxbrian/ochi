@@ -1,6 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Clock, Hourglass, Square } from "lucide-react";
 import type { ProcessEntry, RunStatus, WaitingInput } from "../lib/types";
 import { userFacingRunError } from "../lib/api";
 import { isLiveRunStatus } from "../../../shared/conversation/events";
@@ -12,6 +12,8 @@ import {
 } from "../../../shared/conversation/transcriptPlan";
 import { blockTimeRange, useEntryClock } from "../lib/entryClock";
 import { ProcessTimeline } from "./ProcessTimeline";
+import { RunningBars } from "./ProcessSteps";
+import { describeWorkStatus } from "../lib/processHeader";
 import "./process.css";
 
 type Props = {
@@ -20,6 +22,8 @@ type Props = {
   status?: RunStatus;
   waitingKind?: WaitingInput["kind"];
   resource?: string;
+  /** A cancelled run whose wait expired (recorded decision) reads as expired, not stopped. */
+  expired?: boolean;
   error?: string;
   errorCode?: string;
   hasArtifacts?: boolean;
@@ -28,6 +32,8 @@ type Props = {
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
   renderBody: (text: string, id: string, streaming: boolean) => ReactNode;
+  /** Bot policy: answers, a status line and errors only; no steps, tool calls or reasoning. */
+  hideProcess?: boolean;
 };
 
 const reducedMotion = () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
@@ -37,10 +43,12 @@ function scrollParent(node: HTMLElement) {
   return node.closest<HTMLElement>(".scroller, .messages-scroll, .workspace-page-scroll");
 }
 
-export const RunTranscript = memo(function RunTranscript({ timeline, output, status, waitingKind, resource, error, errorCode, hasArtifacts = false, createdAt, updatedAt, expanded, onExpandedChange, renderBody }: Props) {
+export const RunTranscript = memo(function RunTranscript({ timeline, output, status, waitingKind, resource, expired = false, error, errorCode, hasArtifacts = false, createdAt, updatedAt, expanded, onExpandedChange, renderBody, hideProcess = false }: Props) {
   useI18n();
   const root = useRef<HTMLDivElement>(null);
-  const plan = useMemo(() => planTranscript(timeline, status, output), [timeline, status, output]);
+  const planned = useMemo(() => planTranscript(timeline, status, output), [timeline, status, output]);
+  const plan = useMemo(() => hideProcess ? { ...planned, folded: false, items: planned.items.filter((item) => item.kind === "prose") } : planned,
+    [planned, hideProcess]);
   const clock = useEntryClock(plan.work);
   const known = useRef(new Map<string, TranscriptItem>());
   const items = useMemo(() => stabiliseTranscript(plan.items, known.current), [plan.items]);
@@ -113,12 +121,13 @@ export const RunTranscript = memo(function RunTranscript({ timeline, output, sta
     // Blocks that an interim reply closed read as finished work; only the block carrying the run's end shows its failure or stop.
     const blockStatus = item.role === "settled" ? "completed" : status;
     return <ProcessTimeline timeline={item.entries} headerEntries={item.role === "tail" ? plan.ordered : undefined} blockId={item.key}
-      active={live && active} status={blockStatus} waitingKind={waitingKind} resource={resource}
+      active={live && active} status={blockStatus} waitingKind={waitingKind} resource={resource} expired={expired}
       {...(wholeRun ? { createdAt, updatedAt } : blockTimeRange(item.entries, clock))}
       clock={clock} expanded={own ? expanded : undefined} onExpandedChange={own ? onExpandedChange : undefined}
       renderBody={renderBody} onAutoCollapse={holdReading} />;
   };
 
+  const work = hideProcess ? describeWorkStatus({ status, waitingKind, resource, expired }) : null;
   return (
     <div className="run-transcript" ref={root}>
       {rendered.map(({ item, leaving }) => (
@@ -131,6 +140,13 @@ export const RunTranscript = memo(function RunTranscript({ timeline, output, sta
         </div>
       ))}
       {plan.fallback ? <div className="run-item"><div className="run-item-in"><div className="run-public-block" data-public-entry="output">{renderBody(plan.fallback, "output", status === "running")}</div></div></div> : null}
+      {work ? <div className="run-item"><div className="run-item-in"><div className="proc" data-state={work.state} role="status">
+        <div className="proc-head static">
+          <span className={`ind${work.state === "waiting" ? " ind-wait" : work.state === "stopped" ? " ind-stop" : ""}`}>
+            {work.state === "waiting" ? <Hourglass className="ic" /> : work.state === "stopped" ? expired ? <Clock className="ic" /> : <Square className="ic" /> : <RunningBars count={4} />}</span>
+          <span className="proc-label"><span className={`roll${work.state === "running" ? " shimmer" : ""}`}>{work.label}</span></span>
+        </div>
+      </div></div></div> : null}
       {failureMessage ? <p className="run-error" role="alert"><CircleAlert className="ic" aria-hidden="true" />{failureMessage}</p> : null}
     </div>
   );

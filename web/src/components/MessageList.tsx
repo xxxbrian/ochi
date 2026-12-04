@@ -9,11 +9,14 @@ import {
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   type SyntheticEvent,
 } from "react";
 import { ArrowDown, Check, Copy, RotateCw, Square, Volume2 } from "lucide-react";
 import { isActiveStatus } from "../lib/api";
-import type { Message, Snapshot } from "../lib/types";
+import type { Message, RunDecision, Snapshot } from "../lib/types";
+import type { Bot, BotRunHead } from "../../../shared/contracts";
+import { statusLabel } from "../lib/router";
 import type { SpeechPlaybackStatus } from "../hooks/useSpeechPlayback";
 import { chatMessageKey, projectChatMessages } from "../lib/chatProjection";
 import { markdownImageUrls } from "../lib/markdown";
@@ -23,7 +26,11 @@ import { UserMessage } from "./UserMessage";
 import { HistoryProcess } from "./HistoryProcess";
 import { FileCards } from "./FileCards";
 import { effortLabel } from "../lib/reasoningLabels";
-import { WaitingInputCard } from "./WaitingInputCard";
+import { SettledDecision, WaitingInputCard } from "./WaitingInputCard";
+import { messageOrigin, needsDateSeparator, parsePeerReply, splitHandoff } from "../../../shared/botMessages";
+import { mergeDecisions } from "../../../shared/botDecisions";
+import { settledDetail, usePeerSends, type PeerSend } from "../lib/botSends";
+import { DateSeparator, GroupOriginMeta, HandoffContextChip, MetaLine, PeerAskedCard, PeerReplyReceipt, RoutineMeta, RoutineResultMeta, SentReceipt } from "./bots/Receipts";
 import "./thread.css";
 import { LoadingDots } from "./ui/Loading";
 
@@ -35,7 +42,20 @@ type Props = {
   olderLoading?: boolean;
   onRetry?: (message: Message) => void;
   onEdit?: (message: Message) => void;
-  onResume: (runId: string, answer: string) => Promise<void>;
+  onResume: (runId: string, answer: string, checkpointId?: string) => Promise<void>;
+  botRuns?: BotRunHead[];
+  bots?: Bot[];
+  onStopRun?: (runId: string) => void;
+  footer?: ReactNode;
+  /** Bot chats: Rakazo bubbles, origin receipts and peer send lines. */
+  bubbles?: boolean;
+  /** Administrator Bot policy: answers and status only, no steps, tool calls or reasoning. */
+  hideProcess?: boolean;
+  /** The Bot whose chat this is: its identity heads waiting cards. */
+  owner?: Bot;
+  onOpenBot?: (id: string) => void;
+  groupName?: string;
+  sessionTitle?: (id: string) => string | undefined;
   speechStatus?: SpeechPlaybackStatus | null;
   readAloudDisabled?: boolean;
   onReadAloud?: (id: string, text: string) => void;
@@ -122,6 +142,8 @@ const HistoryMessage = memo(function HistoryMessage({
   speaking,
   preparing,
   readAloudDisabled,
+  bubbles,
+  context,
 }: {
   message: Message;
   snapshot?: Snapshot | null;
@@ -134,6 +156,8 @@ const HistoryMessage = memo(function HistoryMessage({
   speaking: boolean;
   preparing: boolean;
   readAloudDisabled?: boolean;
+  bubbles?: boolean;
+  context: OriginContext;
 }) {
   useI18n();
   const process =
@@ -158,18 +182,48 @@ const HistoryMessage = memo(function HistoryMessage({
   const embeddedImages = useMemo(() => markdownImageUrls(message.content), [message.content]);
   const separateFiles = files?.filter((file) => !file.mime_type.startsWith("image/") || !embeddedImages.has(file.url));
   const embeddedFiles = files?.filter((file) => file.mime_type.startsWith("image/") && embeddedImages.has(file.url));
-  if (message.role === "user")
+  if (message.role === "user") {
+    const origin = messageOrigin(message);
+    const sender = context.bots?.find((bot) => bot.id === message.sender_id);
+    if (origin === "peer") return <PeerAskedCard message={message} sender={sender} onOpenBot={context.onOpenBot} />;
+    if (origin === "peer_reply") {
+      const reply = parsePeerReply(message.content);
+      return <PeerReplyReceipt message={message} replier={sender} status={reply?.status ?? "unknown"} body={reply?.body ?? message.content} onOpenBot={context.onOpenBot} />;
+    }
+    if (origin === "routine") return <RoutineMeta message={message} name={message.origin_name} />;
+    if (origin === "group") return <GroupOriginMeta message={message} name={context.groupName} />;
+    const handoff = origin === "handoff" ? splitHandoff(message.content) : null;
     return (
+      <>
       <UserMessage
-        message={message}
+        message={handoff ? { ...message, content: handoff.text } : message}
         onEdit={onEdit}
         onRetry={onRetry}
         attachments={message.attachments?.length ? <div className="attach-row"><FileCards files={message.attachments} variant="attachment" /></div> : null}
+        mentions={context.mentionNames}
       />
+      {handoff && <HandoffContextChip title={message.origin_id ? context.sessionTitle?.(message.origin_id) : undefined} excerpts={handoff.excerpts} />}
+      </>
     );
+  }
+  const sends = message.run_id ? context.sends?.byRun.get(message.run_id) : undefined;
+  // The server's record of each settled wait, plus answers sent here that it has not reported yet.
+  const decisions = mergeDecisions(message.decisions, mergeDecisions(snapshot?.decisions, message.run_id ? context.decisions?.[message.run_id] : undefined));
+  // Bot chats read settled detail for peer receipts; reusing it puts the folded process above its bubble.
+  const detail = snapshot ?? (bubbles && message.run_id && context.sends ? settledDetail(message.run_id) : null);
+  const body = (text: string, streaming: boolean) => {
+    const prose = <MarkdownMessage message={{ ...message, content: text }} isStreaming={streaming} />;
+    return bubbles ? <div className="bubble-in">{prose}</div> : prose;
+  };
   return (
+    <>
+    {message.origin === "routine" && message.background && <RoutineResultMeta at={message.run_created_at ?? message.created_at} name={message.origin_name} />}
+    {sends?.map((send) => <SentLine key={send.key} send={send} context={context} />)}
+    {decisions.map((decision, index) => <SettledDecision key={decision.id ?? index} decision={decision} />)}
     <article className="ai-row">
+      <Stack bubbles={bubbles}>
       {process ? <HistoryProcess
+        key={detail ? "detail" : "summary"}
         runId={message.run_id!}
         stepCount={message.step_count ?? 0}
         hasReasoning={message.has_reasoning}
@@ -178,24 +232,49 @@ const HistoryMessage = memo(function HistoryMessage({
         runError={message.run_error}
         runErrorCode={message.run_error_code}
         hasArtifacts={Boolean(message.attachments?.length || snapshot?.artifacts?.length)}
-        snapshot={snapshot}
+        snapshot={detail}
+        decisions={decisions}
         output={message.content}
         createdAt={message.run_created_at}
         updatedAt={message.run_updated_at}
         expanded={processOpen}
         onExpandedChange={(expanded) => onProcessOpen?.(message.run_id!, expanded)}
-        renderBody={(text, _id, streaming) => <MarkdownMessage message={{ ...message, content: text }} isStreaming={streaming} />}
+        renderBody={(text, _id, streaming) => body(text, streaming)}
+        hideProcess={context.hideProcess}
       /> : null}
-      {!process && visibleContent ? <MarkdownMessage message={{ ...message, content: visibleContent }} isStreaming={runStatus === "running"} /> : null}
+      {!process && visibleContent ? body(visibleContent, runStatus === "running") : null}
       <FileCards files={separateFiles} />
       <FileCards files={embeddedFiles} compactImages />
       {visibleContent && !isActiveStatus(runStatus) && (
         <MessageActions message={{ ...message, content: visibleContent }} onRetry={onRetry}
           onReadAloud={onReadAloud} speaking={speaking} preparing={preparing} speechDisabled={readAloudDisabled} />
       )}
+      </Stack>
     </article>
+    </>
   );
 });
+
+/** Bubble chats wrap a reply in a shrink-wrapped stack so the hover rail can sit beside the bubbles. */
+function Stack({ bubbles, children }: { bubbles?: boolean; children: ReactNode }) {
+  return bubbles ? <div className="bubble-stack">{children}</div> : <>{children}</>;
+}
+
+function SentLine({ send, context }: { send: PeerSend; context: OriginContext }) {
+  const recipient = context.bots?.find((bot) => bot.id === send.recipientId);
+  return <SentReceipt recipient={recipient} text={send.text} waiting={!context.sends!.isAnswered(send)} onOpenBot={context.onOpenBot} />;
+}
+
+type OriginContext = {
+  bots?: Bot[];
+  onOpenBot?: (id: string) => void;
+  groupName?: string;
+  sessionTitle?: (id: string) => string | undefined;
+  mentionNames?: string[];
+  sends?: ReturnType<typeof usePeerSends>;
+  decisions?: Record<string, RunDecision[]>;
+  hideProcess?: boolean;
+};
 const History = memo(function History({
   messages,
   latestSnapshot,
@@ -207,6 +286,8 @@ const History = memo(function History({
   readAloudDisabled,
   onReadAloud,
   onStopSpeech,
+  bubbles,
+  context,
 }: {
   messages: Message[];
   latestSnapshot?: Snapshot | null;
@@ -218,6 +299,8 @@ const History = memo(function History({
   readAloudDisabled?: boolean;
   onReadAloud?: (id: string, text: string) => void;
   onStopSpeech?: (id: string) => void;
+  bubbles?: boolean;
+  context: OriginContext;
 }) {
   useI18n();
   let lastUser = -1,
@@ -234,9 +317,13 @@ const History = memo(function History({
     else turns[turns.length - 1].push({ index, message });
   });
   return turns.map((turn, turnIndex) => {
+    const first = turn[0].message;
+    const previous = turnIndex > 0 ? turns[turnIndex - 1].at(-1)?.message : undefined;
+    const separator = needsDateSeparator(previous?.created_at, first.created_at) ? first.created_at : "";
     const running = turn.some(({ message }) => message.role === "assistant" && isActiveStatus(messageRunStatus(message, message.run_id === latestSnapshot?.run_id ? latestSnapshot : null)));
     return (
       <section key={chatMessageKey(turn[0].message)} className="turn" data-last={turnIndex === turns.length - 1 ? "true" : undefined} data-status={running ? "running" : undefined}>
+        {separator && <DateSeparator iso={separator} />}
         {turn.map(({ index, message }) => (
           <HistoryMessage
             key={chatMessageKey(message)}
@@ -251,6 +338,8 @@ const History = memo(function History({
             speaking={speechStatus?.id === chatMessageKey(message)}
             preparing={speechStatus?.id === chatMessageKey(message) && speechStatus.preparing}
             readAloudDisabled={readAloudDisabled}
+            bubbles={bubbles}
+            context={context}
           />
         ))}
       </section>
@@ -271,6 +360,16 @@ export function MessageList({
   readAloudDisabled,
   onReadAloud,
   onStopSpeech,
+  botRuns,
+  bots,
+  onStopRun,
+  footer,
+  bubbles = false,
+  hideProcess = false,
+  owner,
+  onOpenBot,
+  groupName,
+  sessionTitle,
 }: Props) {
   useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -291,6 +390,14 @@ export function MessageList({
     setProcessExpansion((current) => current[runId] === expanded ? current : { ...current, [runId]: expanded });
   }, []);
   const projectedMessages = useMemo(() => projectChatMessages(messages, snapshot), [messages, snapshot]);
+  const sends = usePeerSends(messages, snapshot, bubbles);
+  // Answers sent from this view, until the server's run record reports them (mergeDecisions).
+  const [decisions, setDecisions] = useState<Record<string, RunDecision[]>>({});
+  const settle = useCallback((runId: string, decision: RunDecision) => {
+    setDecisions((current) => ({ ...current, [runId]: [...(current[runId] ?? []), decision] }));
+  }, []);
+  const context = useMemo<OriginContext>(() => ({ bots, onOpenBot, groupName, sessionTitle, sends, decisions, hideProcess }),
+    [bots, onOpenBot, groupName, sessionTitle, sends, decisions, hideProcess]);
   const currentMessage = snapshot ? messages.find((message) => message.role === "assistant" && message.run_id === snapshot.run_id) : undefined;
   const currentRunStatus = messageRunStatus(currentMessage, snapshot);
   useLayoutEffect(() => {
@@ -299,6 +406,7 @@ export function MessageList({
     prependScroll.current = null;
     setShowJump(false);
     setProcessExpansion({});
+    setDecisions({});
   }, [sessionId]);
   const scrollToLatest = useCallback(() => {
     if (!shouldStick.current || layoutHeld.current || scrollFrame.current !== null) return;
@@ -428,7 +536,7 @@ export function MessageList({
         onPointerDownCapture={onPointerDown}
         onKeyDownCapture={onKeyDown}
       >
-        <div className="thread messages-column" ref={columnRef}>
+        <div className="thread messages-column" ref={columnRef} data-bubbles={bubbles || undefined}>
           {onLoadOlder && (
             <button
               className="btn sm ghost older-messages"
@@ -459,15 +567,29 @@ export function MessageList({
             readAloudDisabled={readAloudDisabled}
             onReadAloud={onReadAloud}
             onStopSpeech={onStopSpeech}
+            bubbles={bubbles}
+            context={context}
           />
           {snapshot?.waiting_input && currentRunStatus === "waiting_user" && (
             <WaitingInputCard
-              key={`${snapshot.run_id}:${snapshot.waiting_input.kind ?? "question"}:${snapshot.waiting_input.question}`}
+              key={snapshot.waiting_input.id ?? `${snapshot.run_id}:${snapshot.waiting_input.kind ?? "question"}:${snapshot.waiting_input.question}`}
               waiting={snapshot.waiting_input}
               runId={snapshot.run_id}
               onResume={onResume}
+              bot={owner}
+              onSettled={settle}
             />
           )}
+          {botRuns?.filter((run) => run.run_id !== snapshot?.run_id).map((run) =>
+            run.waiting_input ? <WaitingInputCard key={run.waiting_input.id ?? run.run_id} waiting={run.waiting_input}
+              runId={run.run_id} onResume={onResume} bot={owner} onSettled={settle} />
+              : <MetaLine key={run.run_id} live>
+                <span>{t(run.origin === "routine" ? "bot.routineRunning" : run.origin === "peer" ? "bot.peerRunning" : run.origin === "group" ? "bot.groupRunning" : "bot.workingBackground")}</span>
+                <span className="meta-sep">·</span><span>{statusLabel(run.status)}</span>
+                <button type="button" className="btn ghost sm meta-stop" onClick={() => onStopRun?.(run.run_id)}>{t("common.stop")}</button>
+              </MetaLine>
+          )}
+          {footer}
         </div>
       </div>
       {showJump && (

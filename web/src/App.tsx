@@ -7,15 +7,20 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
 } from "react";
-import { Check, ChevronDown, ChevronRight, Download, Folder, PanelLeft, Pin, PinOff, Search, Settings, SquarePen, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Download, Folder, Monitor, PanelLeft, PanelRight, Pin, PinOff, Settings, SquarePen, X } from "lucide-react";
 import { compareSessionOrder, usePinnedSessions } from "./lib/pinnedSessions";
 import { exportTranscript } from "./lib/exportTranscript";
 import { ActionMenu, MenuAction } from "./components/ui/Menu";
 import { ToastHost, toast } from "./components/ui/Toast";
 import { releaseMemoryOwner } from "./components/settings/memoryStore";
 import { EmptyHero } from "./components/EmptyHero";
-import { api, isActiveStatus } from "./lib/api";
+import { api, botsApi, isActiveStatus } from "./lib/api";
+import type { Bot, BotDraft, BotDraftState } from "../../shared/contracts";
+import { botAvatar } from "../../shared/botIdentity";
+import { runEnd } from "../../shared/botDecisions";
+import { useBotDirectory } from "./lib/botDirectory";
 import { preferredChatModel } from "./lib/modelSelection";
 import type {
   Artifact,
@@ -44,6 +49,13 @@ import { closeArtifact, setArtifactOwner, useArtifactDock } from "./lib/artifact
 import { Modal } from "./components/Modal";
 import { QueueTray } from "./components/QueueTray";
 import { useRouter } from "./lib/router";
+import { BotAvatar } from "./components/bots/BotAvatar";
+import { ChatPill } from "./components/bots/ChatPill";
+import { BotLookupContext } from "./components/bots/botLookup";
+import { BotPanel, type PanelMode } from "./components/bots/BotPanel";
+import { BotProfileDialog } from "./components/bots/BotProfileDialog";
+import { GroupDialog } from "./components/bots/GroupDialog";
+import { HandoffComposerChip, HandoffContextSheet, HandoffSuggestion, type HandoffExcerptPreview } from "./components/bots/HandoffCards";
 import "./components/shell.css";
 import { LoadingDots, SkelRows } from "./components/ui/Loading";
 
@@ -51,7 +63,16 @@ const AdminPanel = lazy(() => import("./components/AdminPanel"));
 const UserSettings = lazy(() => import("./components/UserSettings"));
 const TasksPage = lazy(() => import("./pages/TasksPage"));
 const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
+const BotsPage = lazy(() => import("./pages/BotsPage"));
+const GroupChat = lazy(() => import("./components/bots/GroupChat"));
 
+const PANEL_KEY = "ochi.botPanel.v1.";
+function panelModeFor(width: number): PanelMode {
+  return width >= 1100 ? "push" : width >= 720 ? "overlay" : "page";
+}
+function storedPanel(user: string) {
+  try { return localStorage.getItem(PANEL_KEY + user) === "1"; } catch { return false; }
+}
 function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
@@ -73,6 +94,8 @@ function reasoningParameters(
 function selectionKey(user: User) {
   return `assistant.selection.v2.${user.id}`;
 }
+const CHAT_PATH_KEY = "ochi.chatPath.v1";
+
 function storedSelection(user: User): string | null {
   try {
     return localStorage.getItem(selectionKey(user));
@@ -124,7 +147,48 @@ export default function App() {
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModelId] = useState("");
   const [effort, setEffort] = useState("");
-  const { route, navigate } = useRouter();
+  const { route, path, navigate } = useRouter();
+  // Where "Back to chat" returns from the administrator: the last chat, Bot or group address in
+  // this tab, kept across an administrator reload.
+  useEffect(() => {
+    if (route.kind === "chat" || route.kind === "bot" || route.kind === "bot-group") {
+      try { sessionStorage.setItem(CHAT_PATH_KEY, path); } catch { /* storage unavailable: return to New chat */ }
+    }
+  }, [route.kind, path]);
+  const directory = useBotDirectory(user?.id ?? "");
+  const bots = directory.bots;
+  const botChat = route.kind === "bot";
+  const currentBot = botChat ? bots.find((bot) => bot.id === route.id) : undefined;
+  const currentGroup = route.kind === "bot-group" ? directory.groups.find((group) => group.id === route.id) : undefined;
+  const [computerOpen, setComputerOpen] = useState(false);
+  const [panelMode, setPanelMode] = useState<PanelMode>(() => typeof window === "undefined" ? "push" : panelModeFor(window.innerWidth));
+  useEffect(() => {
+    const update = () => setPanelMode(panelModeFor(window.innerWidth));
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+  // Wide layouts remember the panel per account; overlays and pages open only on request.
+  const [panelPreference, setPanelPreference] = useState(false);
+  const [panelRequested, setPanelRequested] = useState(false);
+  useEffect(() => { setPanelPreference(user ? storedPanel(user.id) : false); }, [user]);
+  // One right-hand surface at a time: the Computer viewer hides the panel until it closes.
+  const panelOpen = (panelMode === "push" ? panelPreference || panelRequested : panelRequested) && !computerOpen;
+  const setPanel = useCallback((open: boolean) => {
+    setPanelRequested(open);
+    if (open) setComputerOpen(false);
+    if (panelMode === "push" && userRef.current) {
+      setPanelPreference(open);
+      try { localStorage.setItem(PANEL_KEY + userRef.current.id, open ? "1" : "0"); } catch { /* Storage is optional. */ }
+    }
+  }, [panelMode]);
+  const [profileDialog, setProfileDialog] = useState<{ bot?: Bot } | null>(null);
+  const [groupDialog, setGroupDialog] = useState(false);
+  const [composerFocus, setComposerFocus] = useState("");
+  const [handoff, setHandoff] = useState<(BotDraftState & { account: string; title?: string; excerpts: HandoffExcerptPreview[] }) | null>(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [dismissedSuggestion, setDismissedSuggestion] = useState("");
+  const activeHandoff = handoff?.account === user?.id && handoff?.draft.botId === currentBot?.id ? handoff : null;
+  const botDraft = activeHandoff?.draft;
   const [projects, setProjects] = useState<Project[]>([]);
   const [budget, setBudget] = useState<number | undefined>();
   const [reasoningEnabled, setReasoningEnabled] = useState(true);
@@ -135,7 +199,6 @@ export default function App() {
   const [projectMemoryDrafts, setProjectMemoryDrafts] = useState<Record<string, boolean>>({});
   const [computerUpdating, setComputerUpdating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [computerOpen, setComputerOpen] = useState(false);
   // The right-hand dock holds one panel: opening a file replaces the desktop view.
   const openArtifactFile = useArtifactDock().file;
   useEffect(() => { if (openArtifactFile) setComputerOpen(false); }, [openArtifactFile]);
@@ -236,11 +299,20 @@ export default function App() {
   });
   const { controller, messages, run: snapshot, reconnecting, instructions, pending: queue,
     hasOlder: olderAvailable, loadingOlder: olderLoading } = chat;
-  const loading = bootstrapLoading || chat.loading;
+  const loading = bootstrapLoading || chat.loading || Boolean(botChat && (!currentBot || selectedId !== currentBot.session_id))
+    || (route.kind === "chat" && chat.session?.id === selectedId && chat.session?.source === "bot");
   const posting = creating || chat.posting;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const selected = chat.session?.id === selectedId ? chat.session : null;
+  // A Bot thread has one address, /bots/:id. A stale or typed /c/<Bot thread> resolves to it once the
+  // owned thread record says so; until then it never renders as an ordinary Session.
+  const botThreadAsChat = route.kind === "chat" && Boolean(route.id) && selected?.id === route.id && selected?.source === "bot";
+  useEffect(() => {
+    if (!botThreadAsChat || !selected?.assistant_id) return;
+    if (user && storedSelection(user) === selected.id) storeSelection(user, null);
+    navigate(`/bots/${encodeURIComponent(selected.assistant_id)}`, true);
+  }, [botThreadAsChat, selected?.id, selected?.assistant_id, user, navigate]);
   const pins = usePinnedSessions(user?.id ?? "", sessions, selected);
   useEffect(() => {
     if (chat.error) setError(errorText(chat.error, t("error.load")));
@@ -278,16 +350,47 @@ export default function App() {
     (isActiveStatus(snapshot?.status) && Boolean(snapshot?.computer_granted));
   const computerOnce = !computerEnabled && computerAvailable;
 
-  const selectSession = useCallback(async (id: string, restoring = false) => {
+  const selectSession = useCallback(async (id: string, restoring = false, bot = false) => {
     selectionGeneration.current++;
     selectedRef.current = id;
     selectedModelOwner.current = undefined;
-    if (userRef.current) storeSelection(userRef.current, id);
+    if (userRef.current && !bot) storeSelection(userRef.current, id);
     setSelectedId(id);
     setError(""); setRevision(null); setDrawerOpen(false);
     if (!restoring) navigate(`/c/${id}`);
     setComposerKey((value) => value + 1);
   }, [navigate]);
+  const upsertBot = directory.upsertBot;
+  useEffect(() => {
+    if (route.kind !== "bot" || !route.panel || !route.id) return;
+    setPanel(true);
+    navigate(`/bots/${encodeURIComponent(route.id)}`, true);
+  }, [route.kind, route.panel, route.id, navigate, setPanel]);
+  useEffect(() => {
+    if (route.kind !== "bot") setPanelRequested(false);
+  }, [route.kind, route.id]);
+  useEffect(() => {
+    if (route.kind === "bot-group" && directory.loaded && !currentGroup) navigate("/bots", true);
+  }, [route.kind, directory.loaded, currentGroup, navigate]);
+  useEffect(() => {
+    if (!user || !botChat) return;
+    if (currentBot) {
+      if (selectedRef.current !== currentBot.session_id) void selectSession(currentBot.session_id, true, true);
+      return;
+    }
+    if (!route.id) return;
+    const request = new AbortController();
+    void botsApi.get(route.id, request.signal).then((bot) => {
+      if (request.signal.aborted || userRef.current?.id !== user.id) return;
+      if (bot.archived_at) { navigate("/bots", true); return; }
+      upsertBot(bot);
+    }).catch((reason) => {
+      if (request.signal.aborted) return;
+      navigate("/bots", true);
+      setError(errorText(reason, t("error.load")));
+    });
+    return () => request.abort();
+  }, [botChat, currentBot, route.id, user, navigate, selectSession, upsertBot]);
 
   useEffect(() => {
     let cancelled = false;
@@ -394,7 +497,11 @@ export default function App() {
   }, []);
   useEffect(() => {
     setDrawerOpen(false);
-    if (!user || loading) return;
+    setHandoffOpen(false);
+    setComputerOpen(false);
+  }, [route.kind, route.id]);
+  useEffect(() => {
+    if (!user || bootstrapLoading || chat.loading) return;
     if (route.kind === "chat" && route.id && route.id !== selectedRef.current)
       void selectSession(route.id, true);
     else if (route.kind === "chat" && !route.id && selectedRef.current) {
@@ -416,7 +523,8 @@ export default function App() {
     route.id,
     user,
     selectSession,
-    loading,
+    bootstrapLoading,
+    chat.loading,
     computerDefault,
     preferencesOwner,
   ]);
@@ -475,11 +583,15 @@ export default function App() {
     if (loading || posting || computerUpdating) return false;
     const token = ++selectionGeneration.current;
     setError("");
-    const options = { model_id: modelId, effort, attachment_ids: files.map((file) => file.id), stop_current: now,
+    // Bots run on the administrator's model; their chats never send a model or effort.
+    const selection = botChat ? {} : { model_id: modelId, effort,
       ...reasoningParameters(modelsRef.current.find((model) => model.id === modelId), budget, reasoningEnabled) };
+    const options = { ...selection, attachment_ids: files.map((file) => file.id), stop_current: now,
+      source_session_id: botDraft?.source_session_id, source_message_ids: botDraft?.source_message_ids };
     try {
       if (selectedRef.current && !projectId) {
-        await controller.send(content, { ...options, attachments: files });
+        const sent = await controller.send(content, { ...options, attachments: files });
+        if (sent && botDraft) setHandoff((current) => current?.composer === activeHandoff?.composer ? null : current);
       } else {
         setCreating(true);
         if (projectId) {
@@ -513,8 +625,8 @@ export default function App() {
       }
       return false;
     } finally { if (token === selectionGeneration.current) setCreating(false); }
-  }, [loading, posting, computerUpdating, modelId, effort, budget, reasoningEnabled, controller,
-    chat.owner.origin, user, projectComputerDrafts, draftComputerEnabled, projectMemoryDrafts, draftMemoryEnabled, navigate]);
+  }, [loading, posting, computerUpdating, modelId, effort, budget, reasoningEnabled, controller, botChat,
+    chat.owner.origin, user, projectComputerDrafts, draftComputerEnabled, projectMemoryDrafts, draftMemoryEnabled, navigate, botDraft, activeHandoff?.composer]);
   const sendMessageNow = useCallback(
     (content: string, files: Artifact[]) => sendMessage(content, files, true),
     [sendMessage],
@@ -609,8 +721,8 @@ export default function App() {
       controller,
     ],
   );
-  const resumeRun = useCallback(async (runId: string, answer: string) => {
-    if (snapshotRef.current?.run_id === runId) await controller.resume(answer);
+  const resumeRun = useCallback(async (runId: string, answer: string, checkpointId?: string) => {
+    await controller.resume(answer, runId, checkpointId);
   }, [controller]);
   const requestRetry = useCallback((message: Message) => {
     setRevision({ message, kind: "retry" });
@@ -746,7 +858,9 @@ export default function App() {
           section={route.section ?? "providers"}
           onNavigate={navigate}
           onBack={() => {
-            navigate(selectedId ? `/c/${selectedId}` : "/");
+            let back = "/";
+            try { back = sessionStorage.getItem(CHAT_PATH_KEY) || "/"; } catch { /* storage unavailable */ }
+            navigate(back);
             void refreshModels();
           }}
         />
@@ -754,10 +868,18 @@ export default function App() {
     );
   const busy = posting || isActiveStatus(snapshot?.status);
   const empty = messages.length === 0 && !snapshot && !loading;
+  // Bot chats let a newer turn proceed while an older run waits. That run arrives in botRuns rather
+  // than the snapshot, and it owns the header state once the latest turn is idle.
+  const parkedWait = currentBot && !isActiveStatus(snapshot?.status)
+    ? chat.botRuns?.find((run) => run.status === "waiting_user" && run.run_id !== snapshot?.run_id) : undefined;
+  const headStatus = parkedWait ? parkedWait.status : snapshot?.status;
+  // A cancelled run reads as expired when its last recorded decision says the wait expired.
+  const headEnd = runEnd(snapshot?.status, snapshot?.decisions?.length ? snapshot.decisions
+    : messages.find((message) => message.role === "assistant" && message.run_id === snapshot?.run_id)?.decisions);
   const statusText = reconnecting
     ? t("status.reconnecting")
-    : snapshot?.status === "waiting_user"
-      ? snapshot.waiting_input?.kind === "computer_permission"
+    : headStatus === "waiting_user"
+      ? (parkedWait ? parkedWait.waiting_input : snapshot?.waiting_input)?.kind === "computer_permission"
         ? t("status.awaitingPermission")
         : t("status.awaitingReply")
       : snapshot?.status === "queued"
@@ -773,7 +895,7 @@ export default function App() {
                 : snapshot?.status === "failed"
                   ? t("status.failed")
               : snapshot?.status === "cancelled"
-                ? t("status.stopped")
+                ? t(headEnd === "expired" ? "status.expired" : "status.stopped")
                 : snapshot?.status === "interrupted"
                   ? t("status.interrupted")
                   : "";
@@ -791,10 +913,43 @@ export default function App() {
     catch (reason) { toast(reason instanceof Error ? reason.message : t("sidebar.exportFailed"), { icon: "info" }); }
   }
   const crumbProject = selected?.project_id ? projects.find((item) => item.id === selected.project_id) : undefined;
+  const latest = messages.at(-1);
+  const recommendation = route.kind === "chat" && !busy && latest?.role === "assistant" && latest.id !== dismissedSuggestion
+    ? bots.find((bot) => bot.id === latest.bot_suggestion) : undefined;
+  const suggestedRequest = recommendation ? messages.find((item) => item.role === "user" && item.run_id === latest?.run_id)?.content ?? "" : "";
+  function openHandoff(draft: BotDraft, excerpts: HandoffExcerptPreview[] = []) {
+    if (!user) return;
+    setHandoff({ account: user.id, draft, composer: {}, title: selected?.title || undefined, excerpts });
+    setHandoffOpen(false);
+    setDismissedSuggestion(latest?.id ?? "");
+    setComposerFocus(draft.botId);
+    navigate(`/bots/${draft.botId}`);
+  }
+  const botBusy = Boolean(currentBot && isActiveStatus(snapshot?.status));
+  const botWaiting = Boolean(currentBot && (snapshot?.status === "waiting_user" || chat.botRuns?.some((run) => run.status === "waiting_user")));
+  const botLook = currentBot ? botAvatar(currentBot) : null;
+  const sessionTitle = (id: string) => sessions.find((item) => item.id === id)?.title || undefined;
+  const openBot = (id: string) => navigate(`/bots/${encodeURIComponent(id)}`);
+  async function archiveBot(bot: Bot) {
+    const saved = await botsApi.save({ id: bot.id, version: bot.version, name: bot.name, description: bot.description, instructions: bot.instructions, archived: true });
+    upsertBot(saved);
+    setPanelRequested(false);
+    navigate("/bots");
+    toast(t("bot.archivedToast", { name: bot.name }), { icon: "check" });
+  }
   return (
+    <BotLookupContext value={bots}>
     <div className="app-shell" data-sb={expanded} data-rail={!compact && collapsed} data-compact={compact}>
       <Sidebar
         sessions={pins.sessions}
+        bots={bots}
+        groups={directory.groups}
+        selectedBot={route.kind === "bot" || route.kind === "bot-group" ? route.id : undefined}
+        botsActive={route.kind === "bots"}
+        onBots={() => { navigate("/bots"); setComputerOpen(false); setDrawerOpen(false); }}
+        onSelectBot={(id) => { openBot(id); setDrawerOpen(false); }}
+        onSelectGroup={(id) => { navigate(`/bots/groups/${encodeURIComponent(id)}`); setDrawerOpen(false); }}
+        onCreateBot={() => { setProfileDialog({}); setDrawerOpen(false); }}
         moreAvailable={Boolean(sessionCursor)}
         moreLoading={sessionsLoadingMore}
         onLoadMore={() => void loadMoreSessions()}
@@ -826,7 +981,22 @@ export default function App() {
         searchCommands={searchCommands}
       />
       {compact && <div className="sb-scrim" data-open={drawerOpen} onClick={() => setDrawerOpen(false)} />}
-      {route.kind === "projects" ? (
+      {route.kind === "bots" ? (
+        <Suspense fallback={<div className="panel-loading"><SkelRows count={5} /></div>}>
+          <BotsPage key={user.id} bots={bots} groups={directory.groups} loaded={directory.loaded} onMenu={() => setDrawerOpen(true)}
+            onCreateBot={() => setProfileDialog({})} onCreateGroup={() => setGroupDialog(true)}
+            onOpenBot={openBot} onOpenSettings={(id) => navigate(`/bots/${encodeURIComponent(id)}/settings`)}
+            onOpenGroup={(id) => navigate(`/bots/groups/${encodeURIComponent(id)}`)}
+            onChanged={(bot) => { upsertBot(bot); void directory.refresh().catch(() => undefined); }} />
+        </Suspense>
+      ) : route.kind === "bot-group" ? (
+        currentGroup ? <Suspense fallback={<div className="panel-loading"><SkelRows count={5} /></div>}>
+          <GroupChat key={`${user.id}:${currentGroup.id}`} group={currentGroup} bots={bots} models={[]} processVisible={directory.processVisible}
+            panelMode={panelMode} panelOpen={panelRequested || (panelMode === "push" && panelPreference)} onPanel={setPanel}
+            onMenu={() => setDrawerOpen(true)} onSaved={directory.upsertGroup} onOpenBot={openBot}
+            onDeleted={() => { directory.removeGroup(currentGroup.id); setPanelRequested(false); navigate("/bots"); }} />
+        </Suspense> : <div className="panel-loading"><SkelRows count={5} /></div>
+      ) : route.kind === "projects" ? (
         <Suspense
           fallback={
             <div className="panel-loading"><SkelRows count={5} /></div>
@@ -885,7 +1055,9 @@ export default function App() {
           />
         </Suspense>
       ) : (
-        <main className="app-main">
+        <main className="app-main" data-bot-chat={botChat ? true : undefined} data-panel={currentBot && panelOpen ? panelMode : undefined}
+          style={botLook ? { "--bot-bubble": `var(--bot-${botLook.color}-bubble)`, "--bot-on": `var(--bot-${botLook.color}-on)` } as CSSProperties : undefined}>
+          <div className="chat-col">
           <header className="topbar">
             <MobileMenuButton onClick={() => setDrawerOpen(true)} />
             {crumbProject && (
@@ -896,7 +1068,9 @@ export default function App() {
                 <ChevronRight className="top-crumb-sep" />
               </>
             )}
-            {!empty && (selectedId ? (
+            {botChat ? (currentBot ? <ChatPill onClick={() => setPanel(!panelOpen)} expanded={panelOpen} label={t("bot.panel", { name: currentBot.name })}
+              avatar={<BotAvatar bot={currentBot} size={22} alive busy={botBusy} attention={botWaiting} />} name={currentBot.name} />
+              : <h1 className="title-btn"><span>{t("bot.title")}</span></h1>) : !empty && (selectedId ? (
               <ActionMenu className="title-btn" align="start" label={t("chat.manage", { name: selected?.title || t("chat.newConversation") })}
                 trigger={<><h1><span>{selected?.title || t("chat.newConversation")}</span></h1><ChevronDown className="ic" /></>}>
                 <MenuAction onClick={() => { if (pins.selected) void toggleSessionPin(pins.selected); }}>
@@ -907,12 +1081,17 @@ export default function App() {
             ) : <h1 className="title-btn"><span>{t("chat.newConversation")}</span></h1>)}
             <span className="grow" />
             <span className="top-status" data-tone={snapshot?.status === "failed" ? "danger" : undefined} role="status" aria-live="polite">
-              {snapshot?.status === "completed" && <Check className="ic" />}
+              {headStatus === "completed" && <Check className="ic" />}
               {statusText}
             </span>
-            <button className="icon-btn mobile-new-chat" aria-label={t("chat.newConversation")} onClick={newConversation}>
+            {currentBot ? <>
+              <button className="icon-btn" aria-pressed={computerOpen} aria-label={t("bot.openComputer")} title={t("bot.openComputer")}
+                onClick={() => { closeArtifact(); setComputerOpen((value) => !value); }}><Monitor className="ic" /></button>
+              <button className="icon-btn" aria-pressed={panelOpen} aria-label={t("bot.panel", { name: currentBot.name })} title={t("bot.settings")}
+                onClick={() => setPanel(!panelOpen)}><PanelRight className="ic" /></button>
+            </> : <button className="icon-btn mobile-new-chat" aria-label={t("chat.newConversation")} onClick={newConversation}>
               <SquarePen className="ic" />
-            </button>
+            </button>}
           </header>
           <section className="view-chat" data-empty={empty}>
             {loading ? (
@@ -931,16 +1110,39 @@ export default function App() {
                 sessionId={selectedId}
                 onLoadOlder={olderAvailable ? loadOlder : undefined}
                 olderLoading={olderLoading}
-                onRetry={!busy ? requestRetry : undefined}
-                onEdit={!busy ? requestEdit : undefined}
+                onRetry={!busy && !botChat ? requestRetry : undefined}
+                onEdit={!busy && !botChat ? requestEdit : undefined}
                 onResume={resumeRun}
+                botRuns={chat.botRuns}
+                bots={bots}
+                bubbles={botChat}
+                hideProcess={botChat && !directory.processVisible}
+                owner={currentBot}
+                onOpenBot={openBot}
+                groupName={currentBot ? (() => { const owned = directory.groups.filter((group) => group.members.includes(currentBot.id)); return owned.length === 1 ? owned[0].name : undefined; })() : undefined}
+                sessionTitle={sessionTitle}
+                onStopRun={(id) => { void controller.stop(id).catch((reason) => setError(errorText(reason, t("error.stop")))); }}
+                footer={recommendation && selectedId ? <HandoffSuggestion bot={recommendation}
+                  onOpen={() => openHandoff({ botId: recommendation.id, message: suggestedRequest, source_session_id: selectedId, source_message_ids: [], files: [] })}
+                  onChoose={() => setHandoffOpen(true)}
+                  onDismiss={() => setDismissedSuggestion(latest?.id ?? "")}
+                  onContinueHere={() => {
+                    setDismissedSuggestion(latest?.id ?? "");
+                    void sendMessage(t("bot.continueRequest")).then((sent) => { if (!sent) setDismissedSuggestion(""); });
+                  }} /> : undefined}
                 speechStatus={playback.status}
                 readAloudDisabled={dictating}
                 onReadAloud={playback.available ? playback.toggle : undefined}
                 onStopSpeech={playback.stopMessage}
               />
             )}
-            {empty && <EmptyHero name={user.display_name || user.username} />}
+            {empty && (botChat ? currentBot && <div className="bot-hero">
+                <BotAvatar bot={currentBot} size={72} alive />
+                <h2>{currentBot.name}</h2>
+                {currentBot.description && <p>{currentBot.description}</p>}
+                <small>{t("bot.emptyChat", { name: currentBot.name })}</small>
+              </div>
+              : <EmptyHero name={user.display_name || user.username} />)}
           {error && (
             <div className="inline-error" role="alert">
               <span>{error}</span>
@@ -974,6 +1176,15 @@ export default function App() {
             <Composer
               key={composerKey}
               draftKey={`assistant.draft.v2.${user.id}.${selectedId ?? "new"}`}
+              initialDraft={selectedId === currentBot?.session_id ? botDraft?.message : undefined}
+              initialFiles={selectedId === currentBot?.session_id ? botDraft?.files : undefined}
+              retainedDraft={selectedId === currentBot?.session_id ? activeHandoff?.composer : undefined}
+              variant={botChat ? "bot" : "session"}
+              placeholder={currentBot ? t("bot.message", { name: currentBot.name }) : undefined}
+              autoFocus={Boolean(currentBot && composerFocus === currentBot.id)}
+              accessory={activeHandoff && botDraft?.source_message_ids.length ? <HandoffComposerChip title={activeHandoff.title}
+                excerpts={activeHandoff.excerpts.filter((item) => botDraft.source_message_ids.includes(item.id))}
+                onDrop={() => setHandoff((value) => value ? { ...value, draft: { ...value.draft, source_message_ids: [] } } : null)} /> : undefined}
               speech={speech}
               speechPaused={Boolean(revision) || route.id !== (selectedId ?? undefined)}
               onDictationActiveChange={onDictationActiveChange}
@@ -989,7 +1200,7 @@ export default function App() {
               computerEnabled={computerAvailable}
               computerOnce={computerOnce}
               computerUpdating={computerUpdating}
-              onComputer={changeComputer}
+              onComputer={botChat ? undefined : changeComputer}
               memoryEnabled={selectedId ? selected?.memory_enabled ?? true : draftMemoryEnabled}
               globalMemoryEnabled={preferences?.memory_enabled ?? true}
               memoryFixed={Boolean(selectedId)}
@@ -1007,10 +1218,27 @@ export default function App() {
             />
           </div></div>
           </section>
+          </div>
+          {currentBot && panelOpen && <BotPanel key={currentBot.id} bot={currentBot} mode={panelMode} busy={botBusy} waiting={botWaiting}
+            projects={projects} processVisible={directory.processVisible}
+            onClose={() => setPanel(false)} onEditProfile={() => setProfileDialog({ bot: currentBot })}
+            onOpenComputer={() => { closeArtifact(); setComputerOpen(true); if (panelMode !== "push") setPanelRequested(false); }}
+            onArchive={() => archiveBot(currentBot)} />}
         </main>
       )}
       <ArtifactDock />
-      {computerOpen && <ComputerPanel onClose={() => setComputerOpen(false)} />}
+      {computerOpen && <ComputerPanel key={currentBot?.session_id ?? "main"} sessionId={currentBot?.session_id} onClose={() => setComputerOpen(false)} />}
+      {handoffOpen && recommendation && selectedId && <HandoffContextSheet bot={recommendation} messages={messages}
+        request={suggestedRequest} sessionId={selectedId} onClose={() => setHandoffOpen(false)} onOpen={openHandoff} />}
+      {profileDialog && <BotProfileDialog bot={profileDialog.bot} onClose={() => setProfileDialog(null)} onSaved={(saved) => {
+        upsertBot(saved);
+        void directory.refresh().catch(() => undefined);
+        if (!profileDialog.bot) { setComposerFocus(saved.id); openBot(saved.id); }
+      }} />}
+      {groupDialog && <GroupDialog bots={bots} onClose={() => setGroupDialog(false)} onSaved={(group) => {
+        directory.upsertGroup(group);
+        navigate(`/bots/groups/${encodeURIComponent(group.id)}`);
+      }} />}
       <ToastHost key={user.id} />
       {settingsOpen && (
         <Suspense fallback={null}>
@@ -1075,5 +1303,6 @@ export default function App() {
         </Modal>
       )}
     </div>
+    </BotLookupContext>
   );
 }

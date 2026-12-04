@@ -37,6 +37,7 @@ import { AdminSkeleton, confirmMatches, ErrorNotice, Field, Toggle, TypedConfirm
 import { StepList } from "../../components/ProcessSteps";
 import { FileCards } from "../../components/FileCards";
 import { RequestDiagnostics } from "./RequestDiagnostics";
+import { effortLabel } from "../../lib/reasoningLabels";
 import { UpdateCard } from "./UpdateCard";
 import { ClientReleasesCard } from "./ClientReleasesCard";
 import { AdminHeader, Card, CardHead, Checkbox, Collapse, Drawer, Empty, MenuSelect, Pill, Seg, SkeletonRows, StatusDot, Stat, Who, type Tone } from "./ui";
@@ -262,6 +263,7 @@ export function SystemPage() {
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [debugMode, setDebugMode] = useState(false);
   const [debugBusy, setDebugBusy] = useState(false);
+  const [processBusy, setProcessBusy] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -301,13 +303,36 @@ export function SystemPage() {
       setDebugBusy(false);
     }
   }
+  // Like the debug switch, the Bot process policy applies as soon as it changes.
+  async function saveBotProcess(bot_process_visible: boolean) {
+    setProcessBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const value = await adminApi.saveSettings({ bot_process_visible });
+      setSettings((current) => ({ ...current, bot_process_visible: value.bot_process_visible === true }));
+      setNotice(value.bot_process_visible === true ? t("botProcessShown") : t("botProcessHidden"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t("saveFailed"));
+    } finally {
+      setProcessBusy(false);
+    }
+  }
   if (loading)
     return (
       <AdminSkeleton />
     );
+  // Bots may use any published chat model; an empty value follows the default chat model.
+  const botModels = models.filter((model) => (model.kind ?? "chat") === "chat" && model.enabled && model.available !== false);
+  const defaultChat = botModels.find((model) => model.is_default) ?? botModels[0];
+  const configuredBotModel = typeof settings.bot_model_id === "string" ? settings.bot_model_id : "";
+  const botModel = botModels.find((model) => model.id === configuredBotModel);
+  // A configured model that is no longer published stays visible, so saving never changes it silently.
+  const staleBotModel = configuredBotModel && !botModel ? models.find((model) => model.id === configuredBotModel)?.name ?? configuredBotModel : "";
+  const botEfforts = botModel?.effort_parameter && botModel.reasoning_kind !== "toggle" && botModel.reasoning_kind !== "budget" ? botModel.efforts ?? [] : [];
   return (
     <>
-      <AdminHeader actions={<button type="submit" form="system-settings" className={`btn primary${busy ? " btn-progress" : ""}`} disabled={busy || debugBusy}>
+      <AdminHeader actions={<button type="submit" form="system-settings" className={`btn primary${busy ? " btn-progress" : ""}`} disabled={busy || debugBusy || processBusy}>
         <Check className="ic" />{busy ? t("savingEllipsis") : t("save")}</button>} />
       <ErrorNotice error={error} notice={notice} />
       <UpdateCard />
@@ -317,11 +342,11 @@ export function SystemPage() {
         className="ochi-admin-stack-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy || debugBusy) return;
+          if (busy || debugBusy || processBusy) return;
           setBusy(true);
           setError("");
           setNotice("");
-          const { debug_mode: _debugMode, ...draft } = settings;
+          const { debug_mode: _debugMode, bot_process_visible: _botProcess, ...draft } = settings;
           void adminApi
             .saveSettings(draft)
             .then((value) => {
@@ -388,6 +413,38 @@ export function SystemPage() {
               />
             </Field>
           ))}
+        </Card>
+        <Card>
+          <CardHead title={t("botsSettings")} desc={t("botsSettingsDesc")} />
+          <Field title={t("botModel")} hint={t("botModelHint")}>
+            <SelectField
+              value={configuredBotModel}
+              onChange={(value) => {
+                const next = botModels.find((model) => model.id === value);
+                const keep = next?.efforts?.includes(String(settings.bot_effort ?? ""));
+                setSettings({ ...settings, bot_model_id: value, bot_effort: keep ? settings.bot_effort : "" });
+              }}
+              options={[
+                { value: "", label: defaultChat ? t("botModelDefault", { name: defaultChat.name }) : t("botModelDefaultNone") },
+                ...botModels.map((model) => ({ value: model.id, label: `${model.name} · ${model.provider_name ?? model.provider_id}` })),
+                ...(staleBotModel ? [{ value: configuredBotModel, label: t("botModelUnavailable", { name: staleBotModel }) }] : []),
+              ]}
+            />
+          </Field>
+          {botEfforts.length > 0 && <Field title={t("botEffort")}>
+            <SelectField
+              value={String(settings.bot_effort ?? "")}
+              onChange={(value) => setSettings({ ...settings, bot_effort: value })}
+              options={[{ value: "", label: t("botEffortDefault") }, ...botEfforts.map((value) => ({ value, label: effortLabel(value) }))]}
+            />
+          </Field>}
+          <Toggle
+            title={t("botProcess")}
+            detail={t("botProcessHint")}
+            value={settings.bot_process_visible === true}
+            disabled={busy || processBusy}
+            onChange={(value) => void saveBotProcess(value)}
+          />
         </Card>
         <Card>
           <CardHead title={"Agent"} />

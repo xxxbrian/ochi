@@ -1,10 +1,12 @@
 import { t } from "./i18n";
 import { useCallback, useEffect, useState } from "react";
 export type Route = {
-  kind: "chat" | "projects" | "tasks" | "admin";
+  kind: "chat" | "bot" | "bots" | "bot-group" | "projects" | "tasks" | "admin";
   id?: string;
   runId?: string;
   section?: string;
+  /** /bots/:id/settings opens the Bot chat with its panel. */
+  panel?: boolean;
 };
 export function routeFor(path: string): Route {
   const parts = path
@@ -14,6 +16,11 @@ export function routeFor(path: string): Route {
   if (parts[0] === "admin")
     return { kind: "admin", section: parts[1] || "providers" };
   if (parts[0] === "projects") return { kind: "projects", id: parts[1] };
+  if (parts[0] === "bots") {
+    if (parts[1] === "groups" && parts[2]) return { kind: "bot-group", id: parts[2] };
+    if (parts[1] && parts[1] !== "groups") return { kind: "bot", id: parts[1], panel: parts[2] === "settings" };
+    return { kind: "bots" };
+  }
   if (parts[0] === "tasks")
     return {
       kind: "tasks",
@@ -48,6 +55,7 @@ export function statusLabel(status?: string) {
         completed: t("status.completed"),
         failed: t("status.failed"),
         cancelled: t("status.stopped"),
+        expired: t("status.expired"),
         interrupted: t("status.interrupted"),
         skipped: t("status.skipped"),
       } as Record<string, string>

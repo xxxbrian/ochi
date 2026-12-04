@@ -243,6 +243,9 @@ function composerHarness(native, patch = {}) {
     '../providers/AppProvider': { useTheme: () => ({ ...viewer.appTheme(), colors: { text: '#111', muted: '#777', border: '#ddd', canvas: '#fff', hover: '#eee' }, fonts: { regular: 'Geist' }, dark: false }) },
     '../ui/GlassSurface': { GlassSurface: 'GlassSurface' }, '../ui/AnchoredMenu': { AnchoredMenu: 'AnchoredMenu' }, '../ui/Sheet': { Sheet: 'Sheet' }, '../ui/MenuTrigger': { MenuTrigger: 'MenuTrigger' }, '../ui/IconButton': { IconButton: 'IconButton' },
     './ScreenChrome': chrome, './Artifacts': { ArtifactCards: 'ArtifactCards' }, './ModelIcon': { ModelIcon: 'ModelIcon' }, './QueuedTray': { QueuedTray: 'QueuedTray' },
+    '../../../shared/botMessages': load('shared/botMessages.ts'),
+    '../bots/chat/MentionPicker': { MentionPicker: () => null },
+    './bots/MentionPicker': { useMentions: () => ({ onKeyDown: () => false, onSelect() {}, popover: null, activeId: undefined, open: false }) },
   };
   const module = load(`${native ? 'mobile' : 'web'}/src/components/Composer.tsx`, imports, {
     setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,

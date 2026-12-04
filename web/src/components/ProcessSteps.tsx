@@ -1,4 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
+import { useBotLookup } from "./bots/botLookup";
+import { BotAvatar } from "./bots/BotAvatar";
 import {
   AppWindow, BookOpen, Brain, CalendarClock, Camera, ChevronRight, CircleAlert, Command, ExternalLink, FilePen, FilePlus, FileText,
   FolderTree, Globe2, Hand, Hourglass, ImagePlus, Keyboard, Layers, LayoutGrid, Lightbulb, LockKeyhole, MessageSquare, Monitor,
@@ -205,15 +207,18 @@ export const ToolRow = memo(function ToolRow({ entry, live, fold, enter, clock }
   useI18n();
   const step = entry.step!;
   const info = toolInfo(step.name);
+  const bots = useBotLookup();
+  const peer = step.name === "bot_message_send" ? bots.find((bot) => bot.id === (step.arguments as { bot_id?: unknown } | null)?.bot_id) : undefined;
   const queue = computerQueueProgress(step);
   const needsUser = browserNeedsUser(step);
   const search = useMemo(() => parseSearchOutput(step), [step.name, step.arguments, step.output]);
   const failed = isToolFailure(step) || failedExit(step);
   const state: StepState = failed ? "error" : stepState(step);
   const { open, toggle } = useDisclosure(stepWantsOpen(step, live), 1100);
-  const target = toolSubject(step);
+  const target = peer ? String((step.arguments as { message?: unknown } | null)?.message ?? "").split("\n")[0] : toolSubject(step);
   const since = clock?.times.get(entry.id)?.t0;
-  const title = queue ? computerQueueLabel(queue) : failed ? t("process.toolFailed", { tool: info.label }) : state === "running" || state === "waiting" ? info.running : info.label;
+  const title = peer ? t(state === "running" || state === "waiting" ? "bot.messagingPeer" : "bot.messagePeer", { name: peer.name })
+    : queue ? computerQueueLabel(queue) : failed ? t("process.toolFailed", { tool: info.label }) : state === "running" || state === "waiting" ? info.running : info.label;
   const aria = queue ? title : needsUser ? t("process.awaitingVerification") : state === "running" ? t("status.inProgress") : failed ? t("status.failed") : t("status.completed");
   const sub = queue ? <ComputerQueueDetails progress={queue} live={step.status === "running"} />
     : search ? <span className="st-sites">{search.results.slice(0, 3).map((result) => <Favicon key={result.url} url={result.url} />)}<span>{t("process.results", { count: search.results.length })}</span></span>
@@ -223,7 +228,7 @@ export const ToolRow = memo(function ToolRow({ entry, live, fold, enter, clock }
     : typeof step.duration_ms === "number" ? <span className="st-time tnum">{formatStepDuration(step.duration_ms)}</span> : null;
   return (
     <StepItem id={entry.id} kind="tool" tool={step.name} state={state} family={info.kind} enter={enter} fold={fold} open={open} onToggle={toggle}
-      hue={hueStyle(info.kind)} icon={nameIcon(step.name, state)} check={state === "done"} label={aria}
+      hue={hueStyle(info.kind)} icon={peer ? <BotAvatar bot={peer} size={18} /> : nameIcon(step.name, state)} plain={Boolean(peer)} check={state === "done"} label={aria}
       title={title} titleTone={failed ? "bad" : undefined} shimmer={state === "running"} sub={sub} mono={!queue && !search && !needsUser} time={time}>
       <ToolBody step={step} kind={info.kind} queue={queue} needsUser={needsUser} failed={failed} />
     </StepItem>

@@ -3,6 +3,7 @@ import { memo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Check, Copy, Pencil, RotateCw } from "lucide-react";
 import type { Message } from "../lib/types";
+import { mentionSpans } from "../../../shared/botMessages";
 
 /** User turn: attachments, the bubble (right-click / long-press menu) and hover tools. The look decides fill, alignment and weight through tokens. */
 export const UserMessage = memo(function UserMessage({
@@ -10,11 +11,14 @@ export const UserMessage = memo(function UserMessage({
   onEdit,
   onRetry,
   attachments,
+  mentions,
 }: {
   message: Message;
   onEdit?: (message: Message) => void;
   onRetry?: (message: Message) => void;
   attachments?: ReactNode;
+  /** Group chats: @Name mentions render in emphasis weight. */
+  mentions?: readonly string[];
 }) {
   useI18n();
   const [copied, setCopied] = useState(false);
@@ -41,7 +45,8 @@ export const UserMessage = memo(function UserMessage({
         <div className="user-wrap">
           {attachments}
           <ContextMenu.Trigger className="user-body" tabIndex={0} aria-label={message.content || t("message.title")} onKeyDown={keyboardMenu}>
-            {message.content}
+            {mentions ? mentionSpans(message.content, mentions).map((span, index) => span.mention
+              ? <b key={index} className="mention">{span.text}</b> : <span key={index}>{span.text}</span>) : message.content}
           </ContextMenu.Trigger>
           <div className="user-tools">
             <button className={`icon-btn sm${copied ? " flash" : ""}`} onClick={() => void copy()} aria-label={copied ? t("message.copied") : t("message.copy")} title={t("common.copy")}>

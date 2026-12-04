@@ -13,6 +13,7 @@ import {
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 import {
@@ -43,6 +44,7 @@ import { useDictation } from "../hooks/useDictation";
 import { DictationControls } from "./DictationControls";
 import { sizeText } from "./FileCards";
 import { BrandIcon } from "./BrandIcon";
+import { useMentions, type MentionSource } from "./bots/MentionPicker";
 import "./composer.css";
 
 type Props = {
@@ -59,7 +61,7 @@ type Props = {
   computerEnabled: boolean;
   computerOnce?: boolean;
   computerUpdating?: boolean;
-  onComputer: (value: boolean) => void;
+  onComputer?: (value: boolean) => void;
   memoryEnabled: boolean;
   globalMemoryEnabled: boolean;
   memoryFixed?: boolean;
@@ -75,6 +77,16 @@ type Props = {
   onModel: (id: string) => void;
   onEffort: (effort: string) => void;
   initialDraft?: string;
+  initialFiles?: Artifact[];
+  retainedDraft?: { current?: { text: string; files: Artifact[] } };
+  /** Bot and group chats hide Computer, memory and model controls (the Bot and the administrator own them); groups also hide files. */
+  variant?: "session" | "bot" | "group";
+  placeholder?: string;
+  /** Chips above the input: handoff context, reply target. */
+  accessory?: ReactNode;
+  /** Group members for the `@` picker. */
+  mentions?: MentionSource;
+  autoFocus?: boolean;
   speech?: SpeechCapabilities;
   speechPaused?: boolean;
   onDictationActiveChange?: (active: boolean) => void;
@@ -291,14 +303,25 @@ export const Composer = memo(function Composer({
   onModel,
   onEffort,
   initialDraft,
+  initialFiles,
+  retainedDraft,
+  variant = "session",
+  placeholder,
+  accessory,
+  mentions,
+  autoFocus,
   speech,
   speechPaused,
   onDictationActiveChange,
 }: Props) {
   useI18n();
-  const [draft, setDraft] = useState(initialDraft ?? readDraft(draftKey));
+  const [draft, setDraft] = useState(() => {
+    if (retainedDraft?.current) return retainedDraft.current.text;
+    const saved = readDraft(draftKey);
+    return initialDraft && initialDraft !== saved ? [saved, initialDraft].filter(Boolean).join("\n\n") : saved;
+  });
   const [submitting, setSubmitting] = useState(false);
-  const [files, setFiles] = useState<Artifact[]>([]);
+  const [files, setFiles] = useState<Artifact[]>(retainedDraft?.current?.files ?? initialFiles ?? []);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -319,7 +342,12 @@ export const Composer = memo(function Composer({
     onActiveChange: onDictationActiveChange,
   });
   const showVoiceToolbar = voice.available && voice.state !== null;
+  const mention = useMentions(mentions, draft, setDraft, inputRef);
+  useEffect(() => { if (autoFocus) inputRef.current?.focus(); }, [autoFocus]);
   const readyToSend = !voice.pending;
+  useEffect(() => {
+    if (retainedDraft) retainedDraft.current = { text: draft, files };
+  }, [retainedDraft, draft, files]);
   useEffect(() => {
     const compose = (event: Event) => {
       setDraft((event as CustomEvent<string>).detail);
@@ -425,6 +453,7 @@ export const Composer = memo(function Composer({
     }
   }
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mention.onKeyDown(event)) return;
     if (
       readyToSend && sendsOnEnter(event) &&
       !event.nativeEvent.isComposing &&
@@ -463,7 +492,7 @@ export const Composer = memo(function Composer({
       }
     }
   }
-  const attachmentsBlocked = unavailable || submitting || supplementBusy;
+  const attachmentsBlocked = unavailable || submitting || supplementBusy || variant === "group";
   function acceptTransfer(data: DataTransfer) {
     const { files, directories } = transferFiles(data);
     if (directories) onError(t("composer.foldersUnsupported"));
@@ -504,6 +533,8 @@ export const Composer = memo(function Composer({
     <form className="composer" ref={rootRef} onSubmit={(event) => void submit(event)}
       data-dragging={dragging && !attachmentsBlocked || undefined}
       onDragEnter={dragEnter} onDragOver={dragOver} onDragLeave={dragLeave} onDrop={drop}>
+      {mention.popover}
+      {accessory}
       {dragging && !attachmentsBlocked && <div className="composer-drop-target" role="status">
         <FileUp className="ic" />
         <span>{t("composer.dropFiles")}</span>
@@ -529,10 +560,14 @@ export const Composer = memo(function Composer({
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={keyDown}
-        onPaste={paste}
+        onSelect={mention.onSelect}
+        onPaste={variant === "group" ? undefined : paste}
         rows={1}
-        placeholder={onSupplement ? t("composer.supplementPlaceholder") : t("composer.placeholder")}
+        placeholder={onSupplement ? t("composer.supplementPlaceholder") : placeholder ?? t("composer.placeholder")}
         aria-label={t("composer.messageLabel")}
+        aria-autocomplete={mentions ? "list" : undefined}
+        aria-controls={mention.open ? "composer-mentions" : undefined}
+        aria-activedescendant={mention.activeId}
       />
       <div className="composer-bar">
         <input ref={fileRef} type="file" multiple hidden onChange={(event) => {
@@ -545,7 +580,7 @@ export const Composer = memo(function Composer({
           event.currentTarget.value = "";
           void upload(selected);
         }} />
-        {!showVoiceToolbar && <><Menu.Root>
+        {!showVoiceToolbar && <>{variant !== "group" && <Menu.Root>
           <Menu.Trigger className={`icon-btn sm${uploading ? " btn-progress" : ""}`} aria-label={uploading ? t("composer.uploading") : t("composer.addFile")} title={uploading ? t("composer.uploading") : t("composer.addFile")} disabled={uploading || attachmentsBlocked}>
             <Plus className="ic" />
           </Menu.Trigger>
@@ -559,8 +594,8 @@ export const Composer = memo(function Composer({
               </Menu.Popup>
             </Menu.Positioner>
           </Menu.Portal>
-        </Menu.Root>
-        <button
+        </Menu.Root>}
+        {onComputer && variant === "session" && <button
           type="button"
           role="switch"
           className={`chip-btn computer-chip-btn${computerUpdating ? " btn-progress" : ""}`}
@@ -574,20 +609,20 @@ export const Composer = memo(function Composer({
         >
           <Monitor className="ic" />
           <span className="chip-label">{computerOnce ? t("computer.once") : t("computer.title")}</span>
-        </button>
-        <MemoryPicker enabled={memoryEnabled} globalEnabled={globalMemoryEnabled} fixed={memoryFixed}
-          disabled={unavailable || submitting} inputRef={inputRef} onChange={onMemory} />
+        </button>}
+        {variant === "session" && <MemoryPicker enabled={memoryEnabled} globalEnabled={globalMemoryEnabled} fixed={memoryFixed}
+          disabled={unavailable || submitting} inputRef={inputRef} onChange={onMemory} />}
         <span className="grow" />
-        {models.length > 0 && <ModelPicker models={models} value={modelId} disabled={unavailable} onChange={onModel} />}
-        {efforts.length > 0 && <EffortPicker efforts={efforts} value={effort} disabled={unavailable} onChange={onEffort} />}
-        {configuredReasoning && toggleThinking && !efforts.length && (
+        {models.length > 0 && variant === "session" && <ModelPicker models={models} value={modelId} disabled={unavailable} onChange={onModel} />}
+        {efforts.length > 0 && variant === "session" && <EffortPicker efforts={efforts} value={effort} disabled={unavailable} onChange={onEffort} />}
+        {variant === "session" && configuredReasoning && toggleThinking && !efforts.length && (
           <button type="button" className="chip-btn" aria-pressed={reasoningEnabled} aria-label={t("reasoning.thinking")}
             title={reasoningEnabled ? t("reasoning.on") : t("reasoning.off")} disabled={unavailable} onClick={() => onReasoningEnabled?.(!reasoningEnabled)}>
             <Brain className="ic" />
             <span className="chip-label">{reasoningEnabled ? t("common.on") : t("common.close")}</span>
           </button>
         )}
-        {configuredReasoning && budgetThinking && (
+        {variant === "session" && configuredReasoning && budgetThinking && (
           <ThinkingBudget value={budget ?? currentModel?.reasoning_budget_default ?? 2048} min={budgetOption?.min ?? currentModel?.reasoning_budget_min ?? 0} max={budgetOption?.max ?? currentModel?.reasoning_budget_max ?? 100000} disabled={unavailable} onChange={(value) => onBudget?.(value)} />
         )}
         {onSupplement && (

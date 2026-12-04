@@ -1,6 +1,8 @@
 /* Application grid, top bar and the empty-state hero (Design Lab shell.css). */
 .app-shell { position: relative; display: flex; height: 100dvh; background: var(--backdrop); overflow: hidden; isolation: isolate; }
-.app-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--canvas); z-index: 1; }
+.app-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: row; background: var(--canvas); z-index: 1; }
+/* The transcript column; a Bot or group panel sits beside it (push) or over it (overlay, page). */
+.chat-col { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; container: chatcol / inline-size; }
 
 /* paper canvas (default): the sidebar sits on the page and the content is a raised sheet; data-canvas="flat" opts out */
 :root:not([data-canvas="flat"]) .app-shell:not([data-compact="true"]) { padding: 8px; gap: 8px; }
@@ -8,7 +10,7 @@
 :root:not([data-canvas="flat"]) .app-shell:not([data-compact="true"]) :is(.app-main, .computer-dock, .workspace-page) { border-radius: var(--r-xl); box-shadow: var(--sh-sheet); overflow: hidden; border: 0; }
 
 /* Switching destinations fades/raises the new view; the chat view is not remounted per conversation, so this only plays on a real switch. */
-.app-shell > .app-main > .view-chat, .app-shell > .workspace-page > * { animation: view-in var(--dur-2) var(--ease) both; }
+.app-shell > .app-main > .chat-col > .view-chat, .app-shell > .workspace-page > * { animation: view-in var(--dur-2) var(--ease) both; }
 @keyframes view-in { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: 0 0; } }
 
 /* top bar */
@@ -52,3 +54,13 @@
 .app-shell[data-compact="true"] .thread { width: calc(100% - 28px); }
 .app-shell[data-compact="true"] .user-tools { display: none; }
 .app-shell[data-compact="true"] .computer-dock { position: absolute; inset: 0; width: 100%; max-width: 100%; z-index: 15; border: 0; border-radius: 0; flex: none; }
+
+/* Medium widths cannot fit sidebar, chat and the Computer dock side by side without crushing the
+   transcript: the dock overlays from the right instead, like the Bot panel in the same range. */
+@media (min-width: 720px) and (max-width: 1199px) {
+    .app-shell:not([data-compact="true"]) .computer-dock {
+        position: absolute; top: 0; right: 0; bottom: 0; z-index: 15; flex: none;
+        width: min(var(--dock-w), calc(100% - 96px)); box-shadow: var(--sh-modal);
+    }
+    :root:not([data-canvas="flat"]) .app-shell:not([data-compact="true"]) .computer-dock { top: 8px; right: 8px; bottom: 8px; box-shadow: var(--sh-modal); }
+}

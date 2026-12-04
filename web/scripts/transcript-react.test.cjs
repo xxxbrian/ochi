@@ -18,7 +18,7 @@ function setup(run = async () => { throw new Error('unexpected load'); }) {
   const load = createLoader(require('typescript'), require, {
     [path.join(root, 'web/src/lib/i18n.ts')]: i18n.web,
     [path.join(root, 'web/src/lib/api.ts')]: { api: { run }, isActiveStatus: (status) => ['running', 'waiting_user', 'waiting_resource', 'cancelling'].includes(status), userFacingRunError: () => 'Localized incomplete response' },
-    [path.join(root, 'web/src/components/ProcessTimeline.tsx')]: { ProcessTimeline: ({ timeline, active, status, blockId, headerEntries, expanded, onExpandedChange }) => React.createElement('div', { className: 'proc', 'data-active': Boolean(active), 'data-status': status, 'data-block': blockId, 'data-header': headerEntries ? headerEntries.length : undefined, 'data-rail': timeline.map((item) => item.kind === 'progress' ? `progress:${item.text}` : item.id).join('|') },
+    [path.join(root, 'web/src/components/ProcessTimeline.tsx')]: { ProcessTimeline: ({ timeline, active, status, expired, blockId, headerEntries, expanded, onExpandedChange }) => React.createElement('div', { className: 'proc', 'data-active': Boolean(active), 'data-status': status, 'data-expired': Boolean(expired), 'data-block': blockId, 'data-header': headerEntries ? headerEntries.length : undefined, 'data-rail': timeline.map((item) => item.kind === 'progress' ? `progress:${item.text}` : item.id).join('|') },
       React.createElement('button', { className: 'proc-head', 'aria-expanded': Boolean(expanded), onClick: () => onExpandedChange?.(!expanded) }, 'header')) },
     [path.join(root, 'web/src/components/process.css')]: {},
   });
@@ -120,4 +120,59 @@ test('terminal history is immediately visible while the shared detail resource r
   assert.ok(view.getByText('Every persisted public paragraph')); assert.equal(view.queryByText('Partial candidate'), null);
   await act(async () => { load.resolve(snapshot([item('intro', 'Every persisted public paragraph', 'commentary'), thought], 'interrupted', 2)); await flush(); });
   assert.equal(view.getAllByText('Every persisted public paragraph').length, 1); assert.equal(signal.aborted, false);
+});
+
+test('a Bot chat with hidden processing steps keeps answers, a status-only line and errors', async () => {
+  const { RunTranscript, HistoryProcess, projectRun } = setup();
+  const renderBody = (value, id) => React.createElement('p', { 'data-body': id }, value);
+  const tool = { id: 'tool', seq: 0, kind: 'tool', source_id: 'tool', round_id: 'round', step: { id: 'tool', name: 'exec', status: 'running', arguments: { command: 'secret-command' } } };
+  const props = (status, list) => ({ timeline: projectRun(snapshot(list, status)).entries, output: '', status, renderBody, hideProcess: true });
+
+  let view; await act(async () => { view = render(React.createElement(RunTranscript, props('running', [thought, item('intro', 'Checking', 'commentary'), tool]))); });
+  assert.equal(view.container.querySelector('.proc[data-block]'), null, 'no step block, tool row or reasoning renders');
+  assert.doesNotMatch(view.container.textContent, /secret-command|Private reasoning/);
+  assert.deepEqual(texts(view.container, '[data-body]'), ['Checking'], 'public interim text stays');
+  assert.equal(view.container.querySelector('[role="status"]').textContent, 'Working');
+  assert.equal(view.container.querySelector('.proc-head button, button.proc-head'), null, 'the status line is not an expandable header');
+
+  await act(async () => { view.rerender(React.createElement(RunTranscript, { ...props('waiting_user', [tool]), waitingKind: 'approval' })); });
+  assert.equal(view.container.querySelector('[role="status"]').textContent, 'Awaiting reply');
+
+  await act(async () => { view.rerender(React.createElement(RunTranscript, props('completed', [thought, tool, item('answer', 'Answer')]))); });
+  assert.deepEqual(texts(view.container, '[data-body]'), ['Answer']);
+  assert.equal(view.container.querySelector('[role="status"]'), null, 'a finished run shows only its answer');
+
+  await act(async () => { view.rerender(React.createElement(RunTranscript, { ...props('failed', [tool]), error: 'boom' })); });
+  assert.equal(view.container.querySelector('.run-error').textContent, 'Localized incomplete response');
+
+  cleanup();
+  await act(async () => { view = render(React.createElement(HistoryProcess, { runId: 'R', stepCount: 4, hasReasoning: true, status: 'completed', output: 'Saved answer', renderBody, hideProcess: true })); });
+  assert.deepEqual(texts(view.container, '[data-body]'), ['Saved answer']);
+  assert.equal(view.container.querySelector('.proc'), null, 'cold history offers no process disclosure');
+});
+
+test('an expired wait reads Expired and a person\'s Stop reads Stopped, with the process hidden or shown', async () => {
+  const { HistoryProcess } = setup();
+  const renderBody = (value, id) => React.createElement('p', { 'data-body': id }, value);
+  const routine = { id: 'c1', kind: 'approval', question: 'bot_manage_routine\n{}', at: '2026-12-06T08:00:00Z' };
+  const tool = { id: 'tool', seq: 0, kind: 'tool', source_id: 'tool', round_id: 'round', step: { id: 'tool', name: 'bot_manage_routine', status: 'completed', arguments: {} } };
+  const cases = [
+    ['expired wait', [{ ...routine, outcome: 'expired' }], 'Expired', true],
+    ['stop of a parked wait', [{ ...routine, outcome: 'stopped' }], 'Stopped', false],
+    ['stop without a wait', undefined, 'Stopped', false],
+    // Only the run's last recorded decision decides how it ended.
+    ['stop after an answered wait', [{ ...routine, outcome: 'approved' }], 'Stopped', false],
+  ];
+  for (const [name, decisions, label, expired] of cases) {
+    // Process off: the status-only line, from the message row's recorded decisions (reload).
+    let view; await act(async () => { view = render(React.createElement(HistoryProcess, { runId: 'R', stepCount: 1, status: 'cancelled', output: '', decisions, renderBody, hideProcess: true })); });
+    assert.equal(view.container.querySelector('[role="status"]')?.textContent, label, `${name}: process off`);
+    assert.equal(Boolean(view.container.querySelector('[role="status"] .lucide-clock')), expired, `${name}: expired uses the clock, stop the square`);
+    cleanup();
+    // Process on: the run detail carries its own decisions; the header is told the run expired.
+    await act(async () => { view = render(React.createElement(HistoryProcess, { runId: 'R', stepCount: 1, status: 'cancelled', output: '', renderBody,
+      snapshot: { ...snapshot([tool], 'cancelled'), decisions } })); });
+    assert.deepEqual([...view.container.querySelectorAll('.proc[data-block]')].map((node) => [node.dataset.status, node.dataset.expired]), [['cancelled', String(expired)]], `${name}: process on`);
+    cleanup();
+  }
 });
