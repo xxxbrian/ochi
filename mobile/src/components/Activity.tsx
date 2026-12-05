@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type NativeScrollEvent, type ScrollViewInstance } from "react-native";
-import { ArrowDown, Check, CircleAlert, Hourglass, MonitorPlay, Square } from "lucide-react-native";
+import { ArrowDown, Check, CircleAlert, Clock, Hourglass, MonitorPlay, Square } from "lucide-react-native";
 import { projectRun } from "../../../shared/conversation/projection";
 import { isLiveRunStatus } from "../../../shared/conversation/events";
 import { planTranscript, stabiliseTranscript, type TranscriptItem } from "../../../shared/conversation/transcriptPlan";
 import { describeHeader, type HeaderModel, type HeaderState } from "../../../shared/conversation/processHeader";
+import { runEnd } from "../../../shared/botDecisions";
 import { groupProcessEntries, processHasContent } from "../../../shared/conversation/processRows";
 import { stepFamilies } from "../../../shared/conversation/tools";
 import { blockTimeRange, createEntryClock, updateEntryClock, type EntryClock } from "../../../shared/conversation/entryClock";
@@ -30,9 +31,9 @@ export type { StepExpansion } from "./ActivityStep";
    Each block owns a header (bars + rolling phase label while live, "Processed · N tool calls" when settled) and a
    disclosure whose automatic policy opens while working and closes 0.7s after completion, unless the reader chose. */
 
-export function runLabel(snapshot: Snapshot) {
+export function runLabel(snapshot: Pick<Snapshot, "status" | "waiting_input" | "resource"> & Partial<Pick<Snapshot, "items" | "decisions">>) {
   if (snapshot.status === "completed") return t("status.completed");
-  if (snapshot.status === "cancelled") return t("status.stopped");
+  if (snapshot.status === "cancelled") return t(runEnd(snapshot.status, snapshot.decisions) === "expired" ? "status.expired" : "status.stopped");
   if (snapshot.status === "failed" || snapshot.status === "interrupted") return t("status.incomplete");
   if (snapshot.status === "cancelling") return t("status.stopping");
   if (snapshot.status === "queued") return t("status.queued");
@@ -40,7 +41,8 @@ export function runLabel(snapshot: Snapshot) {
     return snapshot.waiting_input?.kind === "computer_permission" ? t("status.waitingPermission") : t("status.waitingReply");
   if (snapshot.status === "waiting_resource")
     return snapshot.resource?.includes("desktop") ? t("status.waitingComputer") : t("status.waitingWorkspace");
-  const view = projectRun(snapshot);
+  if (!snapshot.items?.length) return t("status.working");
+  const view = projectRun({ status: snapshot.status, items: snapshot.items });
   const running = view.steps.findLast((step) => step.status === "running");
   if (running) {
     if (/image/.test(running.name)) return t("status.generatingImage");
@@ -74,6 +76,8 @@ export const Activity = memo(function Activity({
   onOpenComputer,
   disclosure,
   onDisclosureChange,
+  wrapProse,
+  expired: expiredWait = false,
 }: {
   snapshot: Snapshot;
   defaultExpanded?: boolean;
@@ -86,9 +90,14 @@ export const Activity = memo(function Activity({
   /** Optional external owner of block/group disclosure (survives list recycling); keyed by block or row id. */
   disclosure?: Record<string, boolean | undefined>;
   onDisclosureChange?: (id: string, open: boolean | undefined) => void;
+  /** Bot chats: public reply text sits in the Bot's bubble; the process stays outside it. */
+  wrapProse?: (content: ReactNode, key: string) => ReactNode;
+  /** The run's wait expired (recorded decision); also read from the snapshot's own decisions. */
+  expired?: boolean;
 }) {
   useI18n();
   const status = snapshot.status;
+  const expired = expiredWait || runEnd(status, snapshot.decisions) === "expired";
   const completed = status === "completed";
   const live = isLiveRunStatus(status);
   const view = useMemo(() => projectRun(snapshot), [snapshot]);
@@ -174,11 +183,12 @@ export const Activity = memo(function Activity({
     <View style={styles.activity}>
       {items.map((item) => {
         if (item.kind === "prose") {
-          return <PublicText key={item.key} entry={item.entry} active={item.streaming} files={snapshot.artifacts} onReadingChange={onDetailReading}
+          const text = <PublicText key={item.key} entry={item.entry} active={item.streaming} files={snapshot.artifacts} onReadingChange={onDetailReading}
             onLayout={item.entry.id === firstAnswer ? (offset) => {
               answerOffset.current = offset;
               if (answerRequested.current) { answerRequested.current = false; onViewAnswer?.(offset); }
             } : undefined} />;
+          return wrapProse ? <Fragment key={item.key}>{wrapProse(text, item.key)}</Fragment> : text;
         }
         const tail = item.role === "tail";
         const blockLive = (item.role === "live" || tail) && live;
@@ -191,6 +201,7 @@ export const Activity = memo(function Activity({
             entries={item.entries}
             headerEntries={tail ? plan.ordered : undefined}
             status={item.role === "settled" ? "completed" : status}
+            expired={expired}
             active={blockLive}
             waitingKind={snapshot.waiting_input?.kind}
             resource={snapshot.resource}
@@ -264,6 +275,8 @@ type BlockProps = {
   entries: ProcessEntry[];
   headerEntries?: ProcessEntry[];
   status: Snapshot["status"];
+  /** A cancelled run whose wait expired reads as expired, not stopped. */
+  expired?: boolean;
   active: boolean;
   waitingKind?: NonNullable<Snapshot["waiting_input"]>["kind"];
   resource?: string;
@@ -281,7 +294,7 @@ type BlockProps = {
 };
 
 const ProcessBlock = memo(function ProcessBlock({
-  id, entries, headerEntries, status, active, waitingKind, resource, createdAt, updatedAt, clock, maxHeight,
+  id, entries, headerEntries, status, expired = false, active, waitingKind, resource, createdAt, updatedAt, clock, maxHeight,
   chosen, onToggle, onReadingChange, rows: disclosure, onOpenComputer, accessory,
 }: BlockProps) {
   useI18n();
@@ -291,8 +304,8 @@ const ProcessBlock = memo(function ProcessBlock({
   const terminal = status === "failed" || status === "interrupted" || status === "cancelled";
   // Failed and stopped headers carry their status sentence only: no duration, no count.
   const durationMs = terminal ? null : processElapsedMilliseconds(createdAt, updatedAt, false, 0);
-  const header = useMemo(() => describeHeader({ status, active, entries: headerEntries ?? entries, waitingKind, resource, durationMs }),
-    [active, durationMs, entries, headerEntries, resource, status, waitingKind]);
+  const header = useMemo(() => describeHeader({ status, active, entries: headerEntries ?? entries, waitingKind, resource, durationMs, expired }),
+    [active, durationMs, entries, expired, headerEntries, resource, status, waitingKind]);
 
   // Automatic policy: open while working; a completed block closes 0.7s later; terminal blocks never fold away.
   const wantOpen = active && hasRows;
@@ -339,13 +352,15 @@ const ProcessBlock = memo(function ProcessBlock({
 
 // ---- header ----------------------------------------------------------------------------------------------------------
 
-function Indicator({ state }: { state: HeaderState }) {
+function Indicator({ state, expired }: { state: HeaderState; expired: boolean }) {
   const theme = useTokens();
   if (state === "running") return <ProcessBars />;
   const icon = state === "done"
     ? <Check size={14} strokeWidth={2.2} color={theme.colors.muted} />
     : state === "failed"
       ? <CircleAlert size={14} strokeWidth={2} color={theme.colors.danger} />
+      : state === "stopped" && expired
+        ? <Clock size={13} strokeWidth={2} color={theme.colors.muted} />
       : state === "stopped"
         ? <Square size={11} strokeWidth={2} color={theme.colors.muted} fill={theme.colors.muted} />
         : <Hourglass size={13} strokeWidth={2} color={theme.colors.warn} />;
@@ -379,7 +394,7 @@ function BlockHeader({ header, active, open, hasRows, createdAt, updatedAt, onPr
   const settledSub = header.state === "done" && header.sub && !header.mono;
   const content = (
     <>
-      <Indicator state={header.state} />
+      <Indicator state={header.state} expired={header.id === "expired"} />
       <RollingLabel id={header.id} height={lineHeight} style={styles.labelSlot}>
         <AppText size={theme.type.ui} numberOfLines={1} style={{ flexShrink: 0, color: emphasis ? theme.colors.ink : theme.colors.ink2, fontFamily: uiFont(theme, "medium") }}>{header.label}</AppText>
         {settledSub ? <AppText size={theme.type.ui} style={{ color: theme.colors.subtle, marginHorizontal: theme.space["1"] + 1 }}>·</AppText> : null}

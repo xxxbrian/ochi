@@ -60,10 +60,12 @@ function WebViewProgressBar({ active }: { active: boolean }) {
 
 export function TrustedWebView({
   path,
+  sessionId,
   retryKey,
   style,
 }: {
   path: string;
+  sessionId?: string;
   retryKey: number;
   style?: ViewStyle;
 }) {
@@ -84,9 +86,11 @@ export function TrustedWebView({
   const source = useMemo(
     () =>
       configured
-        ? webViewSource(path === "/native/computer" ? `${path}?locale=${getLocale()}` : path)
+        ? webViewSource(path === "/native/computer" ? `${path}?${new URLSearchParams({
+          locale: getLocale(), ...(sessionId ? { session_id: sessionId } : {}),
+        })}` : path)
         : undefined,
-    [path, retryKey, server, configured],
+    [path, retryKey, server, configured, sessionId],
   );
   const origin = configured ? new URL(server).origin : undefined;
   const documentScript = `document.documentElement.dataset.theme='${dark ? "dark" : "light"}';document.documentElement.dataset.look='${look}';document.documentElement.dataset.nativeShell='true';true;`;
@@ -164,11 +168,13 @@ export function TrustedWebView({
  */
 export function ComputerEmbed({
   onClose,
+  sessionId,
   showHeader = false,
   applySafeBottom = true,
   applySafeRight = false,
 }: {
   onClose?: () => void;
+  sessionId?: string;
   showHeader?: boolean;
   applySafeBottom?: boolean;
   applySafeRight?: boolean;
@@ -233,7 +239,7 @@ export function ComputerEmbed({
           )}
         </View>
       )}
-      <TrustedWebView path="/native/computer" retryKey={retry} />
+      <TrustedWebView path="/native/computer" sessionId={sessionId} retryKey={retry} />
     </View>
   );
 }

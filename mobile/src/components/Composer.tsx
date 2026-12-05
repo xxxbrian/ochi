@@ -73,6 +73,8 @@ import { QueuedTray, QUEUED_ROW_HEIGHT } from "./QueuedTray";
 import { anchorGeometryKey } from "../ui/overlayGeometry";
 import { appendDictation } from "../../../shared/speech";
 import type { DictationActions } from "../hooks/useChatSpeech";
+import { applyMention, filterMentions, mentionQuery, type MentionQuery } from "../../../shared/botMessages";
+import { MentionPicker, type MentionAnchor, type MentionRow } from "../bots/chat/MentionPicker";
 
 export type ComposerSubmission = {
   text: string;
@@ -93,7 +95,7 @@ type Props = {
   computerOnce?: boolean;
   /** The current run is working with Computer access. */
   computerActive?: boolean;
-  onComputer: (enabled: boolean) => void;
+  onComputer?: (enabled: boolean) => void;
   memoryEnabled: boolean;
   memoryGloballyEnabled: boolean;
   memoryFixed: boolean;
@@ -108,6 +110,20 @@ type Props = {
   supplementAccepted?: InstructionAcceptance;
   freshDraft?: boolean;
   initialDraft?: string;
+  initialFiles?: Artifact[];
+  retainedDraft?: { current?: { text: string; files: Artifact[] } };
+  /** Bot and group chats: "Message {name}" placeholder; the Bot owns Computer and memory. */
+  botName?: string;
+  /** Bot and group chats hide model and thinking (an administrator sets them); groups also hide attachments. */
+  variant?: "session" | "bot" | "group";
+  /** Context and reply chips above the input, inside the composer card. */
+  accessory?: React.ReactNode;
+  /** Group members for the `@` picker; absent disables it. */
+  mentions?: readonly MentionRow[];
+  /** "@everyone" row label and leading (group avatar). */
+  everyone?: MentionRow;
+  /** Focus the mounted input once, e.g. right after creating a Bot. */
+  autoFocus?: boolean;
   /** Replaces the ordinary draft and focuses the mounted input once per nonce. */
   prefillRequest?: { text: string; nonce: number } | null;
   editingMessage?: Message | null;
@@ -163,6 +179,14 @@ export const Composer = memo(function Composer({
   supplementAccepted,
   freshDraft = false,
   initialDraft,
+  initialFiles,
+  retainedDraft,
+  botName,
+  variant = "session",
+  accessory,
+  mentions,
+  everyone,
+  autoFocus = false,
   prefillRequest,
   editingMessage,
   onCancelEdit,
@@ -191,8 +215,8 @@ export const Composer = memo(function Composer({
   const inlineSupplement = supplementAvailable && !(dictation?.enabled && toolbarWidth < 324);
   const voice = dictation?.enabled ? dictation.status : null;
   const inputScope = `${draftKey}:${editingMessage?.id ?? "draft"}`;
-  const [draft, setDraft] = useState(initialDraft ?? "");
-  const [files, setFiles] = useState<Artifact[]>([]);
+  const [draft, setDraft] = useState(retainedDraft?.current?.text ?? initialDraft ?? "");
+  const [files, setFiles] = useState<Artifact[]>(retainedDraft?.current?.files ?? initialFiles ?? []);
   const [editDraft, setEditDraft] = useState("");
   const [editFiles, setEditFiles] = useState<Artifact[]>([]);
   const [initializedEditId, setInitializedEditId] = useState<string>();
@@ -225,6 +249,12 @@ export const Composer = memo(function Composer({
   const memoryRef = useRef<ViewInstance>(null);
   const sendRef = useRef<ViewInstance>(null);
   const inputRef = useRef<TextInputInstance>(null);
+  const cardRef = useRef<ViewInstance>(null);
+  const groupChat = variant === "group";
+  const modelChoice = variant === "session";
+  const [caret, setCaret] = useState(-1);
+  const [mentionAnchor, setMentionAnchor] = useState<MentionAnchor | null>(null);
+  const [dismissedMention, setDismissedMention] = useState(-1);
   const draftVersion = useRef(0);
   const hydrationEpoch = useRef(0);
   const mounted = useRef(true);
@@ -271,6 +301,42 @@ export const Composer = memo(function Composer({
   menuGeometry.current = geometry;
   useEffect(() => { setMenu(null); }, [geometry]);
   useEffect(() => { setMenu(null); }, [draftKey]);
+  // ---- group `@` picker: the input keeps focus; rows only rewrite the draft and caret ----
+  const activeMention: MentionQuery | null = mentions && !editingMessage && !voice && caret >= 0
+    ? mentionQuery(displayedDraft, caret) : null;
+  const mentionRows = useMemo(() => {
+    if (!activeMention || !mentions) return [];
+    const pool = everyone ? [everyone, ...mentions] : [...mentions];
+    return filterMentions(pool, activeMention.query, "")
+      .map((item) => pool.find((row) => row.id === item.id))
+      .filter((row): row is MentionRow => Boolean(row));
+  }, [activeMention?.query, activeMention?.start, mentions, everyone]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mentionOpen = Boolean(focused && activeMention && mentionRows.length && dismissedMention !== activeMention.start);
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const measured = geometry;
+    const frame = requestAnimationFrame(() => cardRef.current?.measureInWindow((x, y, cardWidth, height) => {
+      if (mounted.current && measured === menuGeometry.current) setMentionAnchor({ x, y, width: cardWidth, height });
+    }));
+    return () => cancelAnimationFrame(frame);
+  }, [mentionOpen, geometry, inputHeight, accessoryHeight]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setMentionAnchor(null); }, [geometry]);
+  useEffect(() => {
+    if (activeMention === null && dismissedMention !== -1) setDismissedMention(-1);
+  }, [activeMention === null]); // eslint-disable-line react-hooks/exhaustive-deps
+  function pickMention(row: MentionRow) {
+    if (!activeMention) return;
+    const next = applyMention(displayedDraft, activeMention, row.name);
+    changeDraft(next.text);
+    setCaret(next.caret);
+    requestAnimationFrame(() => inputRef.current?.setNativeProps({ selection: { start: next.caret, end: next.caret } }));
+  }
+  useEffect(() => {
+    if (!autoFocus) return;
+    // After the push transition settles; the input is never remounted for this.
+    const timer = setTimeout(() => { if (mounted.current && !inputRef.current?.isFocused()) inputRef.current?.focus(); }, 380);
+    return () => clearTimeout(timer);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   function measureInputHeight(value: number) {
     if (!mounted.current || latestMeasurementKey.current !== inputMeasurementKey) return;
     const height = Math.min(maximumInputHeight, Math.max(32, Math.ceil(value)));
@@ -329,22 +395,28 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     const version = ++draftVersion.current;
     const hydration = ++hydrationEpoch.current;
-    setFiles([]);
+    const saved = retainedDraft?.current;
+    setFiles(saved?.files ?? initialFiles ?? []);
     setError("");
     setPosting(false);
     // Changing conversations cancels the old composer's uploads.
     abortUploads(() => true);
-    setDraft(initialDraft ?? "");
+    setDraft(saved?.text ?? initialDraft ?? "");
+    if (saved) return;
     const key = `draft.${draftKey.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
     const startsFresh = freshDraft && draftKey.startsWith("new-");
     if (startsFresh) void SecureStore.deleteItemAsync(key).catch(() => undefined);
-    else if (!initialDraft)
+    else
       void SecureStore.getItemAsync(key)
         .then((value) => {
-          if (version === draftVersion.current && hydration === hydrationEpoch.current && value) setDraft(value);
+          if (version === draftVersion.current && hydration === hydrationEpoch.current && value)
+            setDraft(initialDraft && initialDraft !== value ? `${value}\n\n${initialDraft}` : value);
         })
         .catch(() => undefined);
-  }, [draftKey, initialDraft, freshDraft]);
+  }, [draftKey, initialDraft, initialFiles, retainedDraft, freshDraft]);
+  useEffect(() => {
+    if (retainedDraft) retainedDraft.current = { text: draft, files };
+  }, [retainedDraft, draft, files]);
   useEffect(() => {
     // Draft uploads continue under an edit; a replaced revision's uploads do not.
     abortUploads((item) => item.target === "edit" && item.scope !== inputScope);
@@ -542,14 +614,14 @@ export const Composer = memo(function Composer({
         text,
         files: displayedFiles,
         options: {
-          model_id: modelId,
-          effort,
+          // Bots run on the administrator's model; only Sessions send a selection.
+          ...(modelChoice ? { model_id: modelId, effort } : {}),
           attachment_ids: displayedFiles.map((file) => file.id),
           ...(stopCurrent ? { stop_current: true } : {}),
-          ...(model?.reasoning_kind === "budget"
+          ...(modelChoice && model?.reasoning_kind === "budget"
             ? { budget_tokens: Number(budgetValue) }
             : {}),
-          ...(model?.reasoning_kind === "toggle"
+          ...(modelChoice && model?.reasoning_kind === "toggle"
             ? { reasoning_enabled: effort !== "off" }
             : {}),
         },
@@ -609,7 +681,7 @@ export const Composer = memo(function Composer({
     ? (stopping ? "stopping" : "stop")
     : showSecondary ? "hidden" : hasContent ? "send" : "idle";
   const canStopAndSend = Boolean(running) && !stopping && hasContent && !editingMessage && !busy;
-  const memoryChip = !voice && !running && !supplementAvailable && width >= 360;
+  const memoryChip = !botName && !voice && !running && !supplementAvailable && width >= 360;
   const computerLabel = !compactSupplementTools && !compactVoiceTools && toolbarWidth >= 400;
   const menuItems: MenuItem[] =
     menuKind === "attachments"
@@ -641,7 +713,7 @@ export const Composer = memo(function Composer({
             disabled: !displayedDraft.trim() || displayedFiles.length > 0 || busy,
             onPress: () => { setMenu(null); void supplement(); },
           }] : []),
-          {
+          ...(!botName ? [{
             key: "memory",
             title: memoryStatus,
             icon: BookUser,
@@ -649,7 +721,7 @@ export const Composer = memo(function Composer({
             onPress: () => {
               if (currentInputScope.current === inputScope) setMenu("memory");
             },
-          },
+          }] : []),
         ]
       : menuKind === "memory"
         ? memoryFixed ? [] : [true, false].map((enabled) => ({
@@ -726,7 +798,7 @@ export const Composer = memo(function Composer({
           onDelete={onDeleteQueued ?? noop}
         />
       )}
-      <View style={[styles.card, { borderRadius: theme.radius.composer, boxShadow: theme.shadow.composer }]}>
+      <View ref={cardRef} collapsable={false} style={[styles.card, { borderRadius: theme.radius.composer, boxShadow: theme.shadow.composer }]}>
       <GlassSurface
         interactive
         style={[styles.composer, shortViewport && styles.composerCompact, { borderRadius: theme.radius.composer }]}
@@ -737,6 +809,7 @@ export const Composer = memo(function Composer({
             <ActionIcon icon={X} label={t("chat.cancelEdit")} size={17} disabled={posting || uploading} onPress={onCancelEdit ?? noop} style={styles.editCancel} />
           </View>
         )}
+        {accessory}
         {(displayedFiles.length > 0 || scopeUploads.length > 0) && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always">
             <View style={styles.attachments}>
@@ -768,7 +841,7 @@ export const Composer = memo(function Composer({
           ref={inputRef}
           accessibilityLabel={editingMessage ? t("chat.editMessage") : t("chat.message")}
           testID="chat-input"
-          placeholder={supplementAvailable ? t("chat.supplementPlaceholder") : t("chat.placeholder")}
+          placeholder={supplementAvailable ? t("chat.supplementPlaceholder") : botName ? t(groupChat ? "bot.messageGroup" : "bot.message", { name: botName }) : t("chat.placeholder")}
           accessibilityHint={supplementAvailable ? t("chat.busyHint") : undefined}
           placeholderTextColor={c.subtle}
           selectionColor={c.accent}
@@ -780,6 +853,10 @@ export const Composer = memo(function Composer({
           disableFullscreenUI
           value={displayedDraft}
           onChangeText={changeDraft}
+          onSelectionChange={mentions ? (event) => {
+            const { start, end } = event.nativeEvent.selection;
+            setCaret(start === end ? start : -1);
+          } : undefined}
           onFocus={() => { if (mounted.current) setFocused(true); }}
           onBlur={() => { if (mounted.current) setFocused(false); }}
           onLayout={(event) => {
@@ -856,18 +933,18 @@ export const Composer = memo(function Composer({
               )}
             </View>
           )}
-          {!voice && <View ref={attachmentRef} collapsable={false}>
+          {!voice && !groupChat && <View ref={attachmentRef} collapsable={false}>
           <Pressable
             onPress={() => openMenu("attachments", attachmentRef)}
             accessibilityRole="button"
             accessibilityLabel={t("chat.composerOptions")}
-            accessibilityValue={{ text: memoryStatus }}
+            accessibilityValue={botName ? undefined : { text: memoryStatus }}
             style={styles.iconTarget}
           >
             <Plus size={22} color={c.ink} strokeWidth={1.8} />
           </Pressable>
           </View>}
-          {!voice && <View ref={modelRef} collapsable={false} style={{ minWidth: 0, flexShrink: 1 }}>
+          {!voice && modelChoice && <View ref={modelRef} collapsable={false} style={{ minWidth: 0, flexShrink: 1 }}>
             <Pressable
               onPress={() => openMenu("models", modelRef)}
               accessibilityRole="button"
@@ -896,7 +973,7 @@ export const Composer = memo(function Composer({
               )}
             </Pressable>
           </View>}
-          {!voice && canThink && (
+          {!voice && canThink && modelChoice && (
             <View ref={effortRef} collapsable={false}>
               <Pressable
                 onPress={() => {
@@ -933,7 +1010,7 @@ export const Composer = memo(function Composer({
             </View>
           )}
           {!voice && <View style={{ flex: shortViewport ? 0 : 1, minWidth: 2 }} />}
-          {!voice && <View style={styles.computer}>
+          {!voice && onComputer && <View style={styles.computer}>
             <Monitor size={16} color={computerEnabled || computerOnce ? c.ink2 : c.muted} />
             {computerLabel && (
               <Text maxFontSizeMultiplier={1.35} numberOfLines={1} style={[chipText, computerOnce && { color: c.ink2 }]}>
@@ -1013,6 +1090,15 @@ export const Composer = memo(function Composer({
       </GlassSurface>
       <FocusRing focused={focused} theme={theme} reducedMotion={reducedMotion} />
       </View>
+      {mentions ? (
+        <MentionPicker
+          visible={mentionOpen && Boolean(mentionAnchor)}
+          anchor={mentionAnchor}
+          rows={mentionRows}
+          onPick={pickMention}
+          onDismiss={() => setDismissedMention(activeMention?.start ?? -1)}
+        />
+      ) : null}
       <AnchoredMenu
         visible={Boolean(menu)}
         anchor={anchor}

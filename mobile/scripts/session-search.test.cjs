@@ -82,6 +82,8 @@ function harness(platform = 'ios', drawer = false) {
         if (name === '../ui/Primitives') return viewer.primitivesStub();
         if (name === '../providers/AppProvider') return { useTheme: () => theme, useApp: () => ({ ...theme, user: {}, signOut: async () => {}, invalidateLists() {} }), useSessionList: () => ({ ...snapshot, cache }) };
         if (name === '../../brand.config') return { brand: { displayName: 'Ochi' } };
+        if (name === '../bots/data') return { useBotDirectory: () => ({ bots: [], groups: [], archived: [], all: [], loaded: true, error: '', refresh: async () => {} }), recentConversations: () => [] };
+        if (name === '../bots/BotRows' || name === '../bots/BotProfileSheet') return new Proxy({}, { get: (_target, key) => key });
         if (name === './SessionSearch') return { SessionSearch: 'SessionSearch', sessionDate: (value) => value };
         if (name.startsWith('../ui/') || name === './ScreenChrome') return new Proxy({}, { get: (_target, key) => key });
         throw new Error(`Unexpected import ${name}`);

@@ -45,12 +45,24 @@ import Reanimated, {
   interpolate,
   interpolateColor,
   runOnJS,
+  SlideInRight,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { api, getAPIBaseURL, isActiveStatus } from "../lib/api";
+import { clearBotDraft, stageBotDraft, type StagedBotDraft } from "../lib/botDraft";
+import type { Bot, BotDraft } from "../../../shared/contracts";
+import type { HandoffExcerpt } from "../../../shared/botMessages";
+import { runEnd } from "../../../shared/botDecisions";
+import { useBotDirectory } from "../bots/data";
+import type { BotChatPresentation } from "../bots/chat/context";
+import { useRunCards } from "../bots/chat/RunCards";
+import { ContextChip, HandoffSuggestion } from "../bots/chat/Handoff";
+import { BotEmptyChat, BotHeaderPill } from "../bots/chat/BotChatHeader";
+import { BotSettingsPanel } from "../bots/settings/BotSettingsPanel";
+import { botSettingsTarget, requestBotSettingsPane, subscribeBotSettingsPane, takeBotSettingsPane, WIDE_WINDOW } from "../bots/settingsPane";
 import { exportTranscript } from "../lib/exportTranscript";
 import { haptics } from "../lib/haptics";
 import { useReducedMotion } from "../lib/reducedMotion";
@@ -74,6 +86,7 @@ import {
 import { Composer, type ComposerSubmission } from "../components/Composer";
 import { RunInstructionStatus } from "../components/RunInstructionStatus";
 import { ChatMessages } from "../components/ChatMessages";
+import { BotHandoffSheet } from "../components/BotHandoffSheet";
 import { SessionDrawer } from "../components/SessionDrawer";
 import { EmptyChat } from "../components/EmptyChat";
 import { ComputerEmbed } from "../components/ComputerEmbed";
@@ -81,12 +94,14 @@ import { brand } from "../../brand.config";
 import type { Message, PendingRun, Session } from "../lib/types";
 
 /** Wide shell geometry (pt). Mirrors Web's >=720 layout: persistent sidebar or icon rail beside the canvas. */
-const WIDE_BREAKPOINT = 720;
+const WIDE_BREAKPOINT = WIDE_WINDOW;
 const SIDEBAR_WIDTH = 264;
 const RAIL_WIDTH = 56;
 const PANE_MIN = 320;
 const COMPUTER_MAX = 520;
 const EDGE_WIDTH = 22;
+/** Bot settings beside the chat on wide layouts (spec §4: Web 360px column). */
+const SETTINGS_WIDTH = 360;
 
 // Project names for the header breadcrumb, scoped by account so a sign-in switch never shows a stale name.
 const projectNames = new Map<string, string>();
@@ -94,9 +109,16 @@ const projectNames = new Map<string, string>();
 export function ChatScreen({
   sessionId,
   projectId,
+  bot,
+  initialBotDraft,
+  autoFocus = false,
 }: {
   sessionId?: string;
   projectId?: string;
+  bot?: Bot;
+  initialBotDraft?: StagedBotDraft;
+  /** Focus the composer once (a just-created Bot). */
+  autoFocus?: boolean;
 }) {
   useI18n();
   const navigation =
@@ -130,14 +152,18 @@ export function ChatScreen({
   // The wide sidebar preference is independent of the compact drawer's open state.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [computerOpen, setComputerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [prefillRequest, setPrefillRequest] = useState<{ text: string; nonce: number } | null>(null);
   // In wide mode the persistent sidebar is always "open" for navigation admission.
   const drawerNavigation = useDrawerNavigation(wide || drawerOpen, sessionId);
   const railOuter = RAIL_WIDTH + insets.left;
   const expandedOuter = SIDEBAR_WIDTH + insets.left;
-  const fitsSplit = (sidebar: number) => viewport.width - sidebar >= PANE_MIN * 2;
-  // An expanded sidebar that would squeeze Chat or Computer below PANE_MIN yields to the rail while Computer is open.
-  const autoCollapsed = wide && computerOpen && !sidebarCollapsed && !fitsSplit(expandedOuter) && fitsSplit(railOuter);
+  // Bot settings and Computer share the right slot; opening one closes the other.
+  const settingsShown = Boolean(bot) && wide && settingsOpen && !computerOpen;
+  const rightPaneMin = settingsShown ? SETTINGS_WIDTH : PANE_MIN;
+  const fitsSplit = (sidebar: number) => viewport.width - sidebar - rightPaneMin >= PANE_MIN;
+  // An expanded sidebar that would squeeze Chat or its right pane below its minimum yields to the rail while the pane is open.
+  const autoCollapsed = wide && (computerOpen || settingsShown) && !sidebarCollapsed && !fitsSplit(expandedOuter) && fitsSplit(railOuter);
   const railActive = wide && (sidebarCollapsed || autoCollapsed);
   const sidebarOuter = !wide ? 0 : railActive ? railOuter : expandedOuter;
   const computerMode: "none" | "split" | "overlay" =
@@ -145,8 +171,10 @@ export function ChatScreen({
   const computerWidth = computerMode === "split"
     ? Math.max(PANE_MIN, Math.min(COMPUTER_MAX, Math.floor((viewport.width - sidebarOuter) / 2)))
     : 0;
+  const settingsMode: "none" | "split" | "overlay" =
+    !settingsShown ? "none" : fitsSplit(sidebarOuter) ? "split" : "overlay";
   const leftInset = wide ? 0 : insets.left;
-  const rightInset = computerMode === "split" ? 0 : insets.right;
+  const rightInset = computerMode === "split" || settingsMode === "split" ? 0 : insets.right;
   const [modelId, setModelId] = useState("");
   const [effort, setEffort] = useState("");
   const [computerDraft, setComputerDraft] = useState(Boolean(projectId));
@@ -158,6 +186,10 @@ export function ChatScreen({
   }, [memoryDraftOwner]);
   const [computerOperation, setComputerOperation] = useState<number | null>(null);
   const [error, setError] = useState<DisplayError>("");
+  const [botDraft, setBotDraft] = useState(initialBotDraft?.draft);
+  const [keepBusy, setKeepBusy] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [dismissedSuggestion, setDismissedSuggestion] = useState("");
   const [menu, setMenu] = useState(false);
   const [anchor, setAnchor] = useState({ x: 0, y: 0, width: 44, height: 44 });
   const [renaming, setRenaming] = useState(false);
@@ -186,7 +218,7 @@ export function ChatScreen({
       composerScroll.current?.scrollToEnd({ animated: false });
     }
   }, [shortViewport]);
-  const geometry = `${anchorGeometryKey(viewport.width, insets)}:${wide}:${sidebarOuter}:${computerOpen}`;
+  const geometry = `${anchorGeometryKey(viewport.width, insets)}:${wide}:${sidebarOuter}:${computerOpen}:${settingsShown}`;
   const menuGeometry = useRef(geometry);
   menuGeometry.current = geometry;
   useEffect(() => { setMenu(false); }, [geometry]);
@@ -258,6 +290,11 @@ export function ChatScreen({
     setDrawerOpen(true);
   }
   function newChat() {
+    if (bot) {
+      setDrawerOpen(false);
+      router.replace("/c/new");
+      return;
+    }
     actionEpoch.current += 1;
     setPrefillRequest(null);
     setComposerGeneration((current) => current + 1);
@@ -280,6 +317,25 @@ export function ChatScreen({
     if (drawerNavigation.canHandleInput()) newChat();
   }
   const active = isActiveStatus(chat.run?.status);
+  // ---- Bot chat identity, receipts and run cards ----
+  const directory = useBotDirectory(user?.id, bot ? 20_000 : false);
+  const listedBot = bot ? directory.all.find((item) => item.id === bot.id) : undefined;
+  const botName = listedBot?.name ?? bot?.name;
+  const botAvatarValue = listedBot?.avatar ?? bot?.avatar;
+  const selfBot = useMemo(() => bot ? { id: bot.id, avatar: botAvatarValue, name: botName ?? "" } : undefined, [bot?.id, botAvatarValue, botName]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groupNames = useMemo(() => selfBot ? directory.groups.filter((item) => item.members.includes(selfBot.id)).map((item) => item.name) : [],
+    [directory.groups, selfBot]);
+  const presentation = useMemo<BotChatPresentation | undefined>(() => selfBot ? {
+    kind: "bot",
+    self: selfBot,
+    bots: directory.all,
+    onOpenBot: (id) => { if (id !== selfBot.id) router.push(`/bots/${id}` as never); },
+    groupNames,
+    processVisible: directory.processVisible,
+  } : undefined, [selfBot, directory.all, groupNames, directory.processVisible]);
+  const runCards = useRunCards(chat.botRuns, chat.run?.run_id, chat.messages);
+  const botBusy = Boolean(bot) && (active || (Boolean(listedBot?.run_status) && listedBot?.run_status !== "waiting_user") || chat.botRuns.some((item) => isActiveStatus(item.status) && item.status !== "waiting_user"));
+  const botWaiting = Boolean(bot) && (chat.run?.status === "waiting_user" || chat.botRuns.some((item) => item.status === "waiting_user"));
   const model = models.find((item) => item.id === modelId);
   useEffect(() => setEditingMessage(null), [sessionId]);
   useEffect(() => {
@@ -324,14 +380,15 @@ export function ChatScreen({
     else sidebarWidth.value = withTiming(target, { duration: motion.base, easing: bezier(motion.easeOut) });
   }, [wide, sidebarOuter, drawerWidth, reducedMotion, motion.base, motion.easeOut, sidebarWidth]);
   useEffect(() => {
-    if (computerMode !== "overlay" || !focused) return;
+    if ((computerMode !== "overlay" && settingsMode !== "overlay") || !focused) return;
     const back = BackHandler.addEventListener("hardwareBackPress", () => {
       if (!navigation.isFocused()) return false;
       setComputerOpen(false);
+      setSettingsOpen(false);
       return true;
     });
     return () => back.remove();
-  }, [computerMode, focused, navigation]);
+  }, [computerMode, settingsMode, focused, navigation]);
   useEffect(() => {
     if (!drawerOpen || !focused || wide) return;
     Keyboard.dismiss();
@@ -393,12 +450,18 @@ export function ChatScreen({
       setError("");
       try {
         if (sessionId) {
-          await chat.send(text, {
+          const sent = await chat.send(text, {
             ...options,
             attachments: files,
+            source_session_id: botDraft?.source_session_id,
+            source_message_ids: botDraft?.source_message_ids,
             ...(editingMessage ? { edit_message_id: editingMessage.id } : {}),
           });
           if (owner !== actionEpoch.current) return false;
+          if (sent && botDraft && initialBotDraft && user) {
+            clearBotDraft(user.id, initialBotDraft);
+            setBotDraft(undefined);
+          }
           setEditingMessage((current) =>
             current?.id === editingMessage?.id ? null : current,
           );
@@ -435,6 +498,9 @@ export function ChatScreen({
       invalidateLists,
       navigation,
       editingMessage,
+      botDraft,
+      initialBotDraft,
+      user,
     ],
   );
   async function setComputer(enabled: boolean) {
@@ -508,8 +574,45 @@ export function ChatScreen({
     if (!drawerNavigation.canHandleInput()) return;
     void haptics.tap();
     setMenu(false);
+    setSettingsOpen(false);
     setComputerOpen((open) => !open);
   }
+  function toggleSettings() {
+    if (!bot || !drawerNavigation.canHandleInput()) return;
+    void haptics.tap();
+    if (!wide) {
+      router.push(`/bots/${bot.id}/settings` as never);
+      return;
+    }
+    setComputerOpen(false);
+    setSettingsOpen((open) => !open);
+  }
+  // A settings link or menu action on a wide window lands here (spec §4): show the pane beside this chat.
+  const botId = bot?.id;
+  useEffect(() => {
+    if (!botId || !wide || !focused) return;
+    const claim = () => {
+      if (!takeBotSettingsPane(botId)) return;
+      setComputerOpen(false);
+      setSettingsOpen(true);
+    };
+    claim();
+    return subscribeBotSettingsPane(claim);
+  }, [botId, wide, focused]);
+  const { canAct: drawerCanAct, pushDestination } = drawerNavigation;
+  const navigateFromDrawer = useCallback((path: string) => {
+    const target = wide ? botSettingsTarget(path) : null;
+    if (!target) return pushDestination(path);
+    if (target === botId) {
+      if (!drawerCanAct()) return false;
+      setComputerOpen(false);
+      setSettingsOpen(true);
+      return true;
+    }
+    const opened = pushDestination(`/bots/${encodeURIComponent(target)}`);
+    if (opened) requestBotSettingsPane(target);
+    return opened;
+  }, [wide, botId, drawerCanAct, pushDestination]);
   const openComputer = useCallback(() => {
     void haptics.tap();
     setComputerOpen(true);
@@ -554,11 +657,19 @@ export function ChatScreen({
       });
   }, []);
   // Single header status line, in the same priority order as Web's chat header.
-  const runStatus = chat.run?.status;
+  // Bot chats let a newer turn proceed while an older run waits. That run arrives in botRuns rather
+  // than the snapshot, and it owns the header state once the latest turn is idle (Web: App.tsx).
+  const parkedWait = bot && !chat.posting && !isActiveStatus(chat.run?.status)
+    ? chat.botRuns.find((item) => item.status === "waiting_user" && item.run_id !== chat.run?.run_id) : undefined;
+  const runStatus = parkedWait ? parkedWait.status : chat.run?.status;
+  const waitingKind = (parkedWait ? parkedWait.waiting_input : chat.run?.waiting_input)?.kind;
+  // A cancelled run reads as expired when its last recorded decision says the wait expired.
+  const runExpired = runEnd(chat.run?.status, chat.run?.decisions?.length ? chat.run.decisions
+    : chat.messages.find((item) => item.role === "assistant" && item.run_id === chat.run?.run_id)?.decisions) === "expired";
   const status: { text: string; tone: "muted" | "done" | "danger" } = chat.reconnecting
     ? { text: t("chat.reconnecting"), tone: "muted" }
     : runStatus === "waiting_user"
-      ? { text: t(chat.run?.waiting_input?.kind === "computer_permission" ? "status.waitingPermission" : "status.waitingReply"), tone: "muted" }
+      ? { text: t(waitingKind === "computer_permission" ? "status.waitingPermission" : "status.waitingReply"), tone: "muted" }
       : runStatus === "queued"
         ? { text: t("status.queued"), tone: "muted" }
         : runStatus === "waiting_resource"
@@ -572,7 +683,7 @@ export function ChatScreen({
                 : runStatus === "failed"
                   ? { text: t("status.failed"), tone: "danger" }
                   : runStatus === "cancelled"
-                    ? { text: t("status.stopped"), tone: "muted" }
+                    ? { text: t(runExpired ? "status.expired" : "status.stopped"), tone: "muted" }
                     : runStatus === "interrupted"
                       ? { text: t("status.interrupted"), tone: "muted" }
                       : { text: "", tone: "muted" };
@@ -638,6 +749,20 @@ export function ChatScreen({
         key={composerGeneration}
         freshDraft={composerGeneration > 0}
         prefillRequest={prefillRequest}
+        initialDraft={initialBotDraft?.draft.message}
+        initialFiles={initialBotDraft?.draft.files}
+        retainedDraft={initialBotDraft?.composer}
+        botName={botName}
+        variant={bot ? "bot" : "session"}
+        autoFocus={autoFocus}
+        accessory={bot && botDraft ? (
+          <ContextChip title={initialBotDraft?.context.title} excerpts={botDraft.source_message_ids.length ? initialBotDraft?.context.excerpts ?? [] : []}
+            files={botDraft.files.length}
+            onRemove={() => {
+              if (initialBotDraft && user) clearBotDraft(user.id, initialBotDraft);
+              setBotDraft(undefined);
+            }} />
+        ) : null}
         draftKey={sessionId ?? `new-${projectId ?? "chat"}`}
         models={models}
         modelId={modelId}
@@ -647,6 +772,7 @@ export function ChatScreen({
           setEffort(
             models.find((item) => item.id === id)?.default_effort ?? "",
           );
+          // Only Sessions offer a model; Bots use the administrator's.
           void selectPreferredModel(id).catch((reason) =>
             setError(errorForDisplay(reason, "error.rememberModel")),
           );
@@ -656,7 +782,7 @@ export function ChatScreen({
         computerBusy={computerBusy}
         computerOnce={Boolean(sessionId && active && chat.run?.computer_granted && !chat.session?.computer_enabled)}
         computerActive={Boolean(active && computerOn)}
-        onComputer={(enabled) => void setComputer(enabled)}
+        onComputer={bot ? undefined : (enabled) => void setComputer(enabled)}
         memoryEnabled={chat.session?.memory_enabled ?? memoryDraft}
         memoryGloballyEnabled={preferences?.memory_enabled ?? true}
         memoryFixed={Boolean(sessionId || chat.session)}
@@ -696,6 +822,40 @@ export function ChatScreen({
       </ScrollView>
     </View>
   );
+  const suggestion = !bot && !active && chat.messages.at(-1)?.role === "assistant" ? chat.messages.at(-1) : undefined;
+  const suggestedBot = suggestion?.id !== dismissedSuggestion ? suggestion?.bot_suggestion : undefined;
+  const suggestedListing = suggestedBot ? directory.all.find((item) => item.id === suggestedBot) : undefined;
+  const suggestionName = suggestedListing?.name ?? suggestion?.bot_suggestion_name ?? "";
+  const suggestedRequest = chat.messages.find((item) => item.run_id === suggestion?.run_id && item.role === "user")?.content ?? "";
+  useEffect(() => {
+    if (suggestedBot && !suggestedListing) void directory.refresh();
+  }, [suggestedBot]); // eslint-disable-line react-hooks/exhaustive-deps
+  function openHandoff(draft: BotDraft, excerpts: HandoffExcerpt[]) {
+    if (!user) return;
+    stageBotDraft(user.id, draft, { title: chat.session?.title, excerpts });
+    setHandoffOpen(false);
+    setDismissedSuggestion(suggestion?.id ?? "");
+    router.push(`/bots/${draft.botId}` as never);
+  }
+  function keepHere() {
+    if (keepBusy) return;
+    setKeepBusy(true);
+    setDismissedSuggestion(suggestion?.id ?? "");
+    void chat.send(t("bot.continueRequest")).catch((reason) => {
+      setDismissedSuggestion("");
+      setError(errorForDisplay(reason, "error.send"));
+    }).finally(() => setKeepBusy(false));
+  }
+  const suggestionCard = suggestedBot && sessionId ? (
+    <View style={{ width: "100%", maxWidth: 780, alignSelf: "center" }}>
+      <HandoffSuggestion bot={{ id: suggestedBot, avatar: suggestedListing?.avatar }} name={suggestionName}
+        description={suggestedListing?.description} busy={keepBusy}
+        onOpenDraft={() => openHandoff({ botId: suggestedBot, message: suggestedRequest, source_session_id: sessionId, source_message_ids: [], files: [] }, [])}
+        onChooseContext={() => setHandoffOpen(true)}
+        onKeepHere={keepHere}
+        onDismiss={() => setDismissedSuggestion(suggestion?.id ?? "")} />
+    </View>
+  ) : null;
   const conversation = (
     <View style={{ flex: 1, minHeight: 0, paddingLeft: leftInset, paddingRight: rightInset }} onLayout={(event) => {
       const height = Math.round(event.nativeEvent.layout.height);
@@ -715,8 +875,14 @@ export function ChatScreen({
             refreshing={refreshOperation === actionEpoch.current}
             onRefresh={refreshChat}
             resume={chat.resume}
-            onRetry={retry}
-            onEdit={setEditingMessage}
+            onRetry={bot ? undefined : retry}
+            onEdit={bot ? undefined : setEditingMessage}
+            footer={suggestionCard}
+            presentation={presentation}
+            runCards={runCards}
+            resumeRun={(runId, answer, waiting) => chat.resume(answer, runId, waiting.id)}
+            onStopRun={(runId) => chat.stop(runId)}
+            empty={selfBot ? <BotEmptyChat bot={selfBot} description={listedBot?.description ?? bot?.description} /> : null}
             onOpenComputer={openComputer}
             readAloud={speech.readAloud}
             bottomInset={composerHeight + 20}
@@ -758,7 +924,12 @@ export function ChatScreen({
           onPress={openDrawer}
         />
       )}
-      <View style={styles.titleBlock}>
+      {bot && wide && <View style={styles.headerSingleAction} />}
+      {bot ? (
+        <BotHeaderPill bot={selfBot} name={botName ?? ""} busy={botBusy} waiting={botWaiting} selected={settingsShown}
+          label={t("bot.settings")} onPress={toggleSettings}
+          status={status.text && status.tone !== "done" ? status.text : ""} statusTone={status.tone === "danger" ? "danger" : "muted"} />
+      ) : <View style={styles.titleBlock}>
         {breadcrumbProject && breadcrumbName ? (
           <Pressable
             accessibilityRole="link"
@@ -796,8 +967,8 @@ export function ChatScreen({
             </>
           ) : null}
         </View>
-      </View>
-      <GlassSurface interactive style={[styles.headerActions, { borderRadius: radius.pill }]}>
+      </View>}
+      <GlassSurface interactive style={[bot ? styles.headerSingleAction : styles.headerActions, { borderRadius: radius.pill }]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("computer.title")}
@@ -811,15 +982,15 @@ export function ChatScreen({
         >
           <Monitor size={20} color={computerOpen ? palette.accent : colors.text} strokeWidth={computerOpen ? 2.1 : 1.8} />
         </Pressable>
-        <Pressable
+        {!bot && <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("chat.new")}
           onPress={requestNewChat}
           style={styles.headerAction}
         >
           <SquarePen size={21} color={colors.text} strokeWidth={1.8} />
-        </Pressable>
-        {sessionId ? (
+        </Pressable>}
+        {bot ? null : sessionId ? (
           <View ref={menuRef} collapsable={false}>
             <Pressable
               accessibilityRole="button"
@@ -856,9 +1027,12 @@ export function ChatScreen({
             <SessionDrawer
               open={wide || drawerOpen}
               canAct={drawerNavigation.canAct}
-              onNavigate={drawerNavigation.pushDestination}
+              onNavigate={navigateFromDrawer}
               onSelectSession={(id) => {
-                if (drawerNavigation.selectSession(id) && !wide) setDrawerOpen(false);
+                const opened = bot
+                  ? drawerNavigation.pushDestination(`/c/${id}`)
+                  : drawerNavigation.selectSession(id);
+                if (opened && !wide) setDrawerOpen(false);
               }}
               onNewChat={() => {
                 if (drawerNavigation.canAct()) newChat();
@@ -942,8 +1116,27 @@ export function ChatScreen({
               : [styles.computerOverlay, { left: wide ? sidebarOuter : 0, backgroundColor: palette.canvas }]
           }
         >
-          <ComputerEmbed showHeader onClose={() => setComputerOpen(false)} applySafeBottom applySafeRight />
+          <ComputerEmbed showHeader sessionId={bot?.session_id} onClose={() => setComputerOpen(false)} applySafeBottom applySafeRight />
         </View>
+      )}
+      {settingsShown && bot && (
+        <>
+          {settingsMode === "overlay" && (
+            <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: palette.scrim, zIndex: 9 }]} accessibilityLabel={t("common.close")}
+              onPress={() => setSettingsOpen(false)} />
+          )}
+          <Reanimated.View
+            entering={reducedMotion ? undefined : SlideInRight.springify().damping(motion.springs.settle.damping).stiffness(motion.springs.settle.stiffness)}
+            style={[
+              settingsMode === "split"
+                ? [styles.computerPane, { width: SETTINGS_WIDTH, borderLeftColor: palette.line }]
+                : [styles.computerOverlay, { left: undefined, width: Math.min(SETTINGS_WIDTH, viewport.width - sidebarOuter), boxShadow: theme.shadow.pop }],
+              { backgroundColor: palette.canvas, paddingTop: insets.top, paddingRight: insets.right, paddingBottom: insets.bottom },
+            ]}
+          >
+            <BotSettingsPanel botId={bot.id} presentation="pane" onClose={() => setSettingsOpen(false)} />
+          </Reanimated.View>
+        </>
       )}
       <AnchoredMenu
         visible={menu}
@@ -1031,6 +1224,8 @@ export function ChatScreen({
             {t("common.save")}</Button>
         </ScrollView>
       </Sheet>
+      {handoffOpen && suggestedBot && sessionId && <BotHandoffSheet botId={suggestedBot} name={suggestionName} sessionId={sessionId}
+        message={suggestedRequest} messages={chat.messages} onOpen={openHandoff} onClose={() => setHandoffOpen(false)} />}
     </View>
     </GestureDetector>
   );

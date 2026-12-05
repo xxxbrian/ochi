@@ -29,6 +29,7 @@ function apiHarness({ saved = {}, override, dev = false } = {}) {
   const requests = [];
   const api = load('src/lib/api.ts', {
     '../../../shared/speech': testI18n.load('../shared/speech.ts'),
+    '../../../shared/bots': testI18n.load('../shared/bots.ts'),
     '../../../shared/conversation/events': testI18n.load('../shared/conversation/events.ts'),
     'expo/fetch': { async fetch(url, init) {
       requests.push({ url, ...init });

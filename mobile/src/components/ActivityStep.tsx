@@ -15,6 +15,8 @@ import { ComputerQueueDetails } from "./ComputerQueueDetails";
 import { Appear, Disclosure, RollingLabel } from "./ProcessBars";
 import { FamilyChip, ProcessToolTile, RowWash } from "./ProcessToolTile";
 import { ToolBody } from "./ProcessToolBodies";
+import { botIdentity, useBotChat } from "../bots/chat/context";
+import { BotAvatar } from "../bots/BotAvatar";
 
 /* One owner for process rows: a tool step, a group of executed steps, a thinking row and an interim reply inside a
    folded rail. Rows read shared presentation (tools.ts, processRows.ts) and keep their own disclosure in the caller's
@@ -85,8 +87,12 @@ export const StepRow = memo(function StepRow({ step, expansion, onExpansionChang
   const running = state === "running";
   const needsUser = toolNeedsUser(step);
   const failed = isToolFailure(step);
-  const label = queue ? computerQueueLabel(queue) : running ? info.running : info.label;
-  const subject = queue ? "" : toolSubject(step);
+  // A peer request reads as who it went to, with that Bot's avatar, not as a generic tool tile.
+  const chat = useBotChat();
+  const peerId = step.name === "bot_message_send" && typeof step.arguments?.bot_id === "string" ? step.arguments.bot_id : "";
+  const peer = chat && peerId ? botIdentity(chat, peerId, t("bot.anotherBot")) : null;
+  const label = peer ? t("bot.message", { name: peer.name }) : queue ? computerQueueLabel(queue) : running ? info.running : info.label;
+  const subject = queue || peer ? "" : toolSubject(step);
   return (
     <Appear animate={enter}>
       <View collapsable={false} style={styles.step}>
@@ -97,7 +103,9 @@ export const StepRow = memo(function StepRow({ step, expansion, onExpansionChang
           accessibilityState={{ expanded: current.open }}
           style={[styles.stepHeader, { gap: theme.space["2"], minHeight: theme.control.touch }]}
         >
-          <View style={styles.tileSlot}><ProcessToolTile family={info.kind} state={state} name={step.name} /></View>
+          <View style={styles.tileSlot}>{peer
+            ? <BotAvatar bot={peer} size={22} busy={running} life={running ? "live" : "static"} />
+            : <ProcessToolTile family={info.kind} state={state} name={step.name} />}</View>
           <View style={styles.stepText}>
             <View style={[styles.heading, { gap: theme.space["2"] }]}>
               <AppText size={theme.type.ui} numberOfLines={1} style={{ flexShrink: 1, color: running ? theme.colors.ink : theme.colors.ink2, fontFamily: uiFont(theme, "medium") }}>{label}</AppText>

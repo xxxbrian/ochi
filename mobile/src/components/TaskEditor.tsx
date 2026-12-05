@@ -517,7 +517,7 @@ export function TaskEditor({
   );
 }
 
-function DateGrid({
+export function DateGrid({
   value,
   onChange,
 }: {

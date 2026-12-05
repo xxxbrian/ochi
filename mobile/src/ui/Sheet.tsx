@@ -1,6 +1,6 @@
 import { t, useI18n } from "../lib/i18n";
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Dimensions, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Dimensions, Modal, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useGenericKeyboardHandler, useKeyboardContext } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
@@ -11,9 +11,11 @@ import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanima
 import { useModalTransition } from './useModalTransition';
 import { modalOrientations, sheetKeyboardLayout } from './overlayGeometry';
 
-export function Sheet({ visible, onClose, onShow, title, children, height = 'large' }: {
+export function Sheet({ visible, onClose, onShow, onDismissed, title, children, height = 'large' }: {
   visible: boolean; onClose: () => void; title?: string; children: ReactNode;
   onShow?: () => void;
+  /** After the sheet has fully gone; iOS cannot present another Modal before this. */
+  onDismissed?: () => void;
   height?: number | 'full' | 'large';
 }) {
   useI18n();
@@ -65,12 +67,23 @@ export function Sheet({ visible, onClose, onShow, title, children, height = 'lar
   }, []);
   const safeArea = useAnimatedStyle(() => ({ paddingBottom: insets.bottom * (1 - keyboardProgress.value) }));
   const motion = useModalTransition(visible);
+  const dismissed = useRef(onDismissed);
+  dismissed.current = onDismissed;
+  const wasMounted = useRef(motion.mounted);
+  useEffect(() => {
+    const unmounted = wasMounted.current && !motion.mounted;
+    wasMounted.current = motion.mounted;
+    // iOS reports through Modal.onDismiss once its controller is gone.
+    if (!unmounted || Platform.OS === 'ios') return;
+    const frame = requestAnimationFrame(() => dismissed.current?.());
+    return () => cancelAnimationFrame(frame);
+  }, [motion.mounted]);
   const availableHeight = Math.max(0, windowHeight - insets.top - 8);
   const sheetHeight = height === 'full' || (height === 'large' && compact) ? availableHeight : height === 'large' ? Math.min(windowHeight * 0.86, availableHeight) : Math.min(height, availableHeight);
   const avoidance = useAnimatedStyle(() => ({ bottom: sheetKeyboardLayout(windowHeight, screen.height, keyboardHeight.value, insets.top + 8, sheetHeight).bottom }));
   const size = useAnimatedStyle(() => ({ height: sheetKeyboardLayout(windowHeight, screen.height, keyboardHeight.value, insets.top + 8, sheetHeight).height }));
   return (
-    <Modal visible={motion.mounted} transparent hardwareAccelerated animationType="none" onRequestClose={onClose} onShow={onShow} supportedOrientations={modalOrientations} statusBarTranslucent navigationBarTranslucent>
+    <Modal visible={motion.mounted} transparent hardwareAccelerated animationType="none" onRequestClose={onClose} onShow={onShow} onDismiss={() => dismissed.current?.()} supportedOrientations={modalOrientations} statusBarTranslucent navigationBarTranslucent>
       <View style={styles.root} accessibilityViewIsModal onAccessibilityEscape={onClose} onLayout={(event) => {
         const { width, height } = event.nativeEvent.layout;
         if (width > 0 && height > 0) setModalSize((current) => current.geometry === geometry && current.width === width && current.height === height ? current : { geometry, width, height });

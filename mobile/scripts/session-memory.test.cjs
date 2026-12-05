@@ -12,7 +12,7 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 const primitive = new Proxy({}, { get: (_target, key) => key });
 
 function fixture(screen = "ChatScreen") {
-  const calls = { creates: [], sends: [], preferences: [], params: [], speech: [] };
+  const calls = { creates: [], sends: [], preferences: [], params: [], speech: [], routes: [] };
   let focused = true;
   const model = { id: "model", default_effort: "high" };
   const app = {
@@ -21,7 +21,7 @@ function fixture(screen = "ChatScreen") {
     selectPreferredModel: async () => {},
   };
   const chat = {
-    session: null, loading: false, posting: false, pending: [], messages: [],
+    session: null, loading: false, posting: false, pending: [], messages: [], botRuns: [],
     instructions: { items: [], canSend: false }, updateSession: async () => {},
     createAndSend: async (text, options) => {
       calls.creates.push({ text, options });
@@ -50,7 +50,7 @@ function fixture(screen = "ChatScreen") {
   };
   const load = createLoader(require("typescript"), require, {
     "react-native": native, "lucide-react-native": primitive,
-    "expo-router": { router: { push() {} }, useNavigation: () => navigation, useIsFocused: () => focused },
+    "expo-router": { router: { push() {}, replace: (route) => calls.routes.push(route) }, useNavigation: () => navigation, useIsFocused: () => focused },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
     "react-native-keyboard-controller": {
       KeyboardAwareScrollView: "KeyboardAwareScrollView", KeyboardAvoidingView: "KeyboardAvoidingView",
@@ -74,7 +74,10 @@ function fixture(screen = "ChatScreen") {
     [path.join(root, "mobile/src/hooks/useChatSpeech.ts")]: {
       useChatSpeech: (...args) => { calls.speech.push(args); return { dictation: { enabled: args[3] } }; },
     },
-    [path.join(root, "mobile/src/hooks/useDrawerNavigation.ts")]: { useDrawerNavigation: () => ({ canHandleInput: () => true, canAct: () => true }) },
+    [path.join(root, "mobile/src/hooks/useDrawerNavigation.ts")]: { useDrawerNavigation: () => ({
+      canHandleInput: () => true, canAct: () => true,
+      pushDestination: (route) => { calls.routes.push(route); return true; },
+    }) },
     [path.join(root, "mobile/src/ui/GlassSurface.tsx")]: {
       GlassSurface: "GlassSurface",
       BlurScene: ({ children, overlay }) => React.createElement(React.Fragment, {}, children, overlay),
@@ -91,6 +94,12 @@ function fixture(screen = "ChatScreen") {
       path.join(root, `mobile/src/components/${name}.tsx`), { [name]: name },
     ])),
     [path.join(root, "mobile/src/components/SessionSearch.tsx")]: { SessionSearch: "SessionSearch", sessionDate: () => "" },
+    [path.join(root, "mobile/src/bots/data.ts")]: { useBotDirectory: () => ({ all: [], bots: [], archived: [], groups: [], loaded: true, error: "", refresh: async () => {} }) },
+    [path.join(root, "mobile/src/bots/chat/RunCards.tsx")]: { useRunCards: () => [] },
+    [path.join(root, "mobile/src/bots/chat/Handoff.tsx")]: { ContextChip: "ContextChip", HandoffSuggestion: "HandoffSuggestion" },
+    [path.join(root, "mobile/src/bots/chat/BotChatHeader.tsx")]: { BotEmptyChat: "BotEmptyChat", BotHeaderPill: "BotHeaderPill" },
+    [path.join(root, "mobile/src/bots/settings/BotSettingsPanel.tsx")]: { BotSettingsPanel: "BotSettingsPanel" },
+    [path.join(root, "mobile/src/components/BotHandoffSheet.tsx")]: { BotHandoffSheet: "BotHandoffSheet" },
   });
   const module = load(path.join(root, `mobile/src/screens/${screen === "ChatScreen" ? "ChatScreen" : "ProjectsScreen"}.tsx`));
   return { Screen: module[screen], app, chat, calls, api, setFocused(value) { focused = value; } };
@@ -144,6 +153,24 @@ test("native creation fixes the chosen memory state through adoption, editing an
     await act(async () => tree.update(React.createElement(f.Screen)));
     assert.equal(composer().memoryEnabled, true);
     assert.equal(composer().memoryFixed, false);
+  } finally { await act(async () => tree.unmount()); }
+});
+
+test("ordinary chat links leave the Bot route", async () => {
+  const f = fixture();
+  let tree;
+  const bot = { id: "bot", name: "Mailroom", session_id: "bot-thread" };
+  await act(async () => { tree = create(React.createElement(f.Screen, { bot, sessionId: bot.session_id })); await flush(); });
+  const button = (label) => tree.root.findAllByType("Pressable").find((node) =>
+    node.props.accessibilityLabel === testI18n.native.t(label));
+  try {
+    await act(async () => button("chat.openSidebar").props.onPress());
+    await act(async () => tree.root.findByType("SessionDrawer").props.onSelectSession("ordinary"));
+    // The Bot header has no new-chat action; the sidebar's New chat leaves the Bot route.
+    await act(async () => button("chat.openSidebar").props.onPress());
+    await act(async () => tree.root.findByType("SessionDrawer").props.onNewChat());
+    assert.deepEqual(f.calls.routes, ["/c/ordinary", "/c/new"]);
+    assert.deepEqual(f.calls.params, []);
   } finally { await act(async () => tree.unmount()); }
 });
 

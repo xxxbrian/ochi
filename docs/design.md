@@ -59,7 +59,7 @@ payloads are rendered only on expansion. Editing uses the existing composer and
 restores the previous draft on cancel. Starting a new conversation clears that
 view without stopping another run.
 
-Each new conversation starts with memory selected on. A compact composer menu
+Each new ordinary Session starts with memory selected on. A compact composer menu
 lets the user choose on or off before the first send; creation fixes that choice
 for the entire conversation, and the same entry then shows its read-only state.
 The choice does not become an account default or carry into another new
@@ -146,6 +146,83 @@ delimiter/fence/math balancer (`markdownRepair`) to prevent partial-token flicke
 while live prose streams. Isolated HTML artifacts and the authenticated computer
 viewer can use WebViews; the chat itself does not.
 
+## Bots
+
+The sidebar separates Bots, Projects, and ordinary Sessions. Opening a Bot
+goes to its main chat. Its settings provide responsibilities and instructions,
+private memory, plugin assignments, Project file grants, and routines. Each Bot
+opens its own Computer in the existing Web desktop or native Computer viewer.
+Archived Bots are managed in the Bot directory. Existing Scheduled Tasks
+remain in their current destination.
+
+A Session only offers a Bot for a request that fits its responsibilities in
+full. The user can stay in the Session, open a draft, or first choose which
+recent excerpts and files to bring. The Bot composer keeps the text editable
+and shows the selected excerpts and attachments. Send creates a Bot turn
+with that context. The source conversation remains in ordinary history.
+
+Bot chat marks peer requests, peer replies, and routine results with their
+origin. Group replies credit the responding Bot and offer a direct reply
+target. Routine settings offer manual execution, history, and a choice between
+chat and background execution. Waiting cards apply to a specific run and
+decision. A newer chat turn can proceed while a Bot waits. For uncertain
+external outcomes the card offers verification or stop.
+
+Project access lists the granted immutable versions and lets the user revoke
+each grant. The settings explain that copies already read into the Bot's
+Computer stay there.
+
+### Bot presentation
+
+Bot surfaces follow Rakazo's chat design (Apache-2.0 sources credited in
+`THIRD_PARTY_NOTICES.md`). Quiet is the Rakazo look; Mono keeps the same
+layout with Mono type, hairline rings instead of fills and small radii. Bot
+body colours are identity, so both looks keep them.
+
+- Identity: each Bot has a shape-and-colour avatar with bar eyes
+  (`shared/botIdentity.ts`, `bot` palette tokens). Lists are static; the chat
+  header and panel blink, glance while the Bot runs and show an attention dot
+  while it waits. Groups use the stacked group avatar. Reduced motion stops
+  the eyes.
+- Lists: the sidebar Bots section and native drawer use two-line chat rows
+  (avatar, name, time, last message or live state), Bots and groups ordered by
+  activity, at most six with an "All bots" link to the directory.
+- Chat: a centred header pill (avatar and name) toggles the Bot panel. Web
+  pushes a 360px column from 1100px, overlays it with a scrim from 720px and
+  pushes a full page below; native compact pushes a page and wide layouts use
+  a side pane. The Computer and the panel share that slot (opening one closes
+  the other). `/bots/:id/settings`
+  opens the chat with the panel. The panel uses grouped inset cards:
+  identity, Computer, routines, connections, memory, archive. Bots have no
+  model or thinking control. The administrator sets both under System ›
+  Bots, like Rakazo's input.
+- Transcript: Bot and group chats use bubbles (raised neutral replies,
+  Bot-coloured user bubbles in Quiet, ink in Mono). When the administrator
+  shows processing steps, the process row sits above its bubble. That setting
+  is off by default, which follows Rakazo's "Show tool activity". With it
+  off, a reply shows only its bubble, typing dots or a status line (Working,
+  Awaiting reply, Waiting for computer, Stopped), its files, cards and errors.
+  It has no step header, disclosure or "Show process" action. The setting
+  applies alike to direct chats, groups (where "Show process" is also a reply
+  menu item) and routine results. Message actions do not reserve a line: fine
+  pointers reveal a rail beside the bubble on hover. Narrow windows open it
+  in flow under the hovered or focused reply, so it pushes later messages down
+  instead of covering them. Touch shows them in flow and native uses
+  long-press. Peer requests, peer replies, routine and group origins render as
+  receipts or centred meta lines, never as the user's own bubble. A routine
+  that ran alongside the chat heads its result with "Routine · name · time",
+  using the name the run recorded when it was created.
+  Waiting cards show humanised fields and the action in the interface
+  language, keep the raw request behind a disclosure and settle to a one-line
+  receipt from the server's recorded decision (approved, denied, allowed,
+  checked and continued, stopped, answered, expired). Clients never infer it
+  from run status. A run cancelled by an expired wait reads "Expired" in its
+  end line, process header and chat header; a person's Stop reads "Stopped".
+- Composer: one composer. Bot and group chats hide Computer, memory, model
+  and thinking controls. Groups add the `@` member picker and reply chip.
+  Ordinary Sessions keep their model and thinking controls. Selection
+  controls use the designed check, never a native checkbox.
+
 ## Web Shell
 
 - The chat header stays at the top of the canvas independently of the empty
@@ -160,6 +237,9 @@ viewer can use WebViews; the chat itself does not.
   narrow icon rail with tooltips. The inner content keeps its fixed width while
   only the outer width animates under clipping, so labels slide and fade out
   without reflow.
+- The Computer dock sits beside the chat from 1200px. Between 720px and
+  1199px it overlays the chat from the right as a raised sheet, so the
+  transcript keeps its width; the compact layout shows it full screen.
 - Switching destinations (New chat, Search, Projects, Computer, Scheduled)
   slides one active background between nav rows and fades the main area in with
   a slight rise (about 150ms). The search palette animates its scrim (fade) and

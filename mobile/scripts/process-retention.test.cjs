@@ -54,6 +54,7 @@ function setup(run = async () => { throw new Error('unexpected run load'); }) {
     [path.join(root, 'mobile/src/components/ProcessBars.tsx')]: { ProcessBars: () => null, Disclosure: () => null, Pop: passthrough, Appear: passthrough, RollingLabel: passthrough },
     [path.join(root, 'mobile/src/components/ProcessToolTile.tsx')]: { ProcessToolTile: () => null, RowWash: () => null, FamilyChip: () => null },
     [path.join(root, 'mobile/src/components/ProcessToolBodies.tsx')]: { ToolBody: host('ToolBody') },
+    [path.join(root, 'mobile/src/bots/BotAvatar.tsx')]: { BotAvatar: host('BotAvatar'), GroupAvatar: host('GroupAvatar'), botColors: () => ({ body: '#777', bubble: '#777', onBubble: '#fff', eye: '#fff' }) },
   });
   return { ...load(path.join(root, 'mobile/src/components/Activity.tsx')), ...load(path.join(root, 'mobile/src/components/ChatMessages.tsx')), calls };
 }
@@ -63,6 +64,12 @@ async function mount(type, props) {
 }
 const chatProps = (patch = {}) => ({ messages: [], run: null, hasOlder: false, loadingOlder: false, loadOlder: async () => {}, refreshing: false, onRefresh() {}, resume: async () => {}, onRetry: async () => {}, onEdit() {}, ...patch });
 const bodies = (tree) => tree.root.findAllByType('MarkdownBlock').filter(visible);
+
+test('native group run summaries can label active work before transcript details arrive', () => {
+  const { runLabel } = setup();
+  assert.equal(runLabel({ status: 'running' }), testI18n.native.t('status.working'));
+  assert.equal(runLabel({ status: 'waiting_user', waiting_input: { kind: 'computer_permission' } }), testI18n.native.t('status.waitingPermission'));
+});
 
 test('native real React keeps both final slots once through completion, persistence and the next turn', async () => {
   const { ChatMessages, calls } = setup();
@@ -191,5 +198,26 @@ test('native interrupted copy uses all public source bytes and never reasoning o
     const copy = tree.root.findAllByType('ActionIcon').find((node) => node.props.label === '复制回复');
     await act(async () => copy.props.onPress()); assert.deepEqual(calls.copy, ['First\n\nSecond']);
     assert.deepEqual(bodies(tree).map((node) => node.props.content), ['First', 'Second']);
+  } finally { await act(async () => tree.unmount()); }
+});
+
+test('native Bot chats follow the administrator process policy: answer and status only when hidden', async () => {
+  const { ChatMessages } = setup();
+  const timelines = (tree) => tree.root.findAll((node) => node.type?.name === 'Activity').length;
+  const presentation = (processVisible) => ({ kind: 'bot', self: { id: 'B', name: 'Alpha' }, bots: [], onOpenBot() {}, processVisible });
+  const live = snapshot([reason, tool('one'), text('answer', 'Streaming answer', 'commentary')], 'running');
+  const tree = await mount(ChatMessages, chatProps({ messages: [message('', 'running')], run: live, presentation: presentation(false) }));
+  try {
+    assert.equal(timelines(tree), 0, 'no step timeline, tool rows or reasoning');
+    assert.equal(tree.root.findAll((node) => node.props.children === 'Private reasoning').length, 0);
+    assert.deepEqual(bodies(tree).map((node) => node.props.content), ['Streaming answer'], 'the public reply streams in its bubble');
+    const waiting = snapshot([tool('one')], 'waiting_resource');
+    await act(async () => tree.update(React.createElement(ChatMessages, chatProps({ messages: [message('', 'waiting_resource')], run: { ...waiting, resource: 'desktop' }, presentation: presentation(false) }))));
+    assert.ok(tree.root.findAllByType('AppText').some((node) => node.props.children === testI18n.native.t('process.waitComputer')), 'waiting keeps a status line');
+    await act(async () => tree.update(React.createElement(ChatMessages, chatProps({ messages: [message('Saved answer')], presentation: presentation(false) }))));
+    assert.deepEqual(bodies(tree).map((node) => node.props.content), ['Saved answer']);
+    assert.equal(tree.root.findAllByType('Pressable').some((node) => node.props.accessibilityState?.busy !== undefined), false, 'history offers no process disclosure');
+    await act(async () => tree.update(React.createElement(ChatMessages, chatProps({ messages: [message('', 'running')], run: live, presentation: presentation(true) }))));
+    assert.ok(timelines(tree) > 0, 'the timeline returns when the administrator shows processing steps');
   } finally { await act(async () => tree.unmount()); }
 });

@@ -1,4 +1,5 @@
 import { localizedError } from "./errors";
+import { createBotAPI } from "../../../shared/bots";
 import { t, getLocale } from "./i18n";
 import { translateError } from '../../../shared/i18n/errors';
 import { speechOutputMediaTypes } from '../../../shared/speech';
@@ -148,6 +149,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 const json = (method: string, value: unknown = {}) => ({ method, body: JSON.stringify(value) });
 const id = encodeURIComponent;
 
+export const botsApi = createBotAPI(request);
+
 export const api = {
   me: () => request<User>('/api/auth/me'),
   login: async (username: string, password: string) => {
@@ -195,7 +198,7 @@ export const api = {
   updateQueuedRun: (sessionId: string, runId: string, patch: { message: string }) => request<PendingRun>(`/api/sessions/${id(sessionId)}/queue/${id(runId)}`, json('PATCH', patch)),
   cancelQueuedRun: (sessionId: string, runId: string) => request<void>(`/api/sessions/${id(sessionId)}/queue/${id(runId)}`, { method: 'DELETE' }),
   cancelRun: (runId: string) => request<Snapshot>(`/api/runs/${id(runId)}/cancel`, json('POST')),
-  resumeRun: (runId: string, answer: string) => request<Snapshot>(`/api/runs/${id(runId)}/resume`, json('POST', { answer })),
+  resumeRun: (runId: string, answer: string, checkpoint_id?: string) => request<Snapshot>(`/api/runs/${id(runId)}/resume`, json('POST', { answer, checkpoint_id })),
   projects: () => request<Project[]>('/api/projects'),
   project: (projectId: string) => request<ProjectDetail>(`/api/projects/${id(projectId)}`),
   saveProject: (value: Partial<Project>) => request<Project>(value.id ? `/api/projects/${id(value.id)}` : '/api/projects', json(value.id ? 'PATCH' : 'POST', { name: value.name, instructions: value.instructions })),

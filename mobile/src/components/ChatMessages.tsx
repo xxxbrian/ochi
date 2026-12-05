@@ -5,7 +5,6 @@ import {
   Pressable,
   Share,
   StyleSheet,
-  TextInput,
   View,
 } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from "react-native-reanimated";
@@ -13,19 +12,25 @@ import {
   ArrowDown,
   Check,
   Copy,
+  ListTree,
   LoaderCircle,
-  MessageSquare,
-  MonitorPlay,
   Pencil,
+  Reply,
   RotateCcw,
   Share2,
-  ShieldCheck,
   Square,
   Volume2,
 } from "lucide-react-native";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import * as Clipboard from "expo-clipboard";
-import type { Message, Snapshot, WaitingInput } from "../lib/types";
+import type { Message, RunDecision, RunStatus, Snapshot, WaitingInput } from "../lib/types";
+import { needsDateSeparator, parsePeerReply } from "../../../shared/botMessages";
+import { BotAvatar } from "../bots/BotAvatar";
+import { botAvatar } from "../../../shared/botIdentity";
+import { DecisionReceipts, hasDecisions, WaitingCard } from "../bots/chat/WaitingCard";
+import { BotChatProvider, botIdentity, useBotChat, type BotChatPresentation } from "../bots/chat/context";
+import { DateSeparator, HandoffContext, isOriginRow, isRoutineResult, OriginRow, OutgoingPeerLines, RoutineResultMeta, UserBubbleFill } from "../bots/chat/Origins";
+import { RunCardRow, type RunCard } from "../bots/chat/RunCards";
 import { isActiveStatus, userFacingRunError } from "../lib/api";
 import { chatMessageKey, projectChatMessages, messagePresentation } from "../../../shared/conversation/projection";
 import { useRunDetail } from "../hooks/useRunDetail";
@@ -44,21 +49,70 @@ import {
 } from "./ScreenChrome";
 import { ArtifactCards } from "./Artifacts";
 import { Activity } from "./Activity";
+import { describeWorkStatus } from "../../../shared/conversation/processHeader";
+import { runEnd as runEndOf } from "../../../shared/botDecisions";
 import { ArtifactMarkdown } from "./ArtifactMarkdown";
 import { ProcessElapsed } from "./ProcessElapsed";
 
-type Row = { key: string; message: Message; snapshot?: Snapshot };
+type Row = {
+  key: string;
+  message: Message;
+  snapshot?: Snapshot;
+  /** Bubble layouts: a date separator above this row. */
+  separator?: boolean;
+  /** Same sender as the row above (4pt gap, no repeated name). */
+  continued?: boolean;
+  /** Last row of this sender's run (group avatar). */
+  runEnd?: boolean;
+  card?: RunCard;
+};
+export type { RunCard };
 type ProcessReadingChange = (runId: string, reading: boolean, interaction?: boolean) => void;
 type Disclosure = Record<string, boolean | undefined>;
 
 const BOTTOM_THRESHOLD = 130;
 const COPIED_MS = 1500;
 
-function projectRows(messages: Message[], run: Snapshot | null): Row[] {
-  return projectChatMessages(messages, run).filter((message) => message.role !== 'system').map((message) => ({
+function projectRows(messages: Message[], run: Snapshot | null, bubbles: boolean, cards: readonly RunCard[] = []): Row[] {
+  const rows: Row[] = projectChatMessages(messages, run).filter((message) => message.role !== 'system').map((message) => ({
     key: chatMessageKey(message), message,
     snapshot: message.role === 'assistant' && message.run_id === run?.run_id ? run ?? undefined : undefined,
   }));
+  // Waits and background work on runs with no assistant row go right after the request that started them.
+  for (const card of cards) {
+    if (rows.some((row) => row.message.role === "assistant" && row.message.run_id === card.runId)) continue;
+    const anchor = rows.findLastIndex((row) => row.message.run_id === card.runId);
+    const row: Row = {
+      key: `card:${card.runId}`,
+      card,
+      message: { id: `card:${card.runId}`, role: "assistant", content: "", run_id: card.runId, run_status: card.status, created_at: card.updatedAt ?? "" },
+    };
+    if (anchor < 0) rows.push(row);
+    else rows.splice(anchor + 1, 0, row);
+  }
+  if (!bubbles) return rows;
+  let previousTime: string | undefined;
+  return rows.map((row, index) => {
+    const at = row.message.created_at;
+    const separator = !row.card && Boolean(at) && needsDateSeparator(previousTime, at);
+    if (!row.card && at) previousTime = at;
+    const before = rows[index - 1];
+    const after = rows[index + 1];
+    const sender = senderKey(row);
+    const continued = !separator && Boolean(before) && senderKey(before!) === sender;
+    const nextTime = after?.message.created_at;
+    const nextSeparates = after && !after.card && nextTime ? needsDateSeparator(at, nextTime) : false;
+    const runEnd = !after || nextSeparates || senderKey(after) !== sender;
+    return { ...row, separator, continued, runEnd };
+  });
+}
+
+function senderKey(row: Row) {
+  if (row.card) return `card:${row.card.runId}`;
+  if (row.message.role === "user") return isOriginRow(row.message) ? `origin:${row.message.id}` : "user";
+  // A background routine result stands apart from the Bot's ordinary replies around it.
+  if (isRoutineResult(row.message)) return `routine:${row.message.id}`;
+  return `bot:${row.message.sender_id ?? ""}`;
 }
 
 /** The provider's UI cache; source tests mount with a partial provider that has no `useApp`. */
@@ -93,12 +147,22 @@ type Props = {
   refreshing: boolean;
   onRefresh: () => void;
   resume: (answer: string) => Promise<unknown>;
-  onRetry: (message: Message) => Promise<void>;
-  onEdit: (message: Message) => void;
+  onRetry?: (message: Message) => Promise<void>;
+  onEdit?: (message: Message) => void;
+  footer?: React.ReactElement | null;
   /** Opens the live Computer view from a running computer step or a permission request. */
   onOpenComputer?: () => void;
   bottomInset?: number;
   readAloud?: ReadAloudActions;
+  /** Bot and group chats: bubbles, receipts and sender identity. Ordinary Sessions omit it. */
+  presentation?: BotChatPresentation;
+  /** Waits and background work on runs other than `run` (session head `bot_runs`, group rows). */
+  runCards?: readonly RunCard[];
+  /** Answers a wait on any run of this chat. Defaults to `resume` for the current run. */
+  resumeRun?: (runId: string, answer: string, waiting: WaitingInput) => Promise<unknown>;
+  onStopRun?: (runId: string) => Promise<unknown>;
+  /** Rendered when there are no rows yet (Bot empty chat). */
+  empty?: React.ReactElement | null;
 };
 
 export const ChatMessages = memo(function ChatMessages({
@@ -113,9 +177,15 @@ export const ChatMessages = memo(function ChatMessages({
   resume,
   onRetry,
   onEdit,
+  footer,
   onOpenComputer,
   bottomInset = 16,
   readAloud,
+  presentation,
+  runCards,
+  resumeRun,
+  onStopRun,
+  empty,
 }: Props) {
   useI18n();
   const theme = useTokens();
@@ -136,7 +206,15 @@ export const ChatMessages = memo(function ChatMessages({
   const [readingTranscript, setReadingTranscript] = useState(false);
   const [viewportHeight, setViewportHeight] = useState(0);
   const processHeight = viewportHeight > 0 ? Math.max(48, viewportHeight - bottomInset) : undefined;
-  const rows = useMemo(() => projectRows(messages, run), [messages, run]);
+  const bubbles = Boolean(presentation);
+  const rows = useMemo(() => projectRows(messages, run, bubbles, runCards), [messages, run, bubbles, runCards]);
+  // Runs whose correlated peer_reply is already here: their outgoing line reads "Messaged", not "Waiting for".
+  const repliedRuns = useMemo(() => new Set(messages.flatMap((message) => {
+    if (message.origin !== "peer_reply") return [];
+    const parsed = parsePeerReply(message.content);
+    return parsed ? [parsed.requestRunId] : [];
+  })), [messages]);
+  const cardWaits = useMemo(() => new Map((runCards ?? []).map((card) => [card.runId, card])), [runCards]);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
@@ -310,6 +388,7 @@ export const ChatMessages = memo(function ChatMessages({
   }, [rows, saveAnchor]);
   const jumpFits = viewportHeight === 0 || viewportHeight - bottomInset >= 44;
   return (
+    <BotChatProvider value={presentation ?? null}>
     <View
       style={styles.fill}
       onLayout={(event) => {
@@ -321,7 +400,7 @@ export const ChatMessages = memo(function ChatMessages({
         ref={list}
         data={rows}
         keyExtractor={(item) => item.key}
-        getItemType={(item) => item.message.role}
+        getItemType={(item) => item.card ? "card" : bubbles && isOriginRow(item.message) ? "origin" : item.message.role}
         maintainVisibleContentPosition={{
           startRenderingFromBottom: initialTail.current,
           // Library auto-tail queues cannot be cancelled by process interaction.
@@ -377,38 +456,67 @@ export const ChatMessages = memo(function ChatMessages({
             </Pressable>
           ) : null
         }
-        renderItem={({ item }) =>
-          item.message.role === "user" ? (
-            <UserBubble
-              key={item.key}
-              message={item.message}
-              onEdit={item.message.id === editableId ? onEdit : undefined}
-            />
-          ) : (
-            <AssistantBubble
-              key={item.key}
-              itemKey={item.key}
-              message={item.message}
-              snapshot={item.snapshot}
-              sessionKey={sessionKey}
-              cache={cache}
-              onResume={resume}
-              onRetry={item.key === retryableKey ? onRetry : undefined}
-              onOpenComputer={onOpenComputer}
-              processHeight={processHeight}
-              onProcessReadingChange={onProcessReadingChange}
-              readingTranscript={readingTranscript}
-              onViewAnswer={(offset) => viewAnswer(item.key, offset)}
-              speechEnabled={readAloud?.enabled}
-              speechBlocked={readAloud?.blocked}
-              speechStatus={readAloud?.status?.id === item.key ? readAloud?.status : undefined}
-              onReadAloud={readAloud?.toggle}
-            />
-          )
-        }
+        ListFooterComponent={footer}
+        ListEmptyComponent={empty}
+        renderItem={({ item }) => {
+          const message = item.message;
+          const separator = item.separator ? <DateSeparator at={message.created_at} /> : null;
+          if (item.card) {
+            return <RunCardRow card={item.card} onResume={(answer, waiting) => resumeRun ? resumeRun(item.card!.runId, answer, waiting) : resume(answer)}
+              onStop={onStopRun} onOpenComputer={onOpenComputer} />;
+          }
+          if (message.role === "user") {
+            if (bubbles && isOriginRow(message)) return <>{separator}<OriginRow message={message} /></>;
+            return (
+              <>
+                {separator}
+                <UserBubble
+                  message={message}
+                  bubble={bubbles}
+                  continued={item.continued}
+                  onEdit={message.id === editableId ? onEdit : undefined}
+                />
+              </>
+            );
+          }
+          const card = message.run_id ? cardWaits.get(message.run_id) : undefined;
+          return (
+            <>
+              {separator}
+              {bubbles && isRoutineResult(message) ? <RoutineResultMeta message={message} /> : null}
+              <AssistantBubble
+                itemKey={item.key}
+                message={message}
+                snapshot={item.snapshot}
+                sessionKey={sessionKey}
+                cache={cache}
+                onResume={card && message.run_id && resumeRun
+                  ? (answer: string) => card.waiting ? resumeRun(message.run_id!, answer, card.waiting) : resume(answer)
+                  : resume}
+                extraWaiting={card?.waiting}
+                extraDecisions={card?.decisions}
+                onRetry={item.key === retryableKey ? onRetry : undefined}
+                onOpenComputer={onOpenComputer}
+                processHeight={processHeight}
+                onProcessReadingChange={onProcessReadingChange}
+                readingTranscript={readingTranscript}
+                onViewAnswer={(offset) => viewAnswer(item.key, offset)}
+                speechEnabled={readAloud?.enabled}
+                speechBlocked={readAloud?.blocked}
+                speechStatus={readAloud?.status?.id === item.key ? readAloud?.status : undefined}
+                onReadAloud={readAloud?.toggle}
+                bubble={bubbles}
+                continued={item.continued}
+                runEnd={item.runEnd}
+                replied={Boolean(message.run_id && repliedRuns.has(message.run_id))}
+              />
+            </>
+          );
+        }}
       />
       <JumpPill visible={showJump && jumpFits} bottom={bottomInset + theme.space["2"]} onPress={jumpToLatest} />
     </View>
+    </BotChatProvider>
   );
 });
 
@@ -464,14 +572,36 @@ function copyWithFeedback(text: string) {
 const UserBubble = memo(function UserBubble({
   message,
   onEdit,
+  bubble = false,
+  continued = false,
 }: {
   message: Message;
   onEdit?: Props["onEdit"];
+  bubble?: boolean;
+  continued?: boolean;
 }) {
   useI18n();
   const theme = useTokens();
+  const presentation = useBotChat();
   const shape = theme.userMessage;
-  const width = `${shape.maxWidth}%` as const;
+  const width = bubble ? "82%" as const : `${shape.maxWidth}%` as const;
+  const items = [
+    { key: "copy", title: t("common.copy"), icon: Copy, onPress: () => void copyWithFeedback(message.content).catch(() => undefined) },
+    ...(onEdit ? [{ key: "edit", title: t("chat.editMessage"), icon: Pencil, onPress: () => onEdit(message) }] : []),
+  ];
+  if (bubble && presentation) {
+    return (
+      <View style={[styles.userRow, { marginTop: continued ? 4 : theme.space["3"] + 2 }]}>
+        <View style={{ maxWidth: width, width: message.attachments?.length ? width : undefined, alignItems: "flex-end" }}>
+          <ArtifactCards files={message.attachments} />
+          <LongPressMenu label={message.content} items={items}>
+            <UserBubbleFill message={message} presentation={presentation} />
+          </LongPressMenu>
+          <HandoffContext message={message} />
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={[styles.userRow, { marginTop: theme.space["3"] + 2, marginBottom: theme.space["4"] + 2 }]}>
       <View
@@ -482,10 +612,7 @@ const UserBubble = memo(function UserBubble({
         }}
       >
         <ArtifactCards files={message.attachments} />
-        <LongPressMenu label={message.content} items={[
-          { key: "copy", title: t("common.copy"), icon: Copy, onPress: () => void copyWithFeedback(message.content).catch(() => undefined) },
-          ...(onEdit ? [{ key: "edit", title: t("chat.editMessage"), icon: Pencil, onPress: () => onEdit(message) }] : []),
-        ]}>
+        <LongPressMenu label={message.content} items={items}>
           <View style={{
             backgroundColor: theme.colors.userFill,
             borderRadius: shape.radius,
@@ -502,6 +629,15 @@ const UserBubble = memo(function UserBubble({
     </View>
   );
 });
+
+/** A group sender's name in its body colour (Quiet); pale bodies fall back to ink so the name stays readable. */
+function botTextColor(theme: ReturnType<typeof useTokens>, bot: { id: string; avatar?: string | null }) {
+  const body = (theme.bots as Record<string, { body: string }>)[botAvatar(bot).color]?.body;
+  if (!body || !/^#[0-9a-f]{6}$/i.test(body)) return theme.colors.ink2;
+  const value = parseInt(body.slice(1), 16);
+  const lightness = (0.299 * (value >> 16) + 0.587 * ((value >> 8) & 255) + 0.114 * (value & 255)) / 255;
+  return (theme.dark ? lightness < 0.3 : lightness > 0.82) ? theme.colors.ink2 : body;
+}
 
 /** Copy action whose icon flashes to a check after a successful copy. */
 function CopyAction({ content, onCopied }: { content: string; onCopied?: () => void }) {
@@ -555,6 +691,12 @@ const AssistantBubble = memo(function AssistantBubble({
   speechBlocked,
   speechStatus,
   onReadAloud,
+  extraWaiting,
+  extraDecisions,
+  bubble = false,
+  continued = false,
+  runEnd = true,
+  replied = false,
 }: {
   itemKey: string;
   message: Message;
@@ -572,9 +714,18 @@ const AssistantBubble = memo(function AssistantBubble({
   speechBlocked?: boolean;
   speechStatus?: ReadAloudActions["status"];
   onReadAloud?: ReadAloudActions["toggle"];
+  /** A wait on this run reported outside its snapshot (session head `bot_runs`, group rows). */
+  extraWaiting?: WaitingInput;
+  /** Decisions of this run reported outside its snapshot and row (a settled run card). */
+  extraDecisions?: RunDecision[];
+  bubble?: boolean;
+  continued?: boolean;
+  runEnd?: boolean;
+  replied?: boolean;
 }) {
   useI18n();
   const theme = useTokens();
+  const chatPresentation = useBotChat();
   const [error, setError] = useState<DisplayError>("");
   const runId = message.run_id;
   // Disclosure choices live in the conversation cache so they survive cell recycling and conversation switches.
@@ -634,10 +785,139 @@ const AssistantBubble = memo(function AssistantBubble({
     void onRetry({ ...message, content }).catch((reason) => setError(errorForDisplay(reason, "error.retry")));
   }
   const xs = { color: theme.colors.subtle, fontFamily: uiFont(theme), fontVariant: ["tabular-nums" as const] };
+  const waitingNow = provided?.waiting_input && status === "waiting_user" ? provided.waiting_input : extraWaiting;
+  // The server's record of this run's settled waits; the live snapshot may be ahead of the row.
+  const recorded = useMemo(() => [provided?.decisions, saved?.decisions, message.decisions, extraDecisions],
+    [provided?.decisions, saved?.decisions, message.decisions, extraDecisions]);
+  // A cancelled run whose last recorded decision expired reads as expired; a person's Stop stays "Stopped".
+  const expired = recorded.some((list) => runEndOf(status, list) === "expired");
+  const group = chatPresentation?.kind === "group";
+  const sender = chatPresentation
+    ? group ? botIdentity(chatPresentation, message.sender_id, t("bot.anotherBot")) : chatPresentation.self
+    : undefined;
+  const failureLine = (status === "failed" || status === "interrupted") && (
+    <View style={[styles.row, { gap: theme.space["3"], marginTop: theme.space["2"] }]}>
+      <AppText size={theme.scaledType.sm} style={{ color: theme.colors.danger, flexShrink: 1 }}>
+        {files?.length
+          ? t("error.runFilesAvailable")
+          : content.trim() ? t("error.replyPartial") : t("error.replyFailed")}
+      </AppText>
+      {onRetry && <Pressable accessibilityRole="button" accessibilityLabel={t("common.retry")} onPress={retry}
+        hitSlop={{ top: 6, bottom: 6 }} style={styles.textAction}>
+        <AppText size={theme.scaledType.sm} weight="medium" style={{ color: theme.colors.ink, fontFamily: uiFont(theme, "medium") }}>
+          {t("common.retry")}</AppText>
+      </Pressable>}
+    </View>
+  );
+  const bubbleMenu = [
+    ...(content ? [{ key: "copy", title: t("common.copy"), icon: Copy, onPress: () => void copyWithFeedback(content).catch(() => undefined) }] : []),
+    ...(content ? [{ key: "share", title: t("chat.shareReply"), icon: Share2, onPress: () => void Share.share({ message: content }) }] : []),
+    ...(speechText && onReadAloud ? [{ key: speaking ? "stopSpeak" : "speak", title: t(speaking ? "speech.stopReading" : "speech.readAloud"), icon: speaking ? Square : Volume2,
+      onPress: () => onReadAloud(itemKey, speechText) }] : []),
+    ...(group && chatPresentation?.onReply && runId ? [{ key: "reply", title: t("bot.reply"), icon: Reply, onPress: () => chatPresentation?.onReply?.(message) }] : []),
+    ...(group && process && runId && chatPresentation?.processVisible ? [{ key: "process", title: t(historyOpen ? "bot.hideProcess" : "bot.showProcess"), icon: ListTree,
+      onPress: () => {
+        if (historyOpen) {
+          setHistoryOpen(false);
+          if (persist) persist.cache.setRunDisclosure(persist.sessionKey, persist.runId, { historyOpen: false });
+        } else loadHistory();
+      } }] : []),
+  ];
+  const copyLabel = content || sender?.name || "";
+  const bubbleFrame = (content: React.ReactNode, wide = false, key?: string) => (
+    <LongPressMenu key={key} label={copyLabel} items={bubbleMenu}
+      style={wide ? { maxWidth: "82%", width: "100%" } : { maxWidth: "82%" }}>
+      <View style={{
+        backgroundColor: theme.colors.bubbleInFill,
+        borderColor: theme.colors.bubbleInRing,
+        borderWidth: theme.flags.monoUi ? StyleSheet.hairlineWidth : 0,
+        borderRadius: theme.radius.bubble,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+      }}>{content}</View>
+    </LongPressMenu>
+  );
+  const processView = process && (display ? (
+    <Activity snapshot={display} expired={expired} defaultExpanded={historyOpen} availableHeight={processHeight} onReadingChange={readingChange}
+      readingTranscript={readingTranscript} onViewAnswer={onViewAnswer} onOpenComputer={onOpenComputer}
+      disclosure={persist ? nodes : undefined} onDisclosureChange={persist ? changeDisclosure : undefined}
+      wrapProse={bubble && chatPresentation ? (content, key) => <View style={styles.bubbleSlot}>{bubbleFrame(content, true, key)}</View> : undefined} />
+  ) : (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ busy: historyLoading }}
+      onPress={() => void loadHistory()}
+      style={({ pressed }) => [styles.history, { gap: theme.space["2"], marginBottom: theme.space["2"], opacity: pressed ? 0.6 : 1 }]}
+    >
+      <AppText size={theme.scaledType.sm} style={{ color: theme.colors.muted, fontFamily: uiFont(theme) }}>
+        {message.run_status === "completed" ? t("status.completed") : message.run_status === "cancelled" ? t(expired ? "status.expired" : "status.stopped") : message.run_status === "failed" || message.run_status === "interrupted" ? t("status.incomplete") : t("process.history")}{message.step_count ? ` ${t("process.steps", { count: message.step_count })}` : ""}
+      </AppText>
+      <ProcessElapsed createdAt={message.run_created_at} updatedAt={message.run_updated_at} active={active} />
+      {historyLoading ? <LoadingDots color={theme.colors.subtle} /> : null}
+    </Pressable>
+  ));
+  if (bubble && chatPresentation) {
+    // With the administrator's process policy off, only the public reply, status, cards and errors render.
+    const hideProcess = !chatPresentation.processVisible;
+    // Group chats show the process only on request; a single Bot's chat keeps its timeline above the bubble.
+    const showProcess = !hideProcess && (!group || historyOpen);
+    const bodyText = hideProcess ? content : bodyFallback;
+    const wide = /```|\n\|.*\|/.test(bodyText ?? "");
+    const typing = active && status !== "waiting_user" && !bodyText && (hideProcess || group || !display);
+    const work = hideProcess && status !== "running" && status !== "waiting_user" ? describeWorkStatus({ status, waitingKind: waitingNow?.kind, resource: current?.resource, expired }) : null;
+    // A finished group turn with nothing to show (no text, files, wait or receipt) is not drawn at all.
+    if (group && !showProcess && !bodyText && !typing && !waitingNow && !files?.length && !hasDecisions(runId, ...recorded) &&
+      status !== "failed" && status !== "interrupted" && !work) return null;
+    return (
+      <View style={[styles.assistant, { marginTop: continued ? 4 : theme.space["3"] + 2 }]}>
+        {group && sender && !continued ? (
+          <AppText size={theme.scaledType.xs} weight="medium" numberOfLines={1}
+            style={{ marginLeft: 32 + 4, marginBottom: 4, fontFamily: uiFont(theme, "medium"),
+              color: theme.flags.botTint ? botTextColor(theme, sender) : theme.colors.ink2 }}>{sender.name}</AppText>
+        ) : null}
+        <View style={styles.bubbleRow}>
+          {group ? (
+            <View style={{ width: 24, marginRight: 8, marginBottom: 2 }}>
+              {runEnd && sender ? <BotAvatar bot={sender} size={24} busy={active} life={active ? "live" : "static"} /> : null}
+            </View>
+          ) : null}
+          <View style={styles.bubbleColumn}>
+            {/* Settled decisions head the run they unblocked; a live wait follows the text so far. */}
+            <DecisionReceipts runId={runId} recorded={recorded} bot={sender} />
+            {showProcess ? <View style={{ width: "100%" }}>{processView}</View> : null}
+            <OutgoingPeerLines snapshot={saved} replied={replied}
+              settledRunId={runId && !active && (message.step_count || message.has_process) ? runId : undefined} />
+            {bodyText || typing ? bubbleFrame(bodyText
+              // Group bubbles route long-press to Reply/Copy/process; the native text selection would swallow it.
+              ? <View pointerEvents={group ? "none" : "auto"}><ArtifactMarkdown content={bodyText} files={files} streaming={active} /></View>
+              : <View style={{ paddingVertical: 4 }}><LoadingDots color={theme.colors.muted} /></View>, wide) : null}
+            {showProcess && needsTerminal && (detail.loading || detail.failed) && (
+              <View style={[styles.row, { gap: theme.space["2"], marginTop: 4 }]}>
+                <AppText size={theme.scaledType.xs} style={xs}>{detail.loading ? t("process.syncing") : t("error.processSync")}</AppText>
+                {detail.loading ? <LoadingDots color={theme.colors.subtle} /> : (
+                  <Pressable accessibilityRole="button" accessibilityLabel={t("process.retrySync")} onPress={detail.retry}
+                    hitSlop={{ top: 6, bottom: 6 }} style={styles.textAction}>
+                    <AppText size={theme.scaledType.xs} weight="medium" style={{ color: theme.colors.ink, fontFamily: uiFont(theme, "medium") }}>{t("common.retry")}</AppText>
+                  </Pressable>
+                )}
+              </View>
+            )}
+            {work ? <AppText size={theme.scaledType.xs} style={[xs, { marginTop: 4 }]} accessibilityRole="text">{work.label}</AppText> : null}
+            {files?.length ? <View style={{ width: "82%", marginTop: 6 }}><ArtifactCards files={files} /></View> : null}
+            {waitingNow ? <WaitingCard waiting={waitingNow} runId={runId} status={status} recorded={recorded} bot={sender} onResume={onResume} onOpenComputer={onOpenComputer} /> : null}
+            {failureLine}
+            {!current && <ErrorNotice error={message.run_error ? userFacingRunError(message.run_error, Boolean(files?.length), message.run_error_code) : undefined} />}
+            <ErrorNotice error={error} />
+            <ErrorNotice error={speechStatus?.error} />
+          </View>
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={[styles.assistant, { paddingBottom: theme.space["5"] + 2, paddingTop: theme.space["1"] }]}>
       {process && (display ? (
-        <Activity snapshot={display} defaultExpanded={historyOpen} availableHeight={processHeight} onReadingChange={readingChange}
+        <Activity snapshot={display} expired={expired} defaultExpanded={historyOpen} availableHeight={processHeight} onReadingChange={readingChange}
           readingTranscript={readingTranscript} onViewAnswer={onViewAnswer} onOpenComputer={onOpenComputer}
           disclosure={persist ? nodes : undefined} onDisclosureChange={persist ? changeDisclosure : undefined} />
       ) : (
@@ -648,7 +928,7 @@ const AssistantBubble = memo(function AssistantBubble({
           style={({ pressed }) => [styles.history, { gap: theme.space["2"], marginBottom: theme.space["2"], opacity: pressed ? 0.6 : 1 }]}
         >
           <AppText size={theme.scaledType.sm} style={{ color: theme.colors.muted, fontFamily: uiFont(theme) }}>
-            {message.run_status === "completed" ? t("status.completed") : message.run_status === "cancelled" ? t("status.stopped") : message.run_status === "failed" || message.run_status === "interrupted" ? t("status.incomplete") : t("process.history")}{message.step_count ? ` ${t("process.steps", { count: message.step_count })}` : ""}
+            {message.run_status === "completed" ? t("status.completed") : message.run_status === "cancelled" ? t(expired ? "status.expired" : "status.stopped") : message.run_status === "failed" || message.run_status === "interrupted" ? t("status.incomplete") : t("process.history")}{message.step_count ? ` ${t("process.steps", { count: message.step_count })}` : ""}
           </AppText>
           <ProcessElapsed createdAt={message.run_created_at} updatedAt={message.run_updated_at} active={active} />
           {historyLoading ? <LoadingDots color={theme.colors.subtle} /> : null}
@@ -673,9 +953,8 @@ const AssistantBubble = memo(function AssistantBubble({
         />
       ) : null}
       <ArtifactCards files={files} />
-      {provided?.waiting_input && status === "waiting_user" && (
-        <WaitingCard waiting={provided.waiting_input} onResume={onResume} onOpenComputer={onOpenComputer} />
-      )}
+      <DecisionReceipts runId={runId} recorded={recorded} />
+      <WaitingCard waiting={waitingNow} runId={runId} status={status} recorded={recorded} onResume={onResume} onOpenComputer={onOpenComputer} />
       {!active && content ? (
         <View style={[styles.row, styles.actions]}>
           <CopyAction content={content} />
@@ -733,156 +1012,7 @@ const AssistantBubble = memo(function AssistantBubble({
   );
 });
 
-export function WaitingCard({
-  waiting,
-  onResume,
-  onOpenComputer,
-}: {
-  waiting: WaitingInput;
-  onResume: (answer: string) => Promise<unknown>;
-  onOpenComputer?: () => void;
-}) {
-  useI18n();
-  const theme = useTokens();
-  const [answer, setAnswer] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<DisplayError>("");
-  const permission = waiting.kind === "computer_permission";
-  async function resume(value: string) {
-    if (!value.trim() || busy) return;
-    void (value === "deny" && permission ? haptics.warning() : haptics.confirm());
-    setBusy(true);
-    setError("");
-    try {
-      await onResume(value);
-    } catch (reason) {
-      setError(errorForDisplay(reason, "error.send"));
-      void haptics.error();
-    } finally {
-      setBusy(false);
-    }
-  }
-  const HeaderIcon = permission ? ShieldCheck : MessageSquare;
-  return (
-    <View
-      style={[styles.waiting, {
-        backgroundColor: theme.colors.raised,
-        borderColor: theme.colors.lineStrong,
-        borderRadius: theme.radius.lg,
-        boxShadow: theme.shadow.card,
-        padding: theme.space["4"] - 2,
-        gap: theme.space["3"] - 1,
-        marginTop: theme.space["3"] - 2,
-      }]}
-    >
-      <View style={[styles.row, { gap: theme.space["2"] }]}>
-        <HeaderIcon size={16} strokeWidth={2} color={theme.colors.ink} />
-        <AppText size={theme.scaledType.ui} weight="medium" accessibilityRole="header"
-          style={{ color: theme.colors.ink, fontFamily: uiFont(theme, "medium") }}>
-          {permission ? t("permission.useComputer") : t("status.waitingReply")}
-        </AppText>
-      </View>
-      <AppText size={theme.scaledType.prose} style={{ color: theme.colors.ink2 }}>{waiting.question}</AppText>
-      {permission ? (
-        <View style={[styles.wrap, { gap: theme.space["2"] }]}>
-          <Button busy={busy} onPress={() => void resume("allow_once")}>
-            {t("permission.once")}</Button>
-          <Button
-            secondary
-            disabled={busy}
-            onPress={() => void resume("allow_session")}
-          >
-            {t("permission.session")}</Button>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("permission.deny")}
-            disabled={busy}
-            onPress={() => void resume("deny")}
-            style={({ pressed }) => [styles.textAction, { paddingHorizontal: theme.space["3"], borderRadius: theme.radius.md, backgroundColor: pressed ? theme.colors.hover : undefined }]}
-          >
-            <AppText size={theme.scaledType.sm} style={{ color: theme.colors.muted, fontFamily: uiFont(theme) }}>
-              {t("permission.deny")}</AppText>
-          </Pressable>
-          {onOpenComputer ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("computer.viewLive")}
-              onPress={() => { void haptics.tap(); onOpenComputer(); }}
-              style={({ pressed }) => [styles.textAction, styles.row, { gap: theme.space["1"] + 2, paddingHorizontal: theme.space["3"], borderRadius: theme.radius.md, backgroundColor: pressed ? theme.colors.hover : undefined }]}
-            >
-              <MonitorPlay size={15} strokeWidth={2} color={theme.colors.ink2} />
-              <AppText size={theme.scaledType.sm} style={{ color: theme.colors.ink2, fontFamily: uiFont(theme) }}>
-                {t("computer.viewLive")}</AppText>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : (
-        <>
-          {waiting.options?.length ? (
-            <View style={[styles.wrap, { gap: theme.space["2"] }]}>
-              {waiting.options.map((option) => {
-                const selected = answer === option;
-                return (
-                  <Pressable
-                    key={option}
-                    accessibilityRole="button"
-                    accessibilityLabel={option}
-                    accessibilityState={{ selected, disabled: busy }}
-                    disabled={busy}
-                    onPress={() => { void haptics.select(); setAnswer(option); }}
-                    style={({ pressed }) => [styles.option, {
-                      minHeight: theme.scaledControl.touch,
-                      paddingHorizontal: theme.space["3"] + 2,
-                      borderRadius: theme.radius.md,
-                      borderColor: selected ? theme.colors.ink : theme.colors.line,
-                      backgroundColor: selected ? theme.colors.active : pressed ? theme.colors.hover : theme.colors.raised,
-                    }]}
-                  >
-                    <AppText size={theme.scaledType.sm} weight={selected ? "medium" : "regular"}
-                      style={{ color: theme.colors.ink, fontFamily: uiFont(theme, selected ? "medium" : "regular") }}>
-                      {option}
-                    </AppText>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
-          <View style={[styles.row, { gap: theme.space["2"] }]}>
-            <TextInput
-              value={answer}
-              onChangeText={setAnswer}
-              editable={!busy}
-              placeholder={t("chat.enterReply")}
-              placeholderTextColor={theme.colors.subtle}
-              returnKeyType="send"
-              onSubmitEditing={() => void resume(answer)}
-              style={{
-                flex: 1,
-                minHeight: theme.scaledControl.touch,
-                paddingHorizontal: theme.space["3"],
-                paddingVertical: theme.space["2"],
-                borderRadius: theme.radius.md,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.line,
-                backgroundColor: theme.colors.sunken,
-                color: theme.colors.ink,
-                fontSize: theme.scaledType.prose,
-                fontFamily: theme.fonts.regular,
-              }}
-            />
-            <Button
-              disabled={!answer.trim()}
-              busy={busy}
-              onPress={() => void resume(answer)}
-            >
-              {t("common.continue")}</Button>
-          </View>
-        </>
-      )}
-      <ErrorNotice error={error} />
-    </View>
-  );
-}
+export { WaitingCard } from "../bots/chat/WaitingCard";
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
@@ -910,6 +1040,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  waiting: { borderWidth: StyleSheet.hairlineWidth },
-  option: { borderWidth: StyleSheet.hairlineWidth, justifyContent: "center" },
+  bubbleRow: { flexDirection: "row", alignItems: "flex-end", width: "100%" },
+  bubbleSlot: { width: "100%", alignItems: "flex-start", marginVertical: 2 },
+  bubbleColumn: { flex: 1, minWidth: 0, alignItems: "flex-start" },
 });

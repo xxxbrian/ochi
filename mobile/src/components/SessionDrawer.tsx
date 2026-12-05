@@ -11,6 +11,10 @@ import {
   type ViewInstance,
 } from "react-native";
 import {
+  Bot as BotIcon,
+  ChevronRight,
+  MessageSquare,
+  Plus,
   CalendarClock,
   Download,
   Folder,
@@ -52,6 +56,9 @@ import { SessionTitleDialog } from "../ui/SessionTitleDialog";
 import { LoadingDots, SessionWave, SkelRows, toast, uiFont, useTokens } from "../ui/Primitives";
 import { AppText, ErrorNotice } from "./ScreenChrome";
 import { SessionSearch } from "./SessionSearch";
+import { useBotDirectory, recentConversations } from "../bots/data";
+import { BotRow, GroupRow, groupMembers } from "../bots/BotRows";
+import { BotProfileSheet } from "../bots/BotProfileSheet";
 
 const groupLabels: Record<SessionGroupKey, MessageKey> = {
   today: "sidebar.group.today",
@@ -88,6 +95,7 @@ export function SessionDrawer({
   onNewChat,
   onDeletedSession,
   activeId,
+  activeGroupId,
   wide = false,
   collapsed = false,
   onToggleCollapse,
@@ -102,6 +110,8 @@ export function SessionDrawer({
   onNewChat: () => void;
   onDeletedSession: (sessionId: string) => void;
   activeId?: string;
+  /** The open group chat, so its row shows selected. */
+  activeGroupId?: string;
   wide?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -395,6 +405,7 @@ export function SessionDrawer({
         <RailButton icon={PanelLeftOpen} label={t("sidebar.expand")} onPress={() => onToggleCollapse?.()} />
         <RailButton icon={SquarePen} label={t("chat.new")} onPress={onNewChat} />
         <RailButton icon={Search} label={t("search.chats")} onPress={openSearch} />
+        <RailButton icon={BotIcon} label={t("bot.title")} onPress={() => navigate("/bots")} />
         <RailButton icon={Folder} label={t("project.title")} onPress={() => navigate("/projects")} />
         <RailButton icon={CalendarClock} label={t("schedule.title")} onPress={() => navigate("/tasks")} />
         <RailButton
@@ -420,6 +431,7 @@ export function SessionDrawer({
   }
 
   const destinations: { key: string; icon: LucideIcon; title: string; selected?: boolean; onPress: () => void }[] = [
+    { key: "bots", icon: BotIcon, title: t("bot.title"), onPress: () => navigate("/bots") },
     { key: "tasks", icon: CalendarClock, title: t("schedule.title"), onPress: () => navigate("/tasks") },
     { key: "projects", icon: Folder, title: t("project.title"), onPress: () => navigate("/projects") },
     {
@@ -497,11 +509,14 @@ export function SessionDrawer({
                     item.selected && { backgroundColor: colors.hover },
                   ]}
                 >
-                  <item.icon size={22} color={item.selected ? colors.ink : colors.muted} strokeWidth={1.8} />
-                  <AppText size={16}>{item.title}</AppText>
+                  <View style={styles.destinationIcon}>
+                    <item.icon size={21} color={item.selected ? colors.ink : colors.muted} strokeWidth={1.8} />
+                  </View>
+                  <AppText size={15.5} numberOfLines={1} style={{ flexShrink: 1 }}>{item.title}</AppText>
                 </Pressable>
               ))}
             </View>
+            <DrawerBots open={open} activeId={activeId} activeGroupId={activeGroupId} navigate={navigate} canAct={canAct} />
             <ErrorNotice error={error || listError} />
           </View>
         }
@@ -677,6 +692,60 @@ function DrawerSession({
   );
 }
 
+const DRAWER_BOT_ROWS = 6;
+
+/** Bots and group chats, newest activity first, as Rakazo chat-list rows; "+" creates a Bot. */
+function DrawerBots({ open, activeId, activeGroupId, navigate, canAct }: {
+  open: boolean;
+  activeId?: string;
+  activeGroupId?: string;
+  navigate: (path: string) => void;
+  canAct: () => boolean;
+}) {
+  useI18n();
+  const theme = useTokens();
+  const { colors } = theme;
+  const { user } = useApp();
+  const directory = useBotDirectory(user?.id, open ? 15_000 : false);
+  const [creating, setCreating] = useState(false);
+  const rows = useMemo(() => recentConversations(directory.bots, directory.groups), [directory.bots, directory.groups]);
+  if (!directory.loaded && !rows.length) return null;
+  const now = Date.now();
+  const shown = rows.slice(0, DRAWER_BOT_ROWS);
+  return (
+    <View style={styles.bots}>
+      <View style={styles.botsHeader}>
+        <AppText size={11} accessibilityRole="header"
+          style={[styles.botsLabel, { color: colors.subtle, fontFamily: uiFont(theme, "medium") }]}>
+          {t("bot.title").toLocaleUpperCase()}
+        </AppText>
+        <IconButton icon={Plus} label={t("bot.new")} size={32} iconSize={17} color={colors.muted}
+          onPress={() => { if (canAct()) setCreating(true); }} />
+      </View>
+      {shown.map((row) => row.kind === "bot" ? (
+        <BotRow key={`bot:${row.id}`} bot={row.bot} size={40} now={now} selected={activeId === row.bot.session_id}
+          onPress={() => navigate(`/bots/${encodeURIComponent(row.id)}`)}
+          menu={[
+            { key: "open", title: t("bot.chat"), icon: MessageSquare, onPress: () => navigate(`/bots/${encodeURIComponent(row.id)}`) },
+            { key: "settings", title: t("bot.settings"), icon: Settings, onPress: () => navigate(`/bots/${encodeURIComponent(row.id)}/settings`) },
+          ]} />
+      ) : (
+        <GroupRow key={`group:${row.id}`} group={row.group} members={groupMembers(row.group, directory.all)} size={40} now={now}
+          selected={activeGroupId === row.id} onPress={() => navigate(`/bots/groups/${encodeURIComponent(row.id)}`)} />
+      ))}
+      {rows.length > DRAWER_BOT_ROWS ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={t("bot.allBots")} onPress={() => navigate("/bots")}
+          style={({ pressed }) => [styles.allBots, { borderRadius: theme.radius.md }, pressed && { backgroundColor: colors.hover }]}>
+          <View style={styles.allBotsIcon}><ChevronRight size={18} color={colors.muted} strokeWidth={1.8} /></View>
+          <AppText size={14.5} style={{ color: colors.muted }}>{t("bot.allBots")}</AppText>
+        </Pressable>
+      ) : null}
+      <BotProfileSheet visible={creating} onClose={() => setCreating(false)}
+        onSaved={(bot) => { setCreating(false); navigate(`/bots/${encodeURIComponent(bot.id)}?focus=1`); }} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   drawer: { flex: 1, paddingHorizontal: 14 },
   rail: { flex: 1, alignItems: "center", gap: 4 },
@@ -700,11 +769,17 @@ const styles = StyleSheet.create({
   destination: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 15,
+    gap: 12,
     minHeight: 44,
-    paddingHorizontal: 7,
+    paddingHorizontal: 10,
   },
+  destinationIcon: { width: 24, height: 24, alignItems: "center", justifyContent: "center" },
   label: { marginTop: 14, marginBottom: 6, paddingLeft: 10, letterSpacing: 0.6 },
+  bots: { paddingBottom: 6, gap: 1 },
+  botsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 6, marginBottom: 2, paddingRight: 2 },
+  botsLabel: { paddingLeft: 10, letterSpacing: 0.6 },
+  allBots: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 40, paddingHorizontal: 10 },
+  allBotsIcon: { width: 40, alignItems: "center" },
   skeleton: { paddingHorizontal: 10, paddingVertical: 14 },
   footer: { alignItems: "center", justifyContent: "center", paddingVertical: 12 },
   sessionTrigger: { width: "100%" },

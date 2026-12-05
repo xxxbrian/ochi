@@ -20,7 +20,7 @@ function harness(file, name, props, { width = 393, height = 852, insets = { top:
   const keyboardCalls = [];
   const theme = { ...viewer.appTheme(), fonts: { medium: 'medium', regular: 'regular', semibold: 'semibold' }, colors: { surface: '#fff', text: '#111', muted: '#777' } };
   const navigation = { setParams() {}, isFocused: () => true };
-  const chat = { messages: [], pending: [], session: { id: 'test', title: 'Test' }, refresh() {} };
+  const chat = { messages: [], pending: [], botRuns: [], session: { id: 'test', title: 'Test' }, refresh() {} };
   const instructions = { items: [] };
   const app = { ...theme, dark: false, models: [], preferences: {}, refreshPreferences() {}, invalidateLists() {} };
   const nativeAnimated = { Value: class { interpolate() { return {}; } }, View: 'Animated.View', timing: () => ({ start() {}, stop() {} }) };
@@ -100,6 +100,11 @@ function harness(file, name, props, { width = 393, height = 852, insets = { top:
         if (imported === '../lib/haptics') return { selectionHaptic() {}, ...viewer.viewerImports['../lib/haptics'] };
         if (imported in viewer.viewerImports) return viewer.viewerImports[imported];
         if (imported === '../lib/exportTranscript') return { exportTranscript: async () => {} };
+        if (imported === '../lib/botDraft') return { takeBotDraft() {}, stageBotDraft() {} };
+        if (imported === '../bots/data') return { useBotDirectory: () => ({ all: [], bots: [], archived: [], groups: [], loaded: true, error: '', refresh: async () => {} }) };
+        if (imported === '../bots/chat/RunCards') return { useRunCards: () => [] };
+        if (imported === '../../../shared/botDecisions') return { runEnd: (status) => status };
+        if (imported.startsWith('../bots/')) return new Proxy({}, { get: (_target, key) => key });
         if (imported === '../ui/Primitives') return viewer.primitivesStub();
         if (imported === 'expo-file-system/legacy') return { EncodingType: { Base64: 'base64' }, readAsStringAsync: async () => '' };
         if (imported === '../../brand.config') return { brand: { displayName: 'Ochi' } };

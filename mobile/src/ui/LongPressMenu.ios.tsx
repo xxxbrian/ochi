@@ -7,6 +7,9 @@ import type { LongPressMenuProps } from './LongPressMenu';
 
 const symbols: Record<string, ButtonProps['systemImage']> = {
   copy: 'doc.on.doc', edit: 'pencil', rename: 'pencil', delete: 'trash', share: 'square.and.arrow.up',
+  // Bot transcript and list actions.
+  reply: 'arrowshape.turn.up.left', process: 'list.bullet.indent', speak: 'speaker.wave.2', stopSpeak: 'stop',
+  open: 'bubble.left', settings: 'gearshape', archive: 'archivebox',
 };
 
 export function LongPressMenu({ items, children, preview, label, onPress, style, previewRadius = 20, selected }: LongPressMenuProps) {

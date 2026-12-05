@@ -143,6 +143,8 @@ function harness({ platform = 'android', composer = false, preserveKeyboard = tr
         if (name === './overlayGeometry' || name === '../ui/overlayGeometry') return load('src/ui/overlayGeometry.ts');
         if (name === '../hooks/useKeyboardTop') return load('src/hooks/useKeyboardTop.ts');
         if (name === '../../../shared/speech') return load('../shared/speech.ts');
+        if (name === '../../../shared/botMessages') return load('../shared/botMessages.ts');
+        if (name === '../bots/chat/MentionPicker') return { MentionPicker: 'MentionPicker' };
         if (name === '../../../shared/conversation/models') return load('../shared/conversation/models.ts');
         if (name === '../lib/theme') return load('src/lib/theme.ts');
         if (name.endsWith('.json')) return require(path.resolve(path.dirname(filename), name));
