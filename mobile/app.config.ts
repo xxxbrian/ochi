@@ -19,7 +19,7 @@ const config: ExpoConfig = {
   },
   ios: {
     bundleIdentifier: 'co.bojin.ochi',
-    buildNumber: '16',
+    buildNumber: '17',
     appleTeamId: process.env.OCHI_APPLE_TEAM_ID,
     supportsTablet: true,
     privacyManifests: {
@@ -47,7 +47,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'co.bojin.ochi',
-    versionCode: 16,
+    versionCode: 17,
     softwareKeyboardLayoutMode: 'resize',
     permissions: ['CAMERA', 'RECORD_AUDIO', 'REQUEST_INSTALL_PACKAGES'],
     adaptiveIcon: { foregroundImage: './assets/adaptive-icon.png', backgroundColor: '#313235' },
