@@ -643,9 +643,11 @@ func (s *Server) startQueuedRun(parent context.Context, userID, sessionID, runID
 	// Execution installs run callbacks; title work owns its config snapshot.
 	titleRequest, titleConfig := req, *req.Config
 	titleRequest.Config = &titleConfig
-	run, e := s.runtime.Start(snapshot, func(run *runtime.Run) {
+	run, e := s.runtime.StartWithAfter(snapshot, func(run *runtime.Run) {
 		defer finishExecution()
 		s.execute(run, req)
+	}, func() {
+		s.launchQueued(req.SessionID)
 	})
 	if e != nil {
 		finishExecution()
@@ -678,8 +680,26 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, items)
 }
 func (s *Server) execute(run *runtime.Run, request agent.Request) {
+	parked := false
+	finalizeAttempted := false
+	var saveErr error
 	defer func() {
-		s.finishWorkspaceRun(request.Scope, run.Head().Status)
+		if !parked {
+			if finalizeAttempted && saveErr == nil {
+				s.finishWorkspaceRun(request.Scope, run.Head().Status)
+			} else if request.Scope.Bot {
+				// Confirm durable terminality in PostgreSQL before closing the
+				// workspace run so a failed or stale attempt never poisons a
+				// live or resuming attempt.
+				checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if dbRun, err := s.store.GetRun(checkCtx, request.UserID, request.RunID); err == nil && runtime.IsTerminal(dbRun.Status) {
+					s.finishWorkspaceRun(request.Scope, dbRun.Status)
+				}
+				cancel()
+			} else {
+				s.finishWorkspaceRun(request.Scope, runtime.StatusFailed)
+			}
+		}
 		if source, ok := s.tools.(interface{ ForgetSkillsIndex(string, string) }); ok {
 			source.ForgetSkillsIndex(request.UserID, request.RunID)
 		}
@@ -687,7 +707,6 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 		s.preparedScopes.Delete(request.RunID + ":compute")
 		s.preparedScopes.Delete(request.RunID + ":computer")
 		s.resources.releaseRun(request.RunID)
-		s.launchQueued(request.SessionID)
 	}()
 	runContext := agent.WithRunScope(run.Context(), request.Scope)
 	request.AskUser = func(ctx context.Context, input agent.WaitingInput) (string, error) {
@@ -780,6 +799,7 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 		return nil
 	})
 	if errors.Is(err, agent.ErrRunParked) {
+		parked = true
 		return
 	}
 	{
@@ -805,7 +825,8 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 	if err != nil {
 		status = runtime.StatusFailed
 	}
-	if saveErr := run.Finalize(status, err, func(snapshot runtime.Snapshot) error {
+	finalizeAttempted = true
+	if saveErr = run.Finalize(status, err, func(snapshot runtime.Snapshot) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return s.store.CompleteRun(ctx, snapshot)
@@ -901,18 +922,11 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	}
 	current := run.Snapshot()
 	if current.Durable && current.Status == runtime.StatusWaitingUser {
-		stopped, err := s.store.CancelParkedRun(r.Context(), currentUser(r).ID, current.RunID, false)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, http.StatusConflict, i18n.New("run_not_waiting"))
-				return
-			}
-			writeStoreError(w, err)
+		if current.WaitingInput == nil {
+			writeError(w, http.StatusConflict, i18n.New("run_not_waiting"))
 			return
 		}
-		s.runtime.ApplySnapshot(stopped)
-		s.launchQueued(stopped.SessionID)
-		writeJSON(w, http.StatusAccepted, stopped)
+		s.stopBotWait(w, r, current.RunID, current.WaitingInput.ID)
 		return
 	}
 	if current.Status == runtime.StatusQueued {
@@ -920,8 +934,13 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 			writeStoreError(w, err)
 			return
 		}
-		snapshot, _ := s.store.GetRun(r.Context(), currentUser(r).ID, run.Snapshot().RunID)
-		s.runtime.ApplySnapshot(snapshot)
+		snapshot, err := s.store.GetRun(r.Context(), currentUser(r).ID, run.Snapshot().RunID)
+		if err == nil {
+			s.runtime.ApplySnapshot(snapshot)
+			if snapshot.Durable {
+				s.finishTerminalRunSnapshot(r.Context(), currentUser(r).ID, snapshot)
+			}
+		}
 		writeJSON(w, http.StatusAccepted, snapshot)
 		return
 	}

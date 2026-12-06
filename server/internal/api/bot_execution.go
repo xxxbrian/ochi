@@ -121,7 +121,7 @@ func (s *Server) answerBotRun(w http.ResponseWriter, r *http.Request, snapshot r
 		return
 	}
 	if pending.Kind == "uncertain" && answer == "stop" {
-		s.cancelRun(w, r)
+		s.stopBotWait(w, r, snapshot.RunID, checkpointID)
 		return
 	}
 	v, err := s.store.AnswerCheckpoint(r.Context(), currentUser(r).ID, snapshot.RunID, checkpointID, answer)
@@ -136,6 +136,23 @@ func (s *Server) answerBotRun(w http.ResponseWriter, r *http.Request, snapshot r
 	s.runtime.ApplySnapshot(v)
 	s.launchQueued(v.SessionID)
 	writeJSON(w, http.StatusAccepted, v)
+}
+
+func (s *Server) stopBotWait(w http.ResponseWriter, r *http.Request, runID, checkpointID string) {
+	userID := currentUser(r).ID
+	stopped, err := s.store.CancelParkedRun(r.Context(), userID, runID, checkpointID, false)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusConflict, i18n.New("run_not_waiting"))
+		return
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.runtime.ApplySnapshot(stopped)
+	s.finishTerminalRunSnapshot(r.Context(), userID, stopped)
+	s.launchQueued(stopped.SessionID)
+	writeJSON(w, http.StatusAccepted, stopped)
 }
 
 func (s *Server) dispatchBotEffect(ctx context.Context, run *runtime.Run, resume *agent.ResumeState, name string, args json.RawMessage, execution *agent.ToolExecution, call func() (agent.ToolResult, error)) (agent.ToolResult, error) {

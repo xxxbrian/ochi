@@ -95,9 +95,19 @@ func TestRunJobCleanupPreservesOnlyExplicitCompletedServices(t *testing.T) {
 	tools := &jobFixtureTools{}
 	s := &Server{tools: tools}
 	scope := agent.RunScope{UserID: "owner", SessionID: "session", RunID: "run"}
-	statuses := []string{runtime.StatusCompleted, runtime.StatusFailed, runtime.StatusCancelled, runtime.StatusInterrupted, runtime.StatusRunning}
+	nonTerminal := []string{runtime.StatusRunning, runtime.StatusWaitingUser, runtime.StatusWaitingResource, runtime.StatusQueued, runtime.StatusCancelling}
+	for _, status := range nonTerminal {
+		s.finishWorkspaceRun(scope, status)
+	}
+	if len(tools.finished) != 0 {
+		t.Fatalf("non-terminal statuses must not finish workspace runs: got %d calls", len(tools.finished))
+	}
+	statuses := []string{runtime.StatusCompleted, runtime.StatusFailed, runtime.StatusCancelled, runtime.StatusInterrupted}
 	for _, status := range statuses {
 		s.finishWorkspaceRun(scope, status)
+	}
+	if len(tools.finished) != len(statuses) {
+		t.Fatalf("finished count = %d, want %d", len(tools.finished), len(statuses))
 	}
 	for i, actual := range tools.finished {
 		if actual != scope || tools.cancelServices[i] != (statuses[i] != runtime.StatusCompleted) {

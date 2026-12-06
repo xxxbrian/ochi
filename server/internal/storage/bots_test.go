@@ -178,7 +178,7 @@ func TestBotUnknownEffectAndDecisionRace(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		_, err := store.CancelParkedRun(ctx, botTestUser, id, false)
+		_, err := store.CancelParkedRun(ctx, botTestUser, id, checkpoint.CheckpointID, false)
 		finished <- err
 	}()
 	close(start)
@@ -570,12 +570,12 @@ func TestBotGroupListActivity(t *testing.T) {
 		chat, _ := startBotTestTurn(t, store, mailroom.SessionID, chatID)
 		ownRow(RunActivity{RunStatus: "running"})
 		appendBotTestMessage(t, store, chat, `{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"action","arguments":"{}"}}]}`)
-		parkBotTestTurn(t, store, chat, "computer_permission")
+		chatWait := parkBotTestTurn(t, store, chat, "computer_permission")
 		ownRow(RunActivity{RunStatus: "waiting_user", Waiting: true, WaitingKind: "computer_permission"})
 		if waiting := listed(); waiting.RunActivity != (RunActivity{RunStatus: "waiting_user", Waiting: true, WaitingKind: "question"}) {
 			t.Fatalf("group decision: %+v", waiting)
 		}
-		if _, err := store.CancelParkedRun(ctx, botTestUser, chatID, false); err != nil {
+		if _, err := store.CancelParkedRun(ctx, botTestUser, chatID, chatWait.CheckpointID, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.QueueGroupMessage(ctx, botTestUser, group.ID, "@Mailroom Go ahead", "", "UTC"); err != nil {
@@ -674,8 +674,8 @@ func TestBotDecisionsPersistWithTheirOutcome(t *testing.T) {
 		settle("verify", "uncertain", answer("verified")):               "continued",
 		settle("question", "question", answer("Ready")):                 "answered",
 		settle("allow", "computer_permission", answer("allow_session")): "allowed_chat",
-		settle("stop", "uncertain", func(id string, _ RunCheckpoint) {
-			if _, err := store.CancelParkedRun(ctx, botTestUser, id, false); err != nil {
+		settle("stop", "uncertain", func(id string, checkpoint RunCheckpoint) {
+			if _, err := store.CancelParkedRun(ctx, botTestUser, id, checkpoint.CheckpointID, false); err != nil {
 				t.Fatal(err)
 			}
 		}): "stopped",
@@ -683,7 +683,7 @@ func TestBotDecisionsPersistWithTheirOutcome(t *testing.T) {
 			if _, err := store.db.Exec(ctx, `UPDATE runs SET checkpoint=jsonb_set(checkpoint,'{ExpiresAt}',to_jsonb(now()-interval '1 second')) WHERE id=$1`, id); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.ExpireCheckpoints(ctx); err != nil {
+			if _, err := store.ExpireCheckpoints(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}): "expired",
@@ -871,13 +871,13 @@ func TestExpiredWaitsReadAsExpiredWhereTheRunEndIsShown(t *testing.T) {
 		if _, err := store.db.Exec(ctx, `UPDATE runs SET checkpoint=jsonb_set(checkpoint,'{ExpiresAt}',to_jsonb(now()-interval '1 second')) WHERE id=$1`, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ExpireCheckpoints(ctx); err != nil {
+		if _, err := store.ExpireCheckpoints(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 	stop := func(id string) {
 		t.Helper()
-		if _, err := store.CancelParkedRun(ctx, botTestUser, id, false); err != nil {
+		if _, err := store.CancelParkedRun(ctx, botTestUser, id, id, false); err != nil {
 			t.Fatal(err)
 		}
 	}

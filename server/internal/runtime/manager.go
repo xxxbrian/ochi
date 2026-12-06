@@ -128,6 +128,12 @@ func NewManager() *Manager {
 // Start registers a run and executes fn in a manager-owned goroutine. The
 // request that created the run may safely return while fn continues running.
 func (m *Manager) Start(snapshot Snapshot, fn func(*Run)) (*Run, error) {
+	return m.StartWithAfter(snapshot, fn, nil)
+}
+
+// StartWithAfter runs fn in a manager-owned goroutine, clears run.started once
+// fn returns, and then invokes after while still tracked by Drain/Shutdown.
+func (m *Manager) StartWithAfter(snapshot Snapshot, fn func(*Run), after func()) (*Run, error) {
 	if snapshot.UpdatedAt.IsZero() {
 		snapshot.UpdatedAt = time.Now().UTC()
 	}
@@ -165,8 +171,10 @@ func (m *Manager) Start(snapshot Snapshot, fn func(*Run)) (*Run, error) {
 	// cancellation, rather than replacing the object beneath SSE readers.
 	if exists && (snapshot.Durable || run.Snapshot().Status == StatusQueued) {
 		run.mu.Lock()
-		run.snapshot = snapshot
-		run.publishLocked(Event{Type: "status", RunID: snapshot.RunID, Seq: snapshot.Seq, Status: snapshot.Status})
+		if run.snapshot.Status != StatusCancelling && !IsTerminal(run.snapshot.Status) {
+			run.snapshot = snapshot
+			run.publishLocked(Event{Type: "status", RunID: snapshot.RunID, Seq: snapshot.Seq, Status: snapshot.Status})
+		}
 		run.mu.Unlock()
 	}
 	run.started = true
@@ -178,16 +186,21 @@ func (m *Manager) Start(snapshot Snapshot, fn func(*Run)) (*Run, error) {
 	m.mu.Unlock()
 	go func() {
 		defer m.wg.Done()
-		defer func() {
-			m.mu.Lock()
-			run.started = false
-			if m.active[snapshot.SessionID] == snapshot.RunID {
-				delete(m.active, snapshot.SessionID)
+		func() {
+			defer func() {
+				m.mu.Lock()
+				run.started = false
+				if m.active[snapshot.SessionID] == snapshot.RunID {
+					delete(m.active, snapshot.SessionID)
+				}
+				m.mu.Unlock()
+			}()
+			if fn != nil {
+				fn(run)
 			}
-			m.mu.Unlock()
 		}()
-		if fn != nil {
-			fn(run)
+		if after != nil {
+			after()
 		}
 	}()
 	return run, nil
@@ -246,7 +259,7 @@ func (m *Manager) ApplySnapshot(snapshot Snapshot) *Run {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	run.mu.Lock()
-	if !run.started && snapshot.Seq >= run.snapshot.Seq {
+	if (!run.started || (run.snapshot.Durable && run.snapshot.Status == StatusWaitingUser)) && snapshot.Seq >= run.snapshot.Seq {
 		run.snapshot = ReconcileTerminal(snapshot)
 		run.publishLocked(Event{Type: "status", RunID: snapshot.RunID, Seq: snapshot.Seq, Status: snapshot.Status, Error: snapshot.Error, ErrorCode: snapshot.ErrorCode, Resource: snapshot.Resource})
 	}

@@ -299,7 +299,7 @@ func (s *Store) AnswerCheckpoint(ctx context.Context, userID, runID, checkpointI
 	return s.GetRun(ctx, userID, runID)
 }
 
-func (s *Store) CancelParkedRun(ctx context.Context, userID, runID string, expired bool) (runtime.Snapshot, error) {
+func (s *Store) CancelParkedRun(ctx context.Context, userID, runID, checkpointID string, expired bool) (runtime.Snapshot, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return runtime.Snapshot{}, err
@@ -309,8 +309,8 @@ func (s *Store) CancelParkedRun(ctx context.Context, userID, runID string, expir
 	if err := tx.QueryRow(ctx, `SELECT s.id::text FROM sessions s JOIN runs r ON r.session_id=s.id WHERE r.id=$2 AND s.user_id=$1 FOR UPDATE OF s`, userID, runID).Scan(&threadID); err != nil {
 		return runtime.Snapshot{}, err
 	}
-	snapshot, err := scanRun(tx.QueryRow(ctx, `SELECT `+runColumns+` FROM runs r WHERE id=$1 AND status='waiting_user' AND checkpoint IS NOT NULL
-		AND (NOT $2 OR (checkpoint->>'ExpiresAt')::timestamptz<=now()) FOR UPDATE`, runID, expired))
+	snapshot, err := scanRun(tx.QueryRow(ctx, `SELECT `+runColumns+` FROM runs r WHERE id=$1 AND status='waiting_user'
+		AND checkpoint->>'CheckpointID'=$2 AND ((checkpoint->>'ExpiresAt')::timestamptz<=now())=$3 FOR UPDATE`, runID, checkpointID, expired))
 	if err != nil {
 		return snapshot, err
 	}
@@ -337,26 +337,37 @@ func (s *Store) CancelParkedRun(ctx context.Context, userID, runID string, expir
 	return snapshot, tx.Commit(ctx)
 }
 
-func (s *Store) ExpireCheckpoints(ctx context.Context) error {
-	rows, err := s.db.Query(ctx, `SELECT s.user_id,r.id::text FROM runs r JOIN sessions s ON s.id=r.session_id
+type ExpiredRun struct {
+	UserID   string
+	Snapshot runtime.Snapshot
+}
+
+func (s *Store) ExpireCheckpoints(ctx context.Context) ([]ExpiredRun, error) {
+	rows, err := s.db.Query(ctx, `SELECT s.user_id,r.id::text,r.checkpoint->>'CheckpointID' FROM runs r JOIN sessions s ON s.id=r.session_id
 		WHERE r.status='waiting_user' AND r.checkpoint IS NOT NULL AND (r.checkpoint->>'ExpiresAt')::timestamptz<=now() LIMIT 25`)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var v [2]string
-		err := row.Scan(&v[0], &v[1])
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([3]string, error) {
+		var v [3]string
+		err := row.Scan(&v[0], &v[1], &v[2])
 		return v, err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
+	expired := make([]ExpiredRun, 0, len(items))
 	for _, item := range items {
-		if _, err := s.CancelParkedRun(ctx, item[0], item[1], true); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
+		snapshot, err := s.CancelParkedRun(ctx, item[0], item[1], item[2], true)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return expired, err
 		}
+		expired = append(expired, ExpiredRun{UserID: item[0], Snapshot: snapshot})
 	}
-	return nil
+	return expired, nil
 }
 
 func (s *Store) ReturnClaim(ctx context.Context, runID string, attempt int64) error {

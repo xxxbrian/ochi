@@ -128,9 +128,17 @@ func (s *Server) StartQueue(parent context.Context) {
 				return
 			}
 			query, done := context.WithTimeout(ctx, 5*time.Second)
-			if err := s.store.ExpireCheckpoints(query); err != nil && ctx.Err() == nil {
+			expired, err := s.store.ExpireCheckpoints(query)
+			done()
+			if err != nil && ctx.Err() == nil {
 				log.Printf("expire waiting runs: %v", err)
 			}
+			for _, item := range expired {
+				s.runtime.ApplySnapshot(item.Snapshot)
+				s.finishTerminalRunSnapshot(ctx, item.UserID, item.Snapshot)
+				s.launchQueued(item.Snapshot.SessionID)
+			}
+			query, done = context.WithTimeout(ctx, 5*time.Second)
 			sessions, err := s.store.ReadyQueuedSessions(query)
 			done()
 			if err != nil && ctx.Err() == nil {
@@ -211,12 +219,27 @@ func (s *Server) launchQueued(sessionID string) {
 	}
 	snapshot, readErr := s.store.GetRun(persist, v.UserID, v.RunID)
 	if readErr == nil {
-		code := runtime.FailureCode(err)
-		snapshot.Status, snapshot.Error, snapshot.ErrorCode = runtime.StatusFailed, i18n.Text(i18n.English, code, nil), code
+		if runtime.IsTerminal(snapshot.Status) {
+			s.runtime.ApplySnapshot(snapshot)
+			if snapshot.Durable {
+				s.finishTerminalRunSnapshot(persist, v.UserID, snapshot)
+			}
+			return
+		}
+		if snapshot.Status == runtime.StatusCancelling {
+			snapshot.Status = runtime.StatusCancelled
+			snapshot = runtime.ReconcileTerminal(snapshot)
+		} else {
+			code := runtime.FailureCode(err)
+			snapshot.Status, snapshot.Error, snapshot.ErrorCode = runtime.StatusFailed, i18n.Text(i18n.English, code, nil), code
+		}
 		snapshot.Seq++
 		snapshot.UpdatedAt = time.Now().UTC()
 		if err := s.store.CompleteRun(persist, snapshot); err == nil {
 			s.runtime.ApplySnapshot(snapshot)
+			if snapshot.Durable {
+				s.finishTerminalRunSnapshot(persist, v.UserID, snapshot)
+			}
 		} else {
 			log.Printf("persist failed run %s: %v", v.RunID, err)
 			return
@@ -264,6 +287,9 @@ func (s *Server) registerQueueRoutes(mux *http.ServeMux) {
 		}
 		if snapshot, err := s.store.GetRun(r.Context(), userID, r.PathValue("runId")); err == nil {
 			s.runtime.ApplySnapshot(snapshot)
+			if snapshot.Durable {
+				s.finishTerminalRunSnapshot(r.Context(), userID, snapshot)
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

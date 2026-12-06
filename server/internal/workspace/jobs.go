@@ -135,8 +135,12 @@ func (d *Docker) ActiveJobs(ctx context.Context, userID string) ([]Job, error) {
 
 func (d *Docker) FinishRun(ctx context.Context, scope agent.RunScope, cancelServices bool) error {
 	scope.OperationID = ""
+	targets := []bool{false, true}
+	if scope.Bot {
+		targets = []bool{false}
+	}
 	var errs []error
-	for _, compute := range []bool{false, true} {
+	for _, compute := range targets {
 		current := scope
 		current.ComputeOnly = compute
 		current.ExecutionEnvironment = "desktop"

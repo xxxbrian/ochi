@@ -179,8 +179,10 @@ new conversation history requires a fresh confirmation before the call
 executes. Non-replayable actions record dispatch before invoking the tool.
 Recovery reuses a durable result or receipt when available. A dispatched
 action with an unknown outcome waits for the user to verify it or stop.
-Each settled wait is appended to its run's `decisions`: the request as shown,
-the answer and an outcome recorded on answer, on Stop and on expiry. Messages,
+Durable parking releases leases and the thread slot. Workspace job cleanup
+belongs to terminal completion, failure, Stop or expiry. Stopping or answering
+a card applies only to the checkpoint named in the request. Each settled wait
+appends the displayed request, answer and recorded outcome to `decisions`. Messages,
 run snapshots, `bot_runs` heads and group entries project it, so receipts
 survive reloads and other devices independently of process visibility.
 An expired wait cancels its run. The lifecycle status stays `cancelled`, but

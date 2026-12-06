@@ -224,6 +224,9 @@ func projectResource(cwd string) string {
 }
 
 func (s *Server) finishWorkspaceRun(scope agent.RunScope, status string) {
+	if !runtime.IsTerminal(status) {
+		return
+	}
 	if source := s.workspaceJobs(); source != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -231,6 +234,27 @@ func (s *Server) finishWorkspaceRun(scope agent.RunScope, status string) {
 			log.Printf("finish workspace run %s: %v", scope.RunID, err)
 		}
 	}
+}
+
+func (s *Server) finishTerminalRunSnapshot(ctx context.Context, userID string, snapshot runtime.Snapshot) {
+	if snapshot.RunID == "" || snapshot.SessionID == "" || !runtime.IsTerminal(snapshot.Status) || s.workspaceJobs() == nil {
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	session, err := s.store.GetSession(lookupCtx, userID, snapshot.SessionID)
+	if err != nil {
+		log.Printf("load session for terminal workspace cleanup %s: %v", snapshot.RunID, err)
+		return
+	}
+	scope, err := s.threadScope(lookupCtx, userID, session)
+	if err != nil {
+		log.Printf("resolve scope for terminal workspace cleanup %s: %v", snapshot.RunID, err)
+		return
+	}
+	scope.RunID, scope.Attempt, scope.RunOrigin = snapshot.RunID, snapshot.Attempt, snapshot.RunOrigin
+	scope.ComputeOnly = !session.ComputerEnabled
+	s.finishWorkspaceRun(scope, snapshot.Status)
 }
 
 func (s *Server) cancelSessionJobs(ctx context.Context, userID, sessionID string) error {
