@@ -206,6 +206,9 @@ func GenerateImage(ctx context.Context, config Config, options ImageOptions) (ge
 	req.Header.Set("Accept", "application/json")
 	client := providerClient(config)
 	capture := newProviderTrace(config, req, body.Bytes())
+	if err := MarkToolDispatched(ctx); err != nil {
+		return GeneratedImage{}, err
+	}
 	// Never replay an ambiguously billed image request on timeout/server failure.
 	resp, err := client.Do(capture.request(req))
 	if err != nil {
@@ -223,8 +226,15 @@ func GenerateImage(ctx context.Context, config Config, options ImageOptions) (ge
 			} `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&failure)
-		return GeneratedImage{}, i18n.WrapWith("image_provider_http_error", map[string]any{"status": resp.StatusCode},
+		err := i18n.WrapWith("image_provider_http_error", map[string]any{"status": resp.StatusCode},
 			fmt.Errorf("image provider returned HTTP %d: %.1000s", resp.StatusCode, failure.Error.Message))
+		switch resp.StatusCode {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+			http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType,
+			http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+			return GeneratedImage{}, MarkToolFailed(err)
+		}
+		return GeneratedImage{}, err
 	}
 	var response struct {
 		Data []struct {

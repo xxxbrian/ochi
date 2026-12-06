@@ -234,6 +234,13 @@ before advertising or calling tools. A reachable but incompatible bridge fails
 with a rebuild instruction, rather than timing out or accepting unknown tools.
 CI includes this contract in the workspace image's content identity.
 
+Revision 6 pairs explicit tool outcome responses with scoped Job receipt
+lookup. Deploy the matching server and workspace images together. Drain work
+and rebuild existing main and Bot Computers and the plugin management workspace
+through the administrator controls. Refresh existing compute containers using
+the procedure below. These rebuilds retain their data volumes. The bridge can
+look up new Jobs by occurrence and still read previously persisted Jobs by ID.
+
 The administrator's workspace list includes the shared **Plugin management
 workspace**, which owns MCP connections and private component configuration.
 Its start, stop and rebuild actions use the same image lifecycle and retain its

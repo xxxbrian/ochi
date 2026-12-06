@@ -234,6 +234,8 @@ func (d *Docker) healthy(ctx context.Context, address string) error {
 	return CheckBridgeContract(data, mode)
 }
 
+func (d *Docker) DispatchAware() bool { return true }
+
 func (d *Docker) Definitions(ctx context.Context, userID string) ([]agent.ToolDefinition, error) {
 	// Describing tools must not provision a computer for an ordinary question.
 	// A running admin bridge exposes the shared extensions; intrinsic tools are
@@ -242,8 +244,13 @@ func (d *Docker) Definitions(ctx context.Context, userID string) ([]agent.ToolDe
 	if err != nil {
 		return nil, err
 	}
-	if scope, ok := agent.ScopeFromContext(ctx); ok && scope.ComputeOnly {
-		return computeDefinitions(definitions), nil
+	if scope, ok := agent.ScopeFromContext(ctx); ok {
+		if scope.ComputeOnly {
+			return computeDefinitions(definitions), nil
+		}
+		if scope.Bot {
+			definitions = botDefinitions(definitions)
+		}
 	}
 	return append(definitions, d.extensionDefinitions(ctx, userID)...), nil
 }
@@ -301,12 +308,12 @@ func (b *borrowedBody) Close() error {
 func (d *Docker) bridgeRequest(ctx context.Context, userID, method, path string, body io.Reader, size int64) (int, http.Header, io.ReadCloser, error) {
 	address, release, err := d.borrow(ctx, userID)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, agent.MarkToolNotExecuted(err)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, address+path, body)
 	if err != nil {
 		release()
-		return 0, nil, nil, err
+		return 0, nil, nil, agent.MarkToolNotExecuted(err)
 	}
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
@@ -442,7 +449,7 @@ func (d *Docker) Call(ctx context.Context, userID, name string, args json.RawMes
 	if extensionCall {
 		access, ok := agent.ExtensionAccessFromContext(ctx)
 		if scope, scoped := agent.ScopeFromContext(ctx); scoped && scope.RunID != "" && !ok {
-			return agent.ToolResult{}, errors.New("extension access has not been resolved for this user")
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(errors.New("extension access has not been resolved for this user"))
 		}
 		if ok && name == "skills_read" {
 			var input struct {
@@ -454,14 +461,14 @@ func (d *Docker) Call(ctx context.Context, userID, name string, args json.RawMes
 					allowed = allowed || id == input.ID
 				}
 				if !allowed {
-					return agent.ToolResult{}, errors.New("skill is unavailable or disabled for this user")
+					return agent.ToolResult{}, agent.MarkToolNotExecuted(errors.New("skill is unavailable or disabled for this user"))
 				}
 			}
 		}
 	}
 	definitions, err := d.Definitions(ctx, userID)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	var definition *agent.ToolDefinition
 	for i := range definitions {
@@ -471,14 +478,14 @@ func (d *Docker) Call(ctx context.Context, userID, name string, args json.RawMes
 		}
 	}
 	if definition == nil {
-		return agent.ToolResult{}, errors.New("tool is unavailable or has not been discovered")
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(errors.New("tool is unavailable or has not been discovered"))
 	}
 	if err := agent.ValidateToolArguments(*definition, args); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	ctx, err = executionContext(ctx, name, args)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	targetID := userID
 	if name == "tool_search" || strings.HasPrefix(name, "mcp_") {
@@ -486,11 +493,11 @@ func (d *Docker) Call(ctx context.Context, userID, name string, args json.RawMes
 	}
 	address, release, err := d.borrow(ctx, targetID)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	defer release()
 	if err := ctx.Err(); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	// The bridge cannot abort a dispatched operation when its HTTP client goes
 	// away. Drain that operation before releasing the user's shared desktop.
@@ -500,7 +507,7 @@ func (d *Docker) Call(ctx context.Context, userID, name string, args json.RawMes
 		if scope, ok := agent.ScopeFromContext(ctx); ok && scope.RunID != "" {
 			var id [16]byte
 			if _, err := rand.Read(id[:]); err != nil {
-				return agent.ToolResult{}, err
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 			}
 			scope.OperationID = hex.EncodeToString(id[:])
 			ctx = agent.WithRunScope(ctx, scope)
@@ -526,11 +533,14 @@ func (d *Docker) Call(ctx context.Context, userID, name string, args json.RawMes
 	}
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, address+"/tools/"+url.PathEscape(name), bytes.NewReader(args))
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	setScopeHeaders(req, ctx)
 	d.setBridgeAuth(req, targetID)
+	if err := agent.MarkToolDispatched(ctx); err != nil {
+		return agent.ToolResult{}, err
+	}
 	resp, err := d.bridge.Do(req)
 	if err != nil {
 		return agent.ToolResult{}, err
@@ -541,15 +551,32 @@ func (d *Docker) Call(ctx context.Context, userID, name string, args json.RawMes
 		Result      json.RawMessage          `json:"result"`
 		Error       string                   `json:"error"`
 		ErrorDetail *agent.ToolArgumentError `json:"error_detail"`
+		NotExecuted bool                     `json:"not_executed"`
+		Terminal    bool                     `json:"terminal"`
+		Uncertain   bool                     `json:"uncertain"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&envelope); err != nil {
 		return agent.ToolResult{}, err
 	}
 	if !envelope.OK {
 		if envelope.ErrorDetail != nil {
-			return agent.ToolResult{}, envelope.ErrorDetail
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(envelope.ErrorDetail)
 		}
-		return agent.ToolResult{}, errors.New(envelope.Error)
+		message := envelope.Error
+		if message == "" {
+			message = fmt.Sprintf("workspace returned HTTP %d", resp.StatusCode)
+		}
+		err := errors.New(message)
+		if envelope.NotExecuted || resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
+		}
+		if envelope.Terminal && !envelope.Uncertain {
+			return agent.ToolResult{}, agent.MarkToolFailed(err)
+		}
+		return agent.ToolResult{}, err
+	}
+	if resp.StatusCode != http.StatusOK || len(envelope.Result) == 0 || bytes.Equal(envelope.Result, []byte("null")) {
+		return agent.ToolResult{}, errors.New("workspace returned an invalid tool result")
 	}
 	if name == "tool_search" {
 		envelope.Result, err = d.recordDiscovery(ctx, userID, envelope.Result)

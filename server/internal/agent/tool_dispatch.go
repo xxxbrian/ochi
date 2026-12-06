@@ -86,6 +86,9 @@ func (g *OpenAI) executeTool(ctx context.Context, req Request, outcome *toolOutc
 	}
 	scope.OperationID = outcome.call.ID
 	scope.RoundID = req.Scope.RoundID
+	if scope.Bot && scope.RoundID != "" && outcome.call.ID != "" {
+		scope.Occurrence = scope.RoundID + "/" + outcome.call.ID
+	}
 	ctx = WithRunScope(ctx, scope)
 	snapshot := req
 	frozenConfig := cloneConfig(g.config)
@@ -139,11 +142,11 @@ func (g *OpenAI) executeTool(ctx context.Context, req Request, outcome *toolOutc
 			if g.config.Tools == nil {
 				outcome.err = errors.New("no workspace is configured")
 			} else {
-				call := func() (ToolResult, error) {
-					return g.config.Tools.Call(ctx, req.UserID, outcome.call.Function.Name, arguments)
+				call := func(callCtx context.Context) (ToolResult, error) {
+					return g.config.Tools.Call(callCtx, req.UserID, outcome.call.Function.Name, arguments)
 				}
 				if req.Dispatch == nil {
-					outcome.result, outcome.err = call()
+					outcome.result, outcome.err = call(ctx)
 				} else {
 					outcome.result, outcome.err = req.Dispatch(ctx, outcome.call.Function.Name, arguments, outcome.execution, call)
 				}

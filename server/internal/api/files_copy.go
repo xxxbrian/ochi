@@ -30,26 +30,26 @@ func (s *Server) copyWorkspaceFile(ctx context.Context, scope agent.RunScope, ar
 		Overwrite              bool   `json:"overwrite"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	if input.SourceEnvironment == input.DestinationEnvironment {
-		return agent.ToolResult{}, errors.New("files_copy requires different source and destination environments")
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(errors.New("files_copy requires different source and destination environments"))
 	}
 	bridge, err := s.bridgeSource()
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	source := scope
 	source.ExecutionEnvironment = input.SourceEnvironment
 	source, err = s.effectiveScope(ctx, source)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	destination := scope
 	destination.ExecutionEnvironment = input.DestinationEnvironment
 	destination, err = s.effectiveScope(ctx, destination)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	if !destination.ComputeOnly {
 		if project := projectResource(destination.CWD); project != "" {
@@ -57,49 +57,55 @@ func (s *Server) copyWorkspaceFile(ctx context.Context, scope agent.RunScope, ar
 			if _, err := s.waitToolResources(ctx, destination, resourceRequest{
 				Keys: []string{"project:" + project}, NoCheckpoint: true,
 			}); err != nil {
-				return agent.ToolResult{}, err
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 			}
 		}
 	}
 	if _, err := s.prepareToolScope(ctx, source, bridge); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	if _, err := s.prepareToolScope(ctx, destination, bridge); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	status, _, data, err := bridgeFile(agent.WithRunScope(ctx, source), bridge, scope.UserID, http.MethodGet, "/file?path="+url.QueryEscape(input.SourcePath), nil, 0)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	if status >= 400 {
 		_, err := bridgeReply(status, data, nil)
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	defer data.Close()
 	temp, err := os.CreateTemp("", "ochi-file-copy-")
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
 	size, err := io.Copy(temp, io.LimitReader(data, filelimits.MaxFileBytes()+1))
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	if size > filelimits.MaxFileBytes() {
-		return agent.ToolResult{}, errFileTooLarge
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(errFileTooLarge)
 	}
 	if _, err := temp.Seek(0, io.SeekStart); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	query := url.Values{"path": {input.DestinationPath}}
 	if !input.Overwrite {
 		query.Set("if_missing", "1")
 	}
-	status, _, response, err := bridgeFile(agent.WithRunScope(ctx, destination), bridge, scope.UserID, http.MethodPut, "/file?"+query.Encode(), temp, size)
-	body, err := bridgeReply(status, response, err)
-	if err != nil {
+	if err := agent.MarkToolDispatched(ctx); err != nil {
 		return agent.ToolResult{}, err
+	}
+	status, _, response, err := bridgeFile(agent.WithRunScope(ctx, destination), bridge, scope.UserID, http.MethodPut, "/file?"+query.Encode(), temp, size)
+	body, replyErr := bridgeReply(status, response, err)
+	if replyErr != nil {
+		if err == nil && (status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusRequestEntityTooLarge) {
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(replyErr)
+		}
+		return agent.ToolResult{}, replyErr
 	}
 	var result map[string]any
 	if json.Unmarshal(body, &result) != nil || result == nil {
@@ -127,7 +133,7 @@ func resolveToolEnvironment(scope agent.RunScope, name string, args json.RawMess
 		Environment string `json:"environment"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
-		return scope, err
+		return scope, agent.MarkToolNotExecuted(err)
 	}
 	if input.Environment == "" {
 		input.Environment = "compute"
@@ -136,10 +142,10 @@ func resolveToolEnvironment(scope agent.RunScope, name string, args json.RawMess
 		}
 	}
 	if scope.Bot && input.Environment != "desktop" {
-		return scope, errors.New("this Bot uses its dedicated Computer")
+		return scope, agent.MarkToolNotExecuted(errors.New(`this Bot uses its dedicated Computer (environment=desktop) and has no separate compute environment; omit environment or pass environment="desktop"`))
 	}
 	if input.Environment != "compute" && input.Environment != "desktop" {
-		return scope, errors.New("execution environment must be compute or desktop")
+		return scope, agent.MarkToolNotExecuted(errors.New("execution environment must be compute or desktop"))
 	}
 	scope.ExecutionEnvironment = input.Environment
 	return scope, nil

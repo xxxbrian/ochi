@@ -161,6 +161,71 @@ func (d *Docker) FinishRun(ctx context.Context, scope agent.RunScope, cancelServ
 	return errors.Join(errs...)
 }
 
+// LookupJobByOccurrence queries the workspace bridge for an already-started exec
+// job bound to this run and occurrence so receipt recovery never respawns an
+// uncertain command.
+func (d *Docker) LookupJobByOccurrence(ctx context.Context, scope agent.RunScope, occurrence string) (agent.ToolResult, bool, error) {
+	if scope.UserID == "" || scope.SessionID == "" || scope.RunID == "" || occurrence == "" {
+		return agent.ToolResult{}, false, nil
+	}
+	target := scope
+	target.OperationID = ""
+	if target.ExecutionEnvironment == "" {
+		if target.ComputeOnly && !target.Bot {
+			target.ExecutionEnvironment = "compute"
+		} else {
+			target.ExecutionEnvironment = "desktop"
+		}
+	}
+	target.ComputeOnly = target.ExecutionEnvironment == "compute"
+	scopedCtx := agent.WithRunScope(ctx, target)
+	address, release, err := d.borrow(scopedCtx, target.UserID)
+	if err != nil {
+		return agent.ToolResult{}, false, err
+	}
+	defer release()
+	raw, err := json.Marshal(map[string]any{"occurrence": occurrence, "environment": target.ExecutionEnvironment})
+	if err != nil {
+		return agent.ToolResult{}, false, err
+	}
+	req, err := http.NewRequestWithContext(scopedCtx, http.MethodPost, address+"/jobs/by-occurrence", bytes.NewReader(raw))
+	if err != nil {
+		return agent.ToolResult{}, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	setScopeHeaders(req, scopedCtx)
+	d.setBridgeAuth(req, target.UserID)
+	resp, err := d.bridge.Do(req)
+	if err != nil {
+		return agent.ToolResult{}, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return agent.ToolResult{}, false, fmt.Errorf("workspace job lookup HTTP %d", resp.StatusCode)
+	}
+	var envelope struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Found bool            `json:"found"`
+			Job   json.RawMessage `json:"job"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&envelope); err != nil {
+		return agent.ToolResult{}, false, err
+	}
+	if !envelope.OK || !envelope.Result.Found || len(envelope.Result.Job) == 0 {
+		return agent.ToolResult{}, false, nil
+	}
+	var meta struct {
+		ID          string `json:"job_id"`
+		Environment string `json:"environment"`
+	}
+	if json.Unmarshal(envelope.Result.Job, &meta) != nil || meta.ID == "" || meta.Environment != target.ExecutionEnvironment {
+		return agent.ToolResult{}, false, nil
+	}
+	return agent.ToolResult{Output: string(envelope.Result.Job)}, true, nil
+}
+
 func (d *Docker) CancelSessionJobs(ctx context.Context, userID, sessionID string) error {
 	var errs []error
 	for _, compute := range []bool{false, true} {

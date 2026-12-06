@@ -255,16 +255,23 @@ func (s *Server) attachmentsForRun(ctx context.Context, userID, sessionID string
 func (s *Server) publishArtifact(ctx context.Context, userID, sessionID, runID, path string) (storage.Artifact, error) {
 	bridge, err := s.bridgeSource()
 	if err != nil {
-		return storage.Artifact{}, err
+		return storage.Artifact{}, agent.MarkToolNotExecuted(err)
 	}
 	scope, ok := agent.ScopeFromContext(ctx)
 	if !ok || scope.RunID != runID || scope.SessionID != sessionID {
-		return storage.Artifact{}, errors.New("missing artifact run scope")
+		return storage.Artifact{}, agent.MarkToolNotExecuted(errors.New("missing artifact run scope"))
+	}
+	if err := agent.MarkToolDispatched(ctx); err != nil {
+		return storage.Artifact{}, err
 	}
 	payload, _ := json.Marshal(map[string]string{"path": path})
 	status, _, body, err := bridge.Bridge(ctx, userID, http.MethodPost, "/publish", payload)
 	if err != nil || status >= 400 {
-		return storage.Artifact{}, bridgeError(status, body, err)
+		bErr := bridgeError(status, body, err)
+		if err == nil && (status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusNotFound) {
+			return storage.Artifact{}, agent.MarkToolNotExecuted(bErr)
+		}
+		return storage.Artifact{}, bErr
 	}
 	var v storage.Artifact
 	if err = json.Unmarshal(body, &v); err != nil {
@@ -286,6 +293,9 @@ func (s *Server) publishArtifact(ctx context.Context, userID, sessionID, runID, 
 	var size int64
 	v.StorageKey, size, err = storeArtifactStream(userID, v.Path, data)
 	if err != nil {
+		if errors.Is(err, errFileTooLarge) {
+			return v, agent.MarkToolFailed(err)
+		}
 		return v, err
 	}
 	v.Size = size

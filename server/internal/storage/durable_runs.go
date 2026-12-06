@@ -153,19 +153,55 @@ func (s *Store) AppendRunObservation(ctx context.Context, scope agent.RunScope, 
 }
 
 type RunEffect struct {
-	State  string
-	Result agent.ToolResult
+	Matches      bool
+	State        string
+	Result       agent.ToolResult
+	Error        string
+	UncertainAck bool
+}
+
+type storedEffectResult struct {
+	agent.ToolResult
+	Error        string `json:"error,omitempty"`
+	UncertainAck bool   `json:"uncertain_ack,omitempty"`
 }
 
 func (s *Store) RunEffect(ctx context.Context, scope agent.RunScope, name string, args json.RawMessage) (RunEffect, error) {
 	var effect RunEffect
 	var result []byte
-	err := s.db.QueryRow(ctx, `SELECT state,result FROM run_effects
-		WHERE run_id=$1 AND occurrence=$2 AND tool=$3 AND arguments=$4::jsonb`, scope.RunID, scope.RoundID+"/"+scope.OperationID, name, args).Scan(&effect.State, &result)
+	err := s.db.QueryRow(ctx, `SELECT state,result,(tool=$3 AND arguments=$4::jsonb) FROM run_effects
+		WHERE run_id=$1 AND occurrence=$2`, scope.RunID, scope.RoundID+"/"+scope.OperationID, name, args).
+		Scan(&effect.State, &result, &effect.Matches)
 	if err == nil && len(result) > 0 {
-		err = json.Unmarshal(result, &effect.Result)
+		var stored storedEffectResult
+		if err = json.Unmarshal(result, &stored); err == nil {
+			effect.Result, effect.Error, effect.UncertainAck = stored.ToolResult, stored.Error, stored.UncertainAck
+		}
 	}
 	return effect, err
+}
+
+// HasUncertainEffect reports whether an earlier occurrence in the same run
+// already dispatched the semantically identical tool call with an unknown
+// outcome ('dispatched' or 'uncertain'), using PostgreSQL JSONB equality.
+func (s *Store) HasUncertainEffect(ctx context.Context, runID, tool string, args json.RawMessage, normalizeBotDesktopEnv bool) (bool, error) {
+	if runID == "" || tool == "" {
+		return false, nil
+	}
+	if len(args) == 0 {
+		args = json.RawMessage(`{}`)
+	}
+	query := `SELECT EXISTS(SELECT 1 FROM run_effects
+		WHERE run_id=$1 AND tool=$2 AND state IN ('dispatched','uncertain') AND arguments=$3::jsonb)`
+	if normalizeBotDesktopEnv {
+		query = `SELECT EXISTS(SELECT 1 FROM run_effects
+			WHERE run_id=$1 AND tool=$2 AND state IN ('dispatched','uncertain')
+			AND (CASE WHEN arguments->>'environment'='desktop' THEN arguments-'environment' ELSE arguments END)
+			  = (CASE WHEN $3::jsonb->>'environment'='desktop' THEN $3::jsonb-'environment' ELSE $3::jsonb END))`
+	}
+	var exists bool
+	err := s.db.QueryRow(ctx, query, runID, tool, args).Scan(&exists)
+	return exists, err
 }
 
 func (s *Store) BeginEffect(ctx context.Context, scope agent.RunScope, name string, args json.RawMessage) error {
@@ -178,14 +214,41 @@ func (s *Store) BeginEffect(ctx context.Context, scope agent.RunScope, name stri
 	return err
 }
 
-func (s *Store) FinishEffect(ctx context.Context, scope agent.RunScope, result agent.ToolResult, uncertain bool) error {
+func (s *Store) FinishEffect(ctx context.Context, scope agent.RunScope, result agent.ToolResult, toolErr string, uncertain bool) error {
+	if toolErr != "" && result.Output == "" {
+		result.Output = toolErr
+	}
+	state := "confirmed"
+	if uncertain {
+		state = "uncertain"
+	}
+	return s.saveEffectResult(ctx, scope, state, storedEffectResult{ToolResult: result, Error: toolErr})
+}
+
+func (s *Store) AcknowledgeUncertainEffect(ctx context.Context, scope agent.RunScope, result agent.ToolResult) error {
+	return s.saveEffectResult(ctx, scope, "uncertain", storedEffectResult{ToolResult: result, UncertainAck: true})
+}
+
+func (s *Store) saveEffectResult(ctx context.Context, scope agent.RunScope, state string, result storedEffectResult) error {
 	data, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
-	tag, err := s.db.Exec(ctx, `UPDATE run_effects e SET state=CASE WHEN $4 THEN 'uncertain' ELSE 'confirmed' END,result=$5
-		FROM runs r WHERE r.id=e.run_id AND r.id=$1 AND r.attempt=$2 AND e.occurrence=$3 AND e.state='dispatched'`,
-		scope.RunID, scope.Attempt, scope.RoundID+"/"+scope.OperationID, uncertain, data)
+	tag, err := s.db.Exec(ctx, `UPDATE run_effects e SET state=$4,result=$5
+		FROM runs r WHERE r.id=e.run_id AND r.id=$1 AND r.attempt=$2 AND e.occurrence=$3 AND e.state IN ('dispatched','uncertain')`,
+		scope.RunID, scope.Attempt, scope.RoundID+"/"+scope.OperationID, state, data)
+	if err == nil && tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return err
+}
+
+// DeleteDispatchedEffect removes a dispatched guard only when the target
+// explicitly proved execution never started.
+func (s *Store) DeleteDispatchedEffect(ctx context.Context, scope agent.RunScope) error {
+	tag, err := s.db.Exec(ctx, `DELETE FROM run_effects e USING runs r
+		WHERE r.id=e.run_id AND r.id=$1 AND r.attempt=$2 AND e.occurrence=$3 AND e.state='dispatched'`,
+		scope.RunID, scope.Attempt, scope.RoundID+"/"+scope.OperationID)
 	if err == nil && tag.RowsAffected() == 0 {
 		return pgx.ErrNoRows
 	}

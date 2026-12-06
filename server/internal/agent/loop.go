@@ -220,6 +220,9 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 					if errors.Is(outcomes[current].err, ErrRunParked) {
 						return ErrRunParked
 					}
+					if errors.Is(outcomes[current].err, ErrDispatchFatal) {
+						return outcomes[current].err
+					}
 				}
 			} else {
 				for current := index; current < end; current++ {
@@ -236,7 +239,7 @@ func (g *OpenAI) generate(ctx context.Context, req Request, emit func(Update) er
 					replan, loopReason = true, ""
 					detector.recent = nil
 				}
-				if dispatched && loopReason == "" && !replan && !outcome.result.NotExecuted {
+				if dispatched && loopReason == "" && !replan && (outcome.step.Status == "failed" || !outcome.result.NotExecuted) {
 					// Drain an already-started read batch, but never let a later
 					// success clear the cutoff and start another batch.
 					loopReason = detector.observe(outcome.call, outcome.step, outcome.execution)
@@ -364,10 +367,16 @@ func (g *OpenAI) availableTools(ctx context.Context, req Request) ([]wireTool, e
 		return nil, fmt.Errorf("workspace unavailable: %w", err)
 	}
 	if req.AskUser != nil {
-		definitions = append(definitions,
-			ToolDefinition{Name: "request_user_input", Description: "Ask for missing information or a decision, then wait. Computer authorization must use request_computer_permission, not this tool.", Parameters: json.RawMessage(`{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}`)},
-			ToolDefinition{Name: "request_computer_permission", Description: "Request permission only when the task needs the user's persistent computer, existing Project files, logged-in browser/desktop, Skills or MCP. Public network access, isolated code execution and this conversation's file processing remain available without it. This tool is the user's consent step: for a task already requested by the user, call it directly rather than asking in ordinary text whether to request permission. A missing file in the isolated environment says nothing about existing persistent files. Give a specific reason, wait for the user's typed choice and never self-authorize.", Parameters: json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"}},"required":["reason"],"additionalProperties":false}`)},
-		)
+		if req.Scope.Bot {
+			definitions = append(definitions,
+				ToolDefinition{Name: "request_user_input", Description: "Ask for missing information or a decision, then wait.", Parameters: json.RawMessage(`{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}`)},
+			)
+		} else {
+			definitions = append(definitions,
+				ToolDefinition{Name: "request_user_input", Description: "Ask for missing information or a decision, then wait. Computer authorization must use request_computer_permission, not this tool.", Parameters: json.RawMessage(`{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"]}`)},
+				ToolDefinition{Name: "request_computer_permission", Description: "Request permission only when the task needs the user's persistent computer, existing Project files, logged-in browser/desktop, Skills or MCP. Public network access, isolated code execution and this conversation's file processing remain available without it. This tool is the user's consent step: for a task already requested by the user, call it directly rather than asking in ordinary text whether to request permission. A missing file in the isolated environment says nothing about existing persistent files. Give a specific reason, wait for the user's typed choice and never self-authorize.", Parameters: json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"}},"required":["reason"],"additionalProperties":false}`)},
+			)
+		}
 	}
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
 	tools := []wireTool{}

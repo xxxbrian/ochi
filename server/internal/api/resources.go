@@ -179,6 +179,10 @@ type workspaceJobSource interface {
 	CancelSessionJobs(context.Context, string, string) error
 }
 
+type workspaceJobLookup interface {
+	LookupJobByOccurrence(context.Context, agent.RunScope, string) (agent.ToolResult, bool, error)
+}
+
 func (s *Server) workspaceJobs() workspaceJobSource {
 	source := s.tools
 	if wrapped, ok := source.(*personalTools); ok {
@@ -186,6 +190,15 @@ func (s *Server) workspaceJobs() workspaceJobSource {
 	}
 	jobs, _ := source.(workspaceJobSource)
 	return jobs
+}
+
+func (s *Server) workspaceJobLookup() workspaceJobLookup {
+	source := s.tools
+	if wrapped, ok := source.(*personalTools); ok {
+		source = wrapped.source
+	}
+	lookup, _ := source.(workspaceJobLookup)
+	return lookup
 }
 
 func (s *Server) toolClaims(name string) []string {

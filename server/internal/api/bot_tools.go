@@ -98,12 +98,12 @@ func (s *Server) callBotTool(ctx context.Context, scope agent.RunScope, name str
 		Version         int64      `json:"version"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	if strings.HasPrefix(name, "bot_manage_") && !scope.Bot {
 		req, ok := agent.ToolRunRequest(ctx)
 		if !ok || req.AskUser == nil {
-			return agent.ToolResult{}, errors.New("Bot changes require human confirmation")
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(errors.New("Bot changes require human confirmation"))
 		}
 		answer, err := req.AskUser(ctx, agent.WaitingInput{Kind: "approval", Question: name + "\n" + string(args), Options: []string{"approve", "deny"}})
 		if err != nil {
@@ -127,8 +127,11 @@ func (s *Server) callBotTool(ctx context.Context, scope agent.RunScope, name str
 		items, err := s.store.BotHistory(ctx, scope, input.BotID, input.Query, input.Before, input.Limit)
 		return botToolValue(items, err)
 	case "bot_suggest":
+		if err := agent.MarkToolDispatched(ctx); err != nil {
+			return agent.ToolResult{}, err
+		}
 		err := s.store.SetBotSuggestion(ctx, scope, input.BotID)
-		return botToolValue(map[string]string{"bot_id": input.BotID, "result": "Draft offered. The user decides whether to open it and send."}, err)
+		return botMutatingToolValue(map[string]string{"bot_id": input.BotID, "result": "Draft offered. The user decides whether to open it and send."}, err)
 	case "bot_message_send":
 		result, err := s.store.SendBotMessage(ctx, scope, input.BotID, input.Message, clientTimezone(ctx), input.AttachmentIDs)
 		if err == nil {
@@ -141,13 +144,17 @@ func (s *Server) callBotTool(ctx context.Context, scope agent.RunScope, name str
 	case "bot_memory_search":
 		return botToolValue(s.store.BotMemories(ctx, scope.UserID, scope.AssistantID, input.Query))
 	case "bot_memory_save":
-		return botToolValue(s.store.SaveBotMemory(ctx, scope.UserID, scope.AssistantID, scope.RunID, input.Content, input.Excerpt))
+		if err := agent.MarkToolDispatched(ctx); err != nil {
+			return agent.ToolResult{}, err
+		}
+		v, err := s.store.SaveBotMemory(ctx, scope.UserID, scope.AssistantID, scope.RunID, input.Content, input.Excerpt)
+		return botMutatingToolValue(v, err)
 	case "bot_routines":
 		if input.BotID == "" {
 			input.BotID = scope.AssistantID
 		}
 		if scope.Bot && input.BotID != scope.AssistantID {
-			return agent.ToolResult{}, i18n.New("forbidden")
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("forbidden"))
 		}
 		return botToolValue(s.store.BotRoutines(ctx, scope.UserID, input.BotID))
 	case "bot_manage_routine":
@@ -155,17 +162,17 @@ func (s *Server) callBotTool(ctx context.Context, scope agent.RunScope, name str
 			input.BotID = scope.AssistantID
 		}
 		if scope.Bot && input.BotID != scope.AssistantID {
-			return agent.ToolResult{}, i18n.New("forbidden")
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("forbidden"))
 		}
 		item := storage.BotRoutine{BotID: input.BotID, Schedule: storage.Schedule{Enabled: true, Timezone: clientTimezone(ctx)}}
 		if input.ID != "" {
 			var err error
 			item, err = s.store.BotRoutine(ctx, scope.UserID, input.BotID, input.ID)
 			if err != nil {
-				return agent.ToolResult{}, err
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 			}
 			if item.Version != input.Version {
-				return agent.ToolResult{}, i18n.New("bot_changed")
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("bot_changed"))
 			}
 		}
 		if input.Name != nil {
@@ -198,14 +205,18 @@ func (s *Server) callBotTool(ctx context.Context, scope agent.RunScope, name str
 		if input.Enabled != nil {
 			item.Schedule.Enabled = *input.Enabled
 		}
-		return botToolValue(s.store.SaveBotRoutine(ctx, scope.UserID, item, time.Now()))
+		if err := agent.MarkToolDispatched(ctx); err != nil {
+			return agent.ToolResult{}, err
+		}
+		v, err := s.store.SaveBotRoutine(ctx, scope.UserID, item, time.Now())
+		return botMutatingToolValue(v, err)
 	case "bot_manage_profile":
 		item := storage.Assistant{ID: input.BotID}
 		if item.ID != "" {
 			var err error
 			item, err = s.store.Bot(ctx, scope.UserID, item.ID)
 			if err != nil {
-				return agent.ToolResult{}, err
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 			}
 		}
 		archived := item.ArchivedAt != nil
@@ -221,8 +232,22 @@ func (s *Server) callBotTool(ctx context.Context, scope agent.RunScope, name str
 		if input.Archived != nil {
 			archived = *input.Archived
 		}
-		return botToolValue(s.store.SaveBot(ctx, scope.UserID, item, input.Version, archived))
+		if err := agent.MarkToolDispatched(ctx); err != nil {
+			return agent.ToolResult{}, err
+		}
+		v, err := s.store.SaveBot(ctx, scope.UserID, item, input.Version, archived)
+		return botMutatingToolValue(v, err)
 	default:
-		return agent.ToolResult{}, errors.New("Bot tool is unavailable")
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(errors.New("Bot tool is unavailable"))
 	}
+}
+
+func botMutatingToolValue(value any, err error) (agent.ToolResult, error) {
+	if err != nil {
+		if _, _, public := i18n.Details(err); public {
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
+		}
+		return agent.ToolResult{}, err
+	}
+	return botToolValue(value, nil)
 }

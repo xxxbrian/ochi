@@ -71,7 +71,7 @@ func imageOptions(model storage.Model) agent.ImageOptions {
 
 func (s *Server) generateImageTool(ctx context.Context, scope agent.RunScope, args json.RawMessage) (agent.ToolResult, error) {
 	if scope.UserID == "" || scope.SessionID == "" || scope.RunID == "" {
-		return agent.ToolResult{}, errors.New("missing image generation run scope")
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(errors.New("missing image generation run scope"))
 	}
 	var input struct {
 		Prompt   string   `json:"prompt"`
@@ -80,11 +80,11 @@ func (s *Server) generateImageTool(ctx context.Context, scope agent.RunScope, ar
 		ImageIDs []string `json:"image_ids"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
-		return agent.ToolResult{}, i18n.New("image_arguments_invalid")
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("image_arguments_invalid"))
 	}
 	model, provider, err := s.selectedImageModel(ctx)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, agent.MarkToolNotExecuted(err)
 	}
 	options := imageOptions(model)
 	options.Prompt = strings.TrimSpace(input.Prompt)
@@ -96,29 +96,29 @@ func (s *Server) generateImageTool(ctx context.Context, scope agent.RunScope, ar
 	}
 	if len(input.ImageIDs) > 0 {
 		if len(input.ImageIDs) > 8 {
-			return agent.ToolResult{}, i18n.New("reference_images_limit")
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("reference_images_limit"))
 		}
 		if model.ImageConfig.SupportsEdit != nil && !*model.ImageConfig.SupportsEdit {
-			return agent.ToolResult{}, i18n.New("image_edit_unsupported")
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("image_edit_unsupported"))
 		}
 		// References follow the run's artifact policy, as read_artifact does: a Bot reads its own
 		// Computer, its chat, this run's grants and currently granted Project versions only.
 		items, err := s.store.AgentArtifacts(ctx, scope, input.ImageIDs)
 		if err != nil {
-			return agent.ToolResult{}, i18n.New("reference_image_unavailable")
+			return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("reference_image_unavailable"))
 		}
 		var total int64
 		for _, file := range items {
 			if !strings.HasPrefix(file.MIMEType, "image/") || file.Size > filelimits.ImageReferenceBytes || total+file.Size > filelimits.ImageReferencesBytes {
-				return agent.ToolResult{}, i18n.New("reference_image_invalid")
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("reference_image_invalid"))
 			}
 			data, err := artifactBytesLimited(file, filelimits.ImageReferenceBytes)
 			if err != nil {
-				return agent.ToolResult{}, i18n.New("reference_image_read_failed")
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("reference_image_read_failed"))
 			}
 			total += int64(len(data))
 			if total > filelimits.ImageReferencesBytes {
-				return agent.ToolResult{}, i18n.New("reference_image_invalid")
+				return agent.ToolResult{}, agent.MarkToolNotExecuted(i18n.New("reference_image_invalid"))
 			}
 			options.Images = append(options.Images, agent.ImageInput{Name: file.Name, MIMEType: file.MIMEType, Data: data})
 		}
@@ -126,6 +126,9 @@ func (s *Server) generateImageTool(ctx context.Context, scope agent.RunScope, ar
 	config := s.modelConfig(ctx, model, provider, "", storage.Settings{})
 	generated, err := agent.GenerateImage(ctx, *config, options)
 	if err != nil {
+		if errors.Is(err, agent.ErrDispatchFatal) {
+			return agent.ToolResult{}, err
+		}
 		if _, _, public := i18n.Details(err); public {
 			return agent.ToolResult{}, err
 		}

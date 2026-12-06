@@ -176,9 +176,20 @@ dispatched and an action whose outcome is uncertain.
 
 Bot approvals bind a decision to a persisted call. A changed Bot version or
 new conversation history requires a fresh confirmation before the call
-executes. Non-replayable actions record dispatch before invoking the tool.
-Recovery reuses a durable result or receipt when available. A dispatched
-action with an unknown outcome waits for the user to verify it or stop.
+executes. Validation, permission, routing and other pre-dispatch refusals give
+the model a tool result it can act on. So do known failures such as a command's
+nonzero exit status and a page's HTTP 404. Read-only tools and `web_fetch` into
+an automatically generated download path bypass mutation tracking. Retry-safe
+reads get at most one automatic retry for a transient transport error.
+
+Non-replayable tools record dispatch at the mutation boundary. Recovery reuses
+the persisted result or queries the Computer for the Job identified by the run
+and tool occurrence. An acknowledged Job can be observed through `job` while it
+is still running. When the outcome of a dispatched action remains unknown, the
+Bot parks with a card naming the action and limited display details. Human
+acknowledgement lets the run continue and keeps the effect unknown. Identical
+requests in the same run stay blocked even under a new tool-call ID.
+
 Durable parking releases leases and the thread slot. Workspace job cleanup
 belongs to terminal completion, failure, Stop or expiry. Stopping or answering
 a card applies only to the checkpoint named in the request. Each settled wait
@@ -376,8 +387,10 @@ separate even at identically spelled paths. `files_copy` transfers one selected
 file explicitly without publishing it or copying an entire workspace.
 
 Each named Bot uses a separate Docker Computer and data volume for its
-shell, files, browser and desktop. That Computer is provisioned on demand.
-Its default shell and file tools use that persistent environment. Main and
+shell, files, browser and desktop (`environment=desktop`, with no separate
+`compute` environment). That Computer is provisioned on demand. Its prompt and
+tool schemas advertise only that persistent environment; explicit `compute`
+requests are refused before dispatch. Main and
 Bot Computer leases, bridge routing, browser state and cleanup use the
 Computer identity. Two runs using one Computer still share resource admission.
 The account retains ownership of authentication and immutable published

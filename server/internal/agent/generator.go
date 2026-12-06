@@ -52,6 +52,7 @@ type RunScope struct {
 	ComputeOnly          bool   `json:"compute_only,omitempty"`
 	ExecutionEnvironment string `json:"execution_environment,omitempty"`
 	OperationID          string `json:"operation_id,omitempty"`
+	Occurrence           string `json:"occurrence,omitempty"`
 	AssistantID          string `json:"-"`
 	Bot                  bool   `json:"-"`
 	RoundID              string `json:"-"`
@@ -128,6 +129,7 @@ type RunDecision struct {
 }
 
 var ErrRunParked = errors.New("run is waiting for a durable decision")
+var ErrDispatchFatal = errors.New("tool dispatch persistence failed")
 
 type ResumeState struct {
 	CheckpointID string
@@ -156,7 +158,7 @@ type Request struct {
 	AskUser          func(context.Context, WaitingInput) (string, error)
 	ComputerAllowed  func(context.Context) (bool, error)
 	Resume           *ResumeState
-	Dispatch         func(context.Context, string, json.RawMessage, *ToolExecution, func() (ToolResult, error)) (ToolResult, error)
+	Dispatch         func(context.Context, string, json.RawMessage, *ToolExecution, func(context.Context) (ToolResult, error)) (ToolResult, error)
 }
 
 // The store commits supplemental messages and observations before returning

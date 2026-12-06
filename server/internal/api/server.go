@@ -711,7 +711,7 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 	runContext := agent.WithRunScope(run.Context(), request.Scope)
 	request.AskUser = func(ctx context.Context, input agent.WaitingInput) (string, error) {
 		if request.Scope.Bot {
-			return "", s.parkBotRun(ctx, run, input)
+			return "", parkBotOrFatal(s.parkBotRun(ctx, run, input))
 		}
 		s.resources.releaseRunLeases(request.RunID)
 		return run.WaitForInput(ctx, input, func(snapshot runtime.Snapshot) error {
@@ -722,7 +722,7 @@ func (s *Server) execute(run *runtime.Run, request agent.Request) {
 	}
 	request.ComputerAllowed = func(ctx context.Context) (bool, error) { return s.computerAllowed(ctx, request.Scope) }
 	if request.Scope.Bot {
-		request.Dispatch = func(ctx context.Context, name string, args json.RawMessage, execution *agent.ToolExecution, call func() (agent.ToolResult, error)) (agent.ToolResult, error) {
+		request.Dispatch = func(ctx context.Context, name string, args json.RawMessage, execution *agent.ToolExecution, call func(context.Context) (agent.ToolResult, error)) (agent.ToolResult, error) {
 			return s.dispatchBotEffect(ctx, run, request.Resume, name, args, execution, call)
 		}
 	}
