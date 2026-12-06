@@ -63,14 +63,39 @@ def _truncate(value: str, limit: int = MAX_OUTPUT_CHARS) -> tuple[str, bool]:
     return value[:limit] + "\n...[truncated]", True
 
 
-def _json_error(message: str) -> dict[str, Any]:
-    return {"ok": False, "error": message}
+def mark_not_executed(exc: BaseException) -> BaseException:
+    setattr(exc, "_ochi_not_executed", True)
+    return exc
+
+
+def mark_uncertain(exc: BaseException) -> BaseException:
+    setattr(exc, "_ochi_uncertain", True)
+    return exc
+
+
+def is_not_executed(exc: BaseException) -> bool:
+    return bool(getattr(exc, "_ochi_not_executed", False))
+
+
+def is_uncertain(exc: BaseException) -> bool:
+    return bool(getattr(exc, "_ochi_uncertain", False))
+
+
+def _json_error(message: str, *, not_executed: bool = False, terminal: bool = False, uncertain: bool = False) -> dict[str, Any]:
+    payload: dict[str, Any] = {"ok": False, "error": message}
+    if not_executed:
+        payload["not_executed"] = True
+    if terminal:
+        payload["terminal"] = True
+    if uncertain:
+        payload["uncertain"] = True
+    return payload
 
 
 def _execution_environment(args: dict[str, Any], *, compute: bool = COMPUTE_ONLY) -> str:
     environment = "compute" if compute else "desktop"
     if args.get("environment", environment) != environment:
-        raise ValueError("execution environment does not match this container")
+        raise mark_not_executed(ValueError("execution environment does not match this container"))
     return environment
 
 

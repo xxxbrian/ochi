@@ -84,6 +84,20 @@ class FileLimits(unittest.TestCase):
     def headers(self):
         return {"Authorization": "Bearer fixture-file-token", "X-Run-Scope": json.dumps(self.scope)}
 
+    def test_file_write_reports_uncertainty_if_metadata_fails_after_append(self):
+        path = self.root / "written.txt"
+        path.write_text("before\n")
+        with http_server(QuietBridge) as server, patch.object(bridge, "_file_metadata", side_effect=OSError("metadata unavailable")):
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/tools/files_write",
+                data=json.dumps({"path": path.name, "content": "after\n", "append": True, "environment": "desktop"}).encode(),
+                headers={**self.headers(), "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                result = json.load(response)
+        self.assertEqual(path.read_text(), "before\nafter\n")
+        self.assertEqual(result, {"ok": False, "error": "metadata unavailable", "uncertain": True})
+
     def test_above_32mib_http_put_get_and_publication_are_exact_streams(self):
         source = self.root / "source.bin"
         expected = write_large(source)

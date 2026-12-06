@@ -4,9 +4,11 @@ from __future__ import annotations
 import codecs
 import contextlib
 import functools
+import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -17,7 +19,8 @@ from typing import Any
 
 from workspace_runtime import (DATA_ROOT, COMPUTE_ONLY, RUN_SCOPE, PROCESS_LOCK,
                                CANCELLED_RUNS, INTERRUPTED_OPERATIONS,
-                               _clamp_int, _execution_environment, _safe_cwd, _workspace_env)
+                               _clamp_int, _execution_environment, _safe_cwd, _workspace_env,
+                               mark_not_executed, mark_uncertain)
 
 MAX_ACTIVE_JOBS = 32
 MAX_LOG_CHUNK = 32 * 1024
@@ -26,8 +29,30 @@ MAX_LOG_CHUNK = 32 * 1024
 def _owner(scope: dict[str, Any]) -> tuple[str, str]:
     user, session = scope.get("user_id"), scope.get("session_id")
     if not user or not session:
-        raise ValueError("job requires explicit user and session scope")
+        raise mark_not_executed(ValueError("job requires explicit user and session scope"))
     return user, session
+
+
+def _job_occurrence(scope: dict[str, Any]) -> str:
+    occurrence = scope.get("occurrence")
+    return occurrence.strip() if isinstance(occurrence, str) else ""
+
+
+def _occurrence_job_id(user_id: str, session_id: str, run_id: str, occurrence: str) -> str:
+    raw = json.dumps(["ochi-job-v1", user_id, session_id, run_id, occurrence], separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _request_digest(command: str, kind: str, cwd: str, environment: str, timeout_ms: int, extra_env: Any) -> str:
+    payload = json.dumps({
+        "command": command,
+        "kind": kind,
+        "cwd": cwd,
+        "environment": environment,
+        "timeout_ms": timeout_ms,
+        "env": extra_env or {},
+    }, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _kill_group(process: subprocess.Popen[Any]) -> None:
@@ -82,7 +107,7 @@ class JobRegistry:
         owner = _owner(scope)
         with self.lock:
             if self._desktop_conflict(owner):
-                raise RuntimeError("desktop is in use by another session's job")
+                raise mark_not_executed(RuntimeError("desktop is in use by another session's job"))
             self.desktop_calls[owner] = self.desktop_calls.get(owner, 0) + 1
         try:
             yield
@@ -93,49 +118,98 @@ class JobRegistry:
                     del self.desktop_calls[owner]
 
     def _persist(self, job: dict[str, Any]) -> None:
-        fields = ("job_id", "user_id", "session_id", "run_id", "kind", "environment", "cwd", "resource_claims",
+        fields = ("job_id", "user_id", "session_id", "run_id", "occurrence", "request_digest",
+                  "kind", "environment", "cwd", "resource_claims",
                   "status", "exit_code", "created_at", "finished_at", "duration_ms", "stdout_path", "stderr_path")
         root = self.root / job["job_id"]
         temp = root / "state.tmp"
         temp.write_text(json.dumps({key: job.get(key) for key in fields}))
         os.replace(temp, root / "state.json")
 
+    def _load_persisted(self, job_id: str) -> dict[str, Any] | None:
+        try:
+            job = json.loads((self.root / job_id / "state.json").read_text())
+        except (FileNotFoundError, OSError, ValueError):
+            return None
+        # A container restart ends its process namespace; PIDs are never
+        # restored from disk or signalled after they can be reused.
+        if job.get("status") == "running":
+            job = {**job, "status": "cancelled", "exit_code": None}
+        return job
+
+    def _lookup_occurrence(self, owner: tuple[str, str], run_id: str, occurrence: str) -> dict[str, Any] | None:
+        key = (*owner, run_id, occurrence)
+        job_id = _occurrence_job_id(*key)
+        job = self.jobs.get(job_id) or self._load_persisted(job_id)
+        if job is not None and (job.get("user_id"), job.get("session_id"), job.get("run_id"), job.get("occurrence")) == key:
+            return job
+        return None
+
+    def find_by_occurrence(self, scope: dict[str, Any], occurrence: str, *, environment: str) -> dict[str, Any] | None:
+        owner = _owner(scope)
+        run_id = scope.get("run_id", "")
+        if not run_id or not isinstance(occurrence, str) or not occurrence.strip():
+            return None
+        with self.lock:
+            job = self._lookup_occurrence(owner, run_id, occurrence.strip())
+            return job if job is not None and job.get("environment") == environment else None
+
     def start(self, args: dict[str, Any], scope: dict[str, Any], *, compute: bool = COMPUTE_ONLY) -> dict[str, Any]:
         owner = _owner(scope)
         environment = _execution_environment(args, compute=compute)
         command = args.get("command")
         if not isinstance(command, str) or not command.strip():
-            raise ValueError("command is required")
+            raise mark_not_executed(ValueError("command is required"))
         kind = args.get("kind", "task")
         if kind not in {"task", "service"}:
-            raise ValueError("job kind must be task or service")
+            raise mark_not_executed(ValueError("job kind must be task or service"))
         if kind == "task" and args.get("timeout_ms", 20_000) > 600_000:
-            raise ValueError("task deadline exceeds 600000 ms; persistent servers require kind=service")
+            raise mark_not_executed(ValueError("task deadline exceeds 600000 ms; persistent servers require kind=service"))
         timeout = _clamp_int(args.get("timeout_ms"), 20_000 if kind == "task" else 3_600_000,
                              1000, 600_000 if kind == "task" else 86_400_000)
-        cwd, env = _safe_cwd(args.get("cwd")), _workspace_env(args.get("env"))
+        try:
+            cwd, env = _safe_cwd(args.get("cwd")), _workspace_env(args.get("env"))
+        except Exception as exc:
+            raise mark_not_executed(exc) from None
+        occurrence = _job_occurrence(scope)
+        run_id = scope.get("run_id", "")
+        digest = _request_digest(command, kind, str(cwd), environment, timeout, args.get("env")) if occurrence else None
         with self.lock, PROCESS_LOCK:
             now = time.monotonic()
             for key, stopped in list(self.closed_runs.items()):
                 if now - stopped > 900:
                     del self.closed_runs[key]
-            if (*owner, scope.get("run_id", "")) in self.closed_runs:
-                raise RuntimeError("job scope has already finished")
-            if scope.get("run_id") in CANCELLED_RUNS or scope.get("operation_id") in INTERRUPTED_OPERATIONS:
-                raise RuntimeError("operation was interrupted before execution")
+            if (*owner, run_id) in self.closed_runs:
+                raise mark_not_executed(RuntimeError("job scope has already finished"))
+            if run_id in CANCELLED_RUNS or scope.get("operation_id") in INTERRUPTED_OPERATIONS:
+                raise mark_not_executed(RuntimeError("operation was interrupted before execution"))
+            if occurrence and run_id:
+                existing = self._lookup_occurrence(owner, run_id, occurrence)
+                if existing is not None:
+                    if existing.get("environment") == environment and existing.get("request_digest") == digest:
+                        return existing
+                    raise mark_not_executed(ValueError("a job for this occurrence already exists with different parameters"))
             if not compute and self._desktop_conflict(owner):
-                raise RuntimeError("desktop is in use by another session's job")
+                raise mark_not_executed(RuntimeError("desktop is in use by another session's job"))
             if sum(job["status"] == "running" for job in self.jobs.values()) >= MAX_ACTIVE_JOBS:
-                raise RuntimeError("workspace has reached its active job limit")
-            job_id = uuid.uuid4().hex
+                raise mark_not_executed(RuntimeError("workspace has reached its active job limit"))
+            job_id = _occurrence_job_id(*owner, run_id, occurrence) if (occurrence and run_id) else uuid.uuid4().hex
             root = self.root / job_id
-            root.mkdir(parents=True)
-            stdout, stderr = root / "stdout.log", root / "stderr.log"
-            with stdout.open("wb") as out, stderr.open("wb") as err:
-                process = subprocess.Popen(["bash", "-c", command], cwd=str(cwd), env=env,
-                                           stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+            created_dir = False
+            try:
+                root.mkdir(parents=True)
+                created_dir = True
+                stdout, stderr = root / "stdout.log", root / "stderr.log"
+                with stdout.open("wb") as out, stderr.open("wb") as err:
+                    process = subprocess.Popen(["bash", "-c", command], cwd=str(cwd), env=env,
+                                               stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+            except OSError as exc:
+                if created_dir:
+                    shutil.rmtree(root, ignore_errors=True)
+                raise mark_not_executed(exc) from None
             job = {"job_id": job_id, "user_id": owner[0], "session_id": owner[1],
                    "run_id": scope.get("run_id", ""), "operation_id": scope.get("operation_id", ""),
+                   "occurrence": occurrence, "request_digest": digest,
                    "kind": kind, "environment": environment, "cwd": str(cwd),
                    "resource_claims": [] if compute else ["desktop", "project"],
                    "status": "running", "exit_code": None, "created_at": time.time(), "duration_ms": 0,
@@ -144,10 +218,10 @@ class JobRegistry:
             self.jobs[job_id] = job
             try:
                 self._persist(job)
-            except OSError:
-                self.jobs.pop(job_id)
+            except OSError as exc:
+                self.jobs.pop(job_id, None)
                 _kill_group(process)
-                raise
+                raise mark_uncertain(exc) from None
             self.last_activity = now
         threading.Thread(target=self._watch, args=(job, timeout / 1000), name="job-" + job_id[:8], daemon=True).start()
         return job
@@ -183,20 +257,15 @@ class JobRegistry:
     def _owned(self, job_id: Any, scope: dict[str, Any]) -> dict[str, Any]:
         owner = _owner(scope)
         if not isinstance(job_id, str) or not re.fullmatch("[0-9a-f]{32}", job_id):
-            raise ValueError("invalid job id")
+            raise mark_not_executed(ValueError("invalid job id"))
         with self.lock:
             job = self.jobs.get(job_id)
             if job is None:
-                try:
-                    job = json.loads((self.root / job_id / "state.json").read_text())
-                except FileNotFoundError:
-                    raise ValueError("job does not exist") from None
-                # A container restart ends its process namespace; PIDs are never
-                # restored from disk or signalled after they can be reused.
-                if job["status"] == "running":
-                    job = {**job, "status": "cancelled", "exit_code": None}
+                job = self._load_persisted(job_id)
+                if job is None:
+                    raise mark_not_executed(ValueError("job does not exist"))
             if (job["user_id"], job["session_id"]) != owner:
-                raise PermissionError("job belongs to another session")
+                raise mark_not_executed(PermissionError("job belongs to another session"))
             return job
 
     @staticmethod
@@ -228,7 +297,8 @@ class JobRegistry:
     def execute(self, args: dict[str, Any], *, wait_until_done: bool = False) -> dict[str, Any]:
         job = self.start(args, RUN_SCOPE.get())
         wait = 86_401 if wait_until_done else _clamp_int(args.get("wait_ms"), 1000, 0, 10_000) / 1000
-        job["done"].wait(wait)
+        if "done" in job:
+            job["done"].wait(wait)
         return self.snapshot(job, {})
 
     def call(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -241,7 +311,7 @@ class JobRegistry:
             if "done" in job:
                 job["done"].wait(_clamp_int(args.get("wait_ms"), 1000, 0, 10_000) / 1000)
         elif action != "status":
-            raise ValueError("unknown job action")
+            raise mark_not_executed(ValueError("unknown job action"))
         return self.snapshot(job, args)
 
     def _stop(self, jobs: list[dict[str, Any]]) -> None:

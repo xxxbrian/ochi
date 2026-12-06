@@ -241,6 +241,32 @@ class MCPDiagnostics(unittest.TestCase):
             self.assertEqual(status.status, 522)
         workspace_mcp.asyncio.run(observe())
 
+    def test_mcp_error_classification_pre_dispatch_4xx_and_uncertain(self) -> None:
+        import workspace_runtime
+        with self.connection(initialization=(404, None), initialization_error=TimeoutError("init timeout")) as (connection, _):
+            with self.assertRaises(RuntimeError) as init_err:
+                connection.call("lookup", {})
+            self.assertTrue(workspace_runtime.is_not_executed(init_err.exception))
+            self.assertFalse(workspace_runtime.is_uncertain(init_err.exception))
+
+        calls = [
+            ((400,), RuntimeError("bad input")),
+            ((403,), RuntimeError("forbidden")),
+            ((522,), RuntimeError("upstream gateway")),
+            ((), ConnectionError("socket dropped")),
+        ]
+        with self.connection(calls=calls) as (connection, _):
+            for expected_http in ("HTTP 400", "HTTP 403"):
+                with self.assertRaisesRegex(RuntimeError, expected_http) as err4xx:
+                    connection.call("lookup", {})
+                self.assertFalse(workspace_runtime.is_uncertain(err4xx.exception))
+                self.assertFalse(workspace_runtime.is_not_executed(err4xx.exception))
+            for expected_pattern in ("HTTP 522", "socket dropped"):
+                with self.assertRaisesRegex(RuntimeError, expected_pattern) as err_unc:
+                    connection.call("lookup", {})
+                self.assertTrue(workspace_runtime.is_uncertain(err_unc.exception))
+                self.assertFalse(workspace_runtime.is_not_executed(err_unc.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

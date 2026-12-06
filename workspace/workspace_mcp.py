@@ -17,7 +17,7 @@ from typing import Any
 from workspace_control import CONTROL_ONLY, stdio_runtime
 from workspace_extensions import EXTENSIONS_LOCK, _extension_id, _load_extensions, _save_extensions
 from workspace_plugins import extension_allowed
-from workspace_runtime import RUN_SCOPE
+from workspace_runtime import RUN_SCOPE, mark_not_executed, mark_uncertain
 from workspace_schema import ToolArgumentError
 from workspace_mcp_schema import validate_mcp_arguments, validate_mcp_schema
 
@@ -229,7 +229,13 @@ class MCPConnection:
                             payload["content"] = [{key: value for key, value in block.items() if key != "data"} if block.get("type") == "image" else block for block in blocks]
                         result.append(payload)
                     except Exception as exc:
-                        result.append(RuntimeError(_mcp_error(self.config, exc, http_status.status)))
+                        err = RuntimeError(_mcp_error(self.config, exc, http_status.status))
+                        rpc_code = getattr(getattr(exc, "error", None), "code", None)
+                        is_client_http_refusal = http_status.status in {400, 401, 403, 404, 405, 413, 415, 422, 429}
+                        is_protocol_refusal = rpc_code in (-32600, -32601, -32602)
+                        if not is_client_http_refusal and not is_protocol_refusal:
+                            mark_uncertain(err)
+                        result.append(err)
                     finally:
                         done.set()
         except BaseException as exc:
@@ -238,32 +244,32 @@ class MCPConnection:
         finally:
             while not self.jobs.empty():
                 _, _, done, result = self.jobs.get_nowait()
-                result.append(RuntimeError(self.error or "MCP connection closed"))
+                result.append(mark_not_executed(RuntimeError(self.error or "MCP connection closed")))
                 done.set()
 
     def wait_ready(self) -> None:
         if not self.ready.wait(60):
-            raise TimeoutError("MCP initialization timed out")
+            raise mark_not_executed(TimeoutError("MCP initialization timed out"))
         if self.error:
-            raise RuntimeError(self.error)
+            raise mark_not_executed(RuntimeError(self.error))
         if not self.thread.is_alive():
-            raise RuntimeError("MCP connection is closed")
+            raise mark_not_executed(RuntimeError("MCP connection is closed"))
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not CONTROL_ONLY:
-            raise PermissionError("MCP invocation belongs to plugin control")
+            raise mark_not_executed(PermissionError("MCP invocation belongs to plugin control"))
         with self.state_lock:
             if self.closing:
-                raise RuntimeError("MCP connection is closing")
+                raise mark_not_executed(RuntimeError("MCP connection is closing"))
             self.busy += 1
         try:
             self.wait_ready()
             done, result = threading.Event(), []
             self.jobs.put((name, args, done, result))
             if not done.wait(125):
-                raise TimeoutError("MCP tool call timed out")
+                raise mark_uncertain(TimeoutError("MCP tool call timed out"))
             if not result:
-                raise RuntimeError("MCP connection closed before a result")
+                raise mark_uncertain(RuntimeError("MCP connection closed before a result"))
             if isinstance(result[0], BaseException):
                 raise result[0]
             return result[0]
@@ -323,7 +329,7 @@ class MCPRuntime:
 
     def connection(self, config: dict[str, Any]) -> MCPConnection:
         if not CONTROL_ONLY:
-            raise PermissionError("MCP transport belongs to plugin control")
+            raise mark_not_executed(PermissionError("MCP transport belongs to plugin control"))
         fingerprint = json.dumps({key: config.get(key) for key in ("transport", "command", "args", "env", "url", "headers", "enabled")}, sort_keys=True)
         with self.lock:
             if self.reaper is None:
@@ -341,7 +347,7 @@ class MCPRuntime:
                 candidates = [(connection.last_used, key) for key, (_, connection) in self.connections.items()
                               if connection.available_for_eviction(time.monotonic(), 0)]
                 if not candidates:
-                    raise RuntimeError("all MCP connection slots are busy")
+                    raise mark_not_executed(RuntimeError("all MCP connection slots are busy"))
                 _, oldest = min(candidates)
                 self.connections.pop(oldest)[1].close()
             connection = MCPConnection(config)
@@ -443,7 +449,7 @@ class MCPRuntime:
                             config = {**config, "connection_id": server_id + ":" + scope.get("user_id", "") + ":" + scope["session_id"]}
                         with self.borrowed(config) as connection:
                             return connection.call(tool["name"], args)
-        raise ValueError("MCP tool is unavailable or disabled")
+        raise mark_not_executed(ValueError("MCP tool is unavailable or disabled"))
 
     def test(self, server_id: str) -> dict[str, Any]:
         config = _load_extensions()["mcp"].get(server_id)

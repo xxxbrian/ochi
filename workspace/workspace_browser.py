@@ -23,7 +23,7 @@ from typing import Any, Callable
 from workspace_runtime import (CANCELLED_RUNS, COMPUTE_ONLY, DATA_ROOT, DISPLAY_SIZE,
     INTERRUPTED_OPERATIONS, MAX_FILE_BYTES, MAX_TEXT_CHARS, PROCESS_LOCK, RUN_SCOPE,
     SCREENSHOT_ROOT, _clamp_int, _file_metadata, _image_result, _safe_relative,
-    _scope_cwd, _stage_file, _truncate)
+    _scope_cwd, _stage_file, _truncate, is_not_executed, mark_not_executed, mark_uncertain)
 
 try:
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -48,6 +48,7 @@ class BrowserJob:
         self.scope = scope
         self.cancelled = threading.Event()
         self.expired = threading.Event()
+        self.mutated = False
         self.action: dict[str, Any] | None = None
 
 
@@ -94,12 +95,13 @@ class BrowserProfiles:
 
 def _check_operation(scope: dict[str, Any]) -> None:
     job = _BROWSER_JOB.get()
+    tag = mark_uncertain if (job is not None and job.mutated) else mark_not_executed
     if job is not None and job.expired.is_set():
-        raise TimeoutError("browser operation timed out")
+        raise tag(TimeoutError("browser operation timed out"))
     with PROCESS_LOCK:
         cancelled = scope.get("run_id") in CANCELLED_RUNS or scope.get("operation_id") in INTERRUPTED_OPERATIONS
     if cancelled or (job is not None and job.cancelled.is_set()):
-        raise RuntimeError("browser operation was cancelled or Computer access was revoked")
+        raise tag(RuntimeError("browser operation was cancelled or Computer access was revoked"))
 
 
 def _clear_stale_singletons(profile: Path) -> None:
@@ -342,10 +344,11 @@ class BrowserRuntime:
         # target aborts Playwright auto-wait; cancelling a Python await does not.
         if cancel_error is not None:
             raise cancel_error
+        tag = mark_uncertain if job.mutated else mark_not_executed
         if job.expired.is_set():
-            raise TimeoutError("browser operation timed out")
+            raise tag(TimeoutError("browser operation timed out"))
         if job.cancelled.is_set():
-            raise RuntimeError("browser operation was cancelled or Computer access was revoked")
+            raise tag(RuntimeError("browser operation was cancelled or Computer access was revoked"))
         if result and isinstance(result[0], BaseException):
             raise result[0]
         return result[0] if result else None
@@ -385,7 +388,7 @@ class BrowserRuntime:
         action = None
         if job is not None:
             if self.page_owners.get(id(page)) != state.session:
-                raise RuntimeError("browser mutation requires a session-owned tab")
+                raise mark_not_executed(RuntimeError("browser mutation requires a session-owned tab"))
             cdp = state.context.new_cdp_session(page)
             try:
                 target = cdp.send("Target.getTargetInfo")["targetInfo"]["targetId"]
@@ -396,6 +399,8 @@ class BrowserRuntime:
                 job.action = action
         try:
             _check_operation(RUN_SCOPE.get())
+            if job is not None:
+                job.mutated = True
             yield
             _check_operation(RUN_SCOPE.get())
         finally:
@@ -868,14 +873,14 @@ def _locator(page: Any, args: dict[str, Any]) -> Any:
     ref = args.get("ref")
     selector = args.get("selector")
     if ref and selector:
-        raise ValueError("provide ref or selector, not both")
+        raise mark_not_executed(ValueError("provide ref or selector, not both"))
     if ref:
         if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", ref):
-            raise ValueError("invalid element ref")
+            raise mark_not_executed(ValueError("invalid element ref"))
         return page.locator(f'[data-assistant-ref="{ref}"]').first
     if selector:
         return page.locator(str(selector)).first
-    raise ValueError("ref or selector is required")
+    raise mark_not_executed(ValueError("ref or selector is required"))
 
 
 def _page_summary(state: BrowserRuntimeState, tab_id: str, page: Any) -> dict[str, Any]:
@@ -894,13 +899,18 @@ def _before_action(state: BrowserRuntimeState, tab_id: str, page: Any) -> dict[s
 
 @contextlib.contextmanager
 def _mutation(state: BrowserRuntimeState, page: Any) -> Any:
-    if state.runtime is not None:
-        with state.runtime.mutation(state, page):
+    _check_operation(RUN_SCOPE.get())
+    try:
+        if state.runtime is not None:
+            with state.runtime.mutation(state, page):
+                yield
+        else:
             yield
-    else:
-        _check_operation(RUN_SCOPE.get())
-        yield
-        _check_operation(RUN_SCOPE.get())
+            _check_operation(RUN_SCOPE.get())
+    except Exception as exc:
+        if not is_not_executed(exc) and not isinstance(exc, ValueError):
+            mark_uncertain(exc)
+        raise
 
 
 def tool_browser_status(args: dict[str, Any]) -> dict[str, Any]:

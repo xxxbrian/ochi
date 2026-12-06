@@ -207,6 +207,90 @@ class OwnedJobs(unittest.TestCase):
         self.assertEqual(job["status"], "completed")
         self.assertEqual(self.registry.active()["jobs"], [])
 
+    def test_occurrence_receipt_uses_deterministic_id_avoids_dir_scan_and_recovers_after_restart(self):
+        # Populate unrelated historical job dirs to prove normal start never scans disk.
+        for idx in range(5):
+            stale = self.registry.root / f"{idx:032x}"
+            stale.mkdir(parents=True)
+            (stale / "state.json").write_text(json.dumps({"job_id": stale.name, "user_id": "other", "session_id": "other", "status": "completed"}))
+
+        scope = {**self.scope, "round_id": "round-1", "operation_id": "call-1", "occurrence": "round-1/call-1"}
+        token = runtime.RUN_SCOPE.set(scope)
+        try:
+            with patch.object(Path, "iterdir", side_effect=AssertionError("normal start must not scan job directory")):
+                started = self.registry.start(
+                    {"command": python("print('SECRET_CMD_PAYLOAD')"), "env": {"SECRET_TOKEN": "super-secret-value"}, "timeout_ms": 5000},
+                    scope,
+                )
+            self.assertEqual(started["job_id"], jobs._occurrence_job_id("alice", "one", "run-a", "round-1/call-1"))
+            self.assertTrue(started["done"].wait(3))
+
+            raw_state = (self.registry.root / started["job_id"] / "state.json").read_text()
+            self.assertNotIn("SECRET_CMD_PAYLOAD", raw_state)
+            self.assertNotIn("super-secret-value", raw_state)
+            parsed = json.loads(raw_state)
+            self.assertEqual(parsed["occurrence"], "round-1/call-1")
+            self.assertTrue(parsed["request_digest"])
+
+            # Re-submitting identical occurrence + args returns existing receipt without spawning a second process.
+            with patch.object(jobs.subprocess, "Popen", side_effect=AssertionError("must not respawn duplicate occurrence")), \
+                 patch.object(Path, "iterdir", side_effect=AssertionError("dedup lookup must be O(1)")):
+                reused = self.registry.start(
+                    {"command": python("print('SECRET_CMD_PAYLOAD')"), "env": {"SECRET_TOKEN": "super-secret-value"}, "timeout_ms": 5000},
+                    scope,
+                )
+            self.assertEqual(reused["job_id"], started["job_id"])
+
+            # Any execution-relevant parameter mismatch is refused as not_executed.
+            for bad_args in (
+                {"command": python("print('DIFFERENT')"), "env": {"SECRET_TOKEN": "super-secret-value"}, "timeout_ms": 5000},
+                {"command": python("print('SECRET_CMD_PAYLOAD')"), "env": {"SECRET_TOKEN": "other"}, "timeout_ms": 5000},
+                {"command": python("print('SECRET_CMD_PAYLOAD')"), "env": {"SECRET_TOKEN": "super-secret-value"}, "timeout_ms": 9000},
+                {"command": python("print('SECRET_CMD_PAYLOAD')"), "env": {"SECRET_TOKEN": "super-secret-value"}, "timeout_ms": 5000, "kind": "service"},
+            ):
+                with self.assertRaises(ValueError) as raised:
+                    self.registry.start(bad_args, scope)
+                self.assertTrue(runtime.is_not_executed(raised.exception))
+
+            # Fresh registry simulates container restart: O(1) disk lookup recovers receipt and isolates scope/environment.
+            restarted = jobs.JobRegistry(self.registry.root)
+            with patch.object(Path, "iterdir", side_effect=AssertionError("deterministic recovery lookup must not scan")):
+                found = restarted.find_by_occurrence(scope, "round-1/call-1", environment="desktop")
+            self.assertIsNotNone(found)
+            self.assertEqual(found["job_id"], started["job_id"])
+            self.assertEqual(found["status"], "completed")
+            self.assertIsNone(restarted.find_by_occurrence(scope, "round-1/call-1", environment="compute"))
+            self.assertIsNone(restarted.find_by_occurrence({**scope, "session_id": "other"}, "round-1/call-1", environment="desktop"))
+            self.assertIsNone(restarted.find_by_occurrence({**scope, "run_id": "other-run"}, "round-1/call-1", environment="desktop"))
+
+            # A persisted running job converts to cancelled on restart recovery.
+            live_scope = {**self.scope, "round_id": "round-2", "operation_id": "call-2", "occurrence": "round-2/call-2"}
+            live = self.registry.start({"command": python("import time; time.sleep(5)")}, live_scope)
+            recovered_live = restarted.find_by_occurrence(live_scope, "round-2/call-2", environment="desktop")
+            self.assertIsNotNone(recovered_live)
+            self.assertEqual(recovered_live["job_id"], live["job_id"])
+            self.assertEqual(recovered_live["status"], "cancelled")
+        finally:
+            runtime.RUN_SCOPE.reset(token)
+
+    def test_pre_spawn_and_post_spawn_error_tags(self):
+        with self.assertRaises(ValueError) as blank:
+            self.registry.start({"command": "   "}, self.scope)
+        self.assertTrue(runtime.is_not_executed(blank.exception))
+        self.assertFalse(runtime.is_uncertain(blank.exception))
+
+        self.registry.finish(self.scope, services=True)
+        with self.assertRaises(RuntimeError) as closed:
+            self.registry.start({"command": "true"}, self.scope)
+        self.assertTrue(runtime.is_not_executed(closed.exception))
+
+        fresh_scope = {**self.scope, "run_id": "r-persist-fail"}
+        with patch.object(self.registry, "_persist", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError) as persist_err:
+                self.registry.start({"command": python("import time; time.sleep(5)")}, fresh_scope)
+        self.assertTrue(runtime.is_uncertain(persist_err.exception))
+        self.assertFalse(runtime.is_not_executed(persist_err.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

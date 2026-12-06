@@ -42,7 +42,7 @@ from workspace_runtime import (COMPUTE_ONLY, DATA_ROOT, FILES_ROOT, SCREENSHOT_R
     RUN_SCOPE, _clamp_int, _truncate, _json_error, _execution_environment, _scope_cwd,
     _safe_relative, _safe_cwd, _file_metadata,
     _publish_file, _stage_file, _file_digest, _cancel_run, _interrupt_operation, _workspace_env,
-    _run_command, _image_result)
+    _run_command, _image_result, is_not_executed, is_uncertain, mark_not_executed, mark_uncertain)
 from workspace_extensions import EXTENSIONS_ROOT, EXTENSIONS_LOCK, _extension_id, _load_extensions, _save_extensions
 from workspace_control import CONTROL_ONLY, authorize_control
 from workspace_contract import CONTRACT
@@ -135,18 +135,31 @@ def tool_files_read(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_files_write(args: dict[str, Any]) -> dict[str, Any]:
-    path = _safe_relative(args.get("path"))
+    try:
+        path = _safe_relative(args.get("path"))
+    except Exception as exc:
+        raise mark_not_executed(exc) from None
     content = args.get("content")
     if not isinstance(content, str):
-        raise ValueError("content must be a string")
+        raise mark_not_executed(ValueError("content must be a string"))
     encoded = content.encode("utf-8")
     if len(encoded) > 5_000_000:
-        raise ValueError("content exceeds 5 MB")
-    path.parent.mkdir(parents=True, exist_ok=True)
+        raise mark_not_executed(ValueError("content exceeds 5 MB"))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise mark_not_executed(exc) from None
     mode = "ab" if bool(args.get("append", False)) else "wb"
-    with path.open(mode) as handle:
-        handle.write(encoded)
-    return {**_file_metadata(path), "bytes_written": len(encoded), "append": mode == "ab"}
+    try:
+        handle = path.open(mode)
+    except OSError as exc:
+        raise mark_not_executed(exc) from None
+    try:
+        with handle:
+            handle.write(encoded)
+        return {**_file_metadata(path), "bytes_written": len(encoded), "append": mode == "ab"}
+    except OSError as exc:
+        raise mark_uncertain(exc) from None
 
 
 class _PageText(HTMLParser):
@@ -192,7 +205,12 @@ class _PageText(HTMLParser):
 def tool_web_fetch(args: dict[str, Any]) -> dict[str, Any]:
     url = args.get("url", "")
     if not isinstance(url, str) or urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
-        raise ValueError("url must be http or https")
+        raise mark_not_executed(ValueError("url must be http or https"))
+    try:
+        explicit_path = _safe_relative(args["path"]) if args.get("path") else None
+        downloads_root = None if explicit_path is not None else _scope_cwd() / "downloads"
+    except Exception as exc:
+        raise mark_not_executed(exc) from None
     request = urllib.request.Request(url, headers={"User-Agent": "Ochi/0.1.0"})
     with urllib.request.urlopen(request, timeout=30) as response:
         mime = response.headers.get_content_type()
@@ -200,7 +218,7 @@ def tool_web_fetch(args: dict[str, Any]) -> dict[str, Any]:
         final_url = response.url
         status = response.status
         filename = Path(urllib.parse.unquote(urllib.parse.urlsplit(final_url).path)).name or "download.bin"
-        path = _safe_relative(args["path"]) if args.get("path") else _scope_cwd() / "downloads" / f"{uuid.uuid4().hex[:8]}-{filename}"
+        path = explicit_path if explicit_path is not None else downloads_root / f"{uuid.uuid4().hex[:8]}-{filename}"
         length = response.headers.get("Content-Length")
         expected = int(length) if length and length.isdecimal() else None
         temporary, _, _ = _stage_file(response, path.parent, expected_bytes=expected)
@@ -491,6 +509,17 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/jobs/cancel-session":
                 self._write({"ok": True, "result": JOBS.finish(RUN_SCOPE.get(), services=True, session=True)})
                 return
+            if route == "/jobs/by-occurrence":
+                occurrence = args.get("occurrence")
+                if not isinstance(occurrence, str) or not occurrence.strip():
+                    raise ValueError("occurrence is required")
+                environment = _execution_environment(args)
+                job = JOBS.find_by_occurrence(RUN_SCOPE.get(), occurrence, environment=environment)
+                if job is None:
+                    self._write({"ok": True, "result": {"found": False}})
+                else:
+                    self._write({"ok": True, "result": {"found": True, "job": JOBS.snapshot(job, {})}})
+                return
             if route == "/workspace/init":
                 self._write({"path": str(_scope_cwd())})
                 return
@@ -525,19 +554,19 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             if route.startswith("/tools/"):
                 detail = {"code": "invalid_arguments", "path": "$", "message": "arguments must be valid JSON", "tool": route[len("/tools/"):]}
-                self._write({**_json_error(str(exc)), "error_detail": detail}, HTTPStatus.OK)
+                self._write({**_json_error(str(exc), not_executed=True), "error_detail": detail}, HTTPStatus.OK)
             else:
-                self._write(_json_error(str(exc)), HTTPStatus.BAD_REQUEST)
+                self._write(_json_error(str(exc), not_executed=True), HTTPStatus.BAD_REQUEST)
             return
         if not route.startswith("/tools/"):
-            self._write(_json_error("not found"), HTTPStatus.NOT_FOUND)
+            self._write(_json_error("not found", not_executed=True), HTTPStatus.NOT_FOUND)
             return
         tool_name = route[len("/tools/"):]
         definition = next((tool for tool in TOOLS if tool["name"] == tool_name), None)
         if definition is None and not COMPUTE_ONLY:
             definition = MCP.definition(tool_name)
         if definition is None:
-            self._write(_json_error(f"unknown tool: {tool_name}"), HTTPStatus.NOT_FOUND)
+            self._write(_json_error(f"unknown tool: {tool_name}", not_executed=True), HTTPStatus.NOT_FOUND)
             return
         try:
             if tool_name in DISPATCH:
@@ -553,10 +582,15 @@ class Handler(BaseHTTPRequestHandler):
                 result = {**result, "environment": environment}
             self._write({"ok": True, "result": result})
         except ToolArgumentError as exc:
-            self._write({**_json_error(str(exc)), "error_detail": exc.detail}, HTTPStatus.OK)
+            self._write({**_json_error(str(exc), not_executed=True), "error_detail": exc.detail}, HTTPStatus.OK)
         except Exception as exc:  # tool failures are data for the agent, not bridge crashes
             print(f"tool {tool_name} failed: {exc}\n{traceback.format_exc(limit=2)}", flush=True)
-            self._write(_json_error(str(exc)), HTTPStatus.OK)
+            if is_not_executed(exc):
+                self._write(_json_error(str(exc), not_executed=True), HTTPStatus.OK)
+            elif is_uncertain(exc):
+                self._write(_json_error(str(exc), uncertain=True), HTTPStatus.OK)
+            else:
+                self._write(_json_error(str(exc), terminal=True), HTTPStatus.OK)
 
     @tracked_request
     def do_PUT(self) -> None:  # noqa: N802

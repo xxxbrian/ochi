@@ -21,7 +21,7 @@ from typing import Any, Iterator
 from workspace_runtime import (CANCELLED_RUNS, COMPUTE_ONLY, DISPLAY_SIZE,
     INTERRUPTED_OPERATIONS, OPERATION_PROCESSES, PROCESS_LOCK, RUN_PROCESSES,
     RUN_SCOPE, SCREENSHOT_ROOT, _image_result, _safe_relative, _scope_cwd,
-    _workspace_env)
+    _workspace_env, mark_not_executed, mark_uncertain)
 
 DESKTOP_LOCK = threading.RLock()
 DESKTOP_CLOSING = threading.Event()
@@ -36,28 +36,29 @@ APP_DIRS = tuple(dict.fromkeys((Path(os.environ.get("XDG_DATA_HOME", str(Path.ho
 
 def _guard() -> None:
     if COMPUTE_ONLY:
-        raise ValueError("desktop requires computer permission")
+        raise mark_not_executed(ValueError("desktop requires computer permission"))
     if sys.platform != "linux":
-        raise RuntimeError("computer tools operate only in the private Linux container")
+        raise mark_not_executed(RuntimeError("computer tools operate only in the private Linux container"))
     _scope_key()
-    _check_cancelled()
+    _check_cancelled(pre_dispatch=True)
 
 
-def _check_cancelled() -> None:
+def _check_cancelled(*, pre_dispatch: bool = False) -> None:
+    tag = mark_not_executed if pre_dispatch else mark_uncertain
     if DESKTOP_CLOSING.is_set():
-        raise RuntimeError("desktop bridge is shutting down")
+        raise tag(RuntimeError("desktop bridge is shutting down"))
     scope = RUN_SCOPE.get()
     with PROCESS_LOCK:
         if scope.get("run_id") in CANCELLED_RUNS:
-            raise RuntimeError("run was cancelled before desktop action")
+            raise tag(RuntimeError("run was cancelled before desktop action"))
         if scope.get("operation_id") in INTERRUPTED_OPERATIONS:
-            raise RuntimeError("desktop operation was interrupted")
+            raise tag(RuntimeError("desktop operation was interrupted"))
 
 
 def _int(args: dict[str, Any], name: str, low: int, high: int, default: int | None = None) -> int:
     value = args.get(name, default)
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ValueError(f"{name} must be an integer between {low} and {high}")
+        raise mark_not_executed(ValueError(f"{name} must be an integer between {low} and {high}"))
     return value
 
 
@@ -92,9 +93,12 @@ def _managed_process(argv: list[str], **kwargs: Any) -> Iterator[subprocess.Pope
     run_id, operation = scope.get("run_id", ""), scope.get("operation_id", "")
     with PROCESS_LOCK:
         if DESKTOP_CLOSING.is_set() or run_id in CANCELLED_RUNS or operation in INTERRUPTED_OPERATIONS:
-            raise RuntimeError("desktop operation was interrupted before execution")
-        process = subprocess.Popen(argv, env=_workspace_env(), cwd=str(_scope_cwd()),
-                                   start_new_session=True, **kwargs)
+            raise mark_not_executed(RuntimeError("desktop operation was interrupted before execution"))
+        try:
+            process = subprocess.Popen(argv, env=_workspace_env(), cwd=str(_scope_cwd()),
+                                       start_new_session=True, **kwargs)
+        except OSError as exc:
+            raise mark_not_executed(exc) from None
         if run_id:
             RUN_PROCESSES.setdefault(run_id, set()).add(process)
         if operation:
@@ -113,15 +117,17 @@ def _managed_process(argv: list[str], **kwargs: Any) -> Iterator[subprocess.Pope
 
 
 def _command(argv: list[str], timeout_ms: int = 10_000, *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    _check_cancelled()
+    _check_cancelled(pre_dispatch=True)
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         with _managed_process(argv, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                               stdout=out, stderr=err) as process:
             try:
                 process.communicate(input=input_text.encode("utf-8") if input_text is not None else None,
                                     timeout=timeout_ms / 1000)
-            except BaseException:
+            except BaseException as exc:
                 _kill(process)
+                if isinstance(exc, Exception):
+                    mark_uncertain(exc)
                 raise
             _check_cancelled()
         out.seek(0)
