@@ -24,7 +24,8 @@ import {
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import * as Clipboard from "expo-clipboard";
 import type { Message, RunDecision, RunStatus, Snapshot, WaitingInput } from "../lib/types";
-import { needsDateSeparator, parsePeerReply } from "../../../shared/botMessages";
+import { parsePeerReply } from "../../../shared/botMessages";
+import { needsDateSeparator } from "../../../shared/conversation/messageTime";
 import { BotAvatar } from "../bots/BotAvatar";
 import { botAvatar } from "../../../shared/botIdentity";
 import { DecisionReceipts, hasDecisions, WaitingCard } from "../bots/chat/WaitingCard";

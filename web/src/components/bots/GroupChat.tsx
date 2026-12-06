@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { ArrowDown, Copy, ListTree, PanelRight, Reply, X } from "lucide-react";
 import type { Bot, BotGroup, BotGroupMessage, Model, RunDecision } from "../../../../shared/contracts";
-import { chronologicalGroupEntries, needsDateSeparator } from "../../../../shared/botMessages";
+import { chronologicalGroupEntries } from "../../../../shared/botMessages";
+import { needsDateSeparator } from "../../../../shared/conversation/messageTime";
 import { mergeDecisions } from "../../../../shared/botDecisions";
 import { botAvatar } from "../../../../shared/botIdentity";
 import { api, botsApi, isActiveStatus } from "../../lib/api";

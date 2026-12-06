@@ -19,9 +19,9 @@ const {
   filterMentions,
   applyMention,
   mentionSpans,
-  needsDateSeparator,
   chronologicalGroupEntries,
 } = load(path.resolve(__dirname, "../../shared/botMessages.ts"));
+const { needsDateSeparator } = load(path.resolve(__dirname, "../../shared/conversation/messageTime.ts"));
 
 test("splitHandoff parses server handoff suffix and strips marker + array", () => {
   const payload = JSON.stringify([
