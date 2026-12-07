@@ -29,8 +29,10 @@ export function resolveLocale(languages: readonly string[]): Locale {
 }
 
 function initialLanguages(): readonly string[] {
-  if (typeof navigator !== "undefined" && navigator.languages?.length) return navigator.languages;
-  return [Intl.DateTimeFormat().resolvedOptions().locale];
+  const { navigator } = globalThis as { navigator?: { languages?: readonly string[] } };
+  if (navigator?.languages?.length) return navigator.languages;
+  const DateTimeFormat = globalThis.Intl?.DateTimeFormat;
+  return [DateTimeFormat ? new DateTimeFormat().resolvedOptions().locale : "en"];
 }
 
 let preference: LanguagePreference = "system";
