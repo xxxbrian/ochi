@@ -1,0 +1,19 @@
+[package]
+name = "ochi-client-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ochi-protocol = { workspace = true }
+
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+uuid = { version = "1", default-features = false, features = ["serde", "std"] }
