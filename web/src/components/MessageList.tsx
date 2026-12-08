@@ -255,7 +255,6 @@ const HistoryMessage = memo(function HistoryMessage({
   );
 });
 
-/** Bubble chats wrap a reply in a shrink-wrapped stack so the hover rail can sit beside the bubbles. */
 function Stack({ bubbles, children }: { bubbles?: boolean; children: ReactNode }) {
   return bubbles ? <div className="bubble-stack">{children}</div> : <>{children}</>;
 }

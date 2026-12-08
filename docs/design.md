@@ -204,14 +204,13 @@ body colours are identity, so both looks keep them.
   Awaiting reply, Waiting for computer, Stopped), its files, cards and errors.
   It has no step header, disclosure or "Show process" action. The setting
   applies alike to direct chats, groups (where "Show process" is also a reply
-  menu item) and routine results. Message actions do not reserve a line: fine
-  pointers reveal a rail beside the bubble on hover. Narrow windows open it
-  in flow under the hovered or focused reply, so it pushes later messages down
-  instead of covering them. Touch shows them in flow and native uses
-  long-press. Peer requests, peer replies, routine and group origins render as
-  receipts or centred meta lines, never as the user's own bubble. A routine
-  that ran alongside the chat heads its result with "Routine · name · time",
-  using the name the run recorded when it was created.
+  menu item) and routine results. Direct Bot chats on Web place message actions
+  below the reply in normal flow. Fine pointers reveal older rows on hover or
+  keyboard focus. The latest turn and touch interfaces keep the actions
+  visible. Native uses long-press. Peer requests, peer replies, routine and
+  group origins render as receipts or centred meta lines, never as the user's
+  own bubble. A routine that ran alongside the chat heads its result with
+  "Routine · name · time", using the name the run recorded when it was created.
   Waiting cards show humanised fields and the action in the interface
   language, keep the raw request behind a disclosure and settle to a one-line
   receipt from the server's recorded decision (approved, denied, allowed,

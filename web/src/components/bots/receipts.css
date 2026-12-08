@@ -97,47 +97,26 @@ button.meta-in:focus-visible { outline: 2px solid var(--accent-ring); outline-of
 @media (prefers-reduced-motion: reduce) {
     .meta-line, .rc-peer, .thread[data-bubbles] .run-item-in.run-enter .bubble-in { animation: none; }
 }
-/* Message actions (Rakazo hover rail): fine pointers reveal them beside the bubbles without
-   reserving a line, so bubbles keep the tight chat rhythm; touch keeps them in flow below.
-   The stack shrink-wraps the reply (process head, bubbles, files) so the rail can hug its end;
-   wide content (code, tables, an open process) spans the column and keeps the rail inside. */
 .thread[data-bubbles] .meta-line + .ai-row { margin-top: 4px; }
-.bubble-stack { position: relative; width: fit-content; max-width: min(82%, 640px); min-width: 0; }
+.bubble-stack { width: fit-content; max-width: min(82%, 640px); min-width: 0; }
 .bubble-stack .bubble-in { max-width: 100%; }
 /* The process head hangs 5px into the gutter; give that back so a shrink-wrapped label never truncates. */
 .bubble-stack .proc-head { max-width: calc(100% + 5px); }
 .bubble-stack:has(pre, .table-wrap, .katex-display, .proc[data-open="true"]) { width: 100%; max-width: 100%; }
 .bubble-stack > .ai-actions { margin: 2px 0 0 -6px; }
+
 @media (max-width: 719px) { .bubble-stack, .bubble-in { max-width: 90%; } }
+
 @media (hover: hover) and (pointer: fine) {
-    .bubble-stack > .ai-actions {
-        position: absolute; inset-inline-start: 100%; bottom: 0; z-index: 2; margin: 0 0 0 4px; white-space: nowrap;
-        opacity: 0; pointer-events: none; translate: -3px 0; transition: opacity var(--dur-2), translate var(--dur-3) var(--ease);
+    .thread[data-bubbles] .bubble-stack > .ai-actions {
+        max-height: 0; margin-top: 0; overflow: hidden; opacity: 0; pointer-events: none;
+        transition: opacity var(--dur-2), max-height var(--dur-3) var(--ease), margin-top var(--dur-3) var(--ease);
     }
-    /* Keep the hover alive while the pointer travels from the bubble to the rail. */
-    .bubble-stack > .ai-actions::before { content: ""; position: absolute; inset: 0 100% 0 -6px; }
-    .bubble-stack:hover > .ai-actions, .bubble-stack > .ai-actions:focus-within, .bubble-stack > .ai-actions[data-speaking] {
-        opacity: 1; translate: 0 0; pointer-events: auto;
-    }
-    .bubble-stack:has(pre, .table-wrap, .katex-display, .proc[data-open="true"]) > .ai-actions {
-        inset-inline-start: auto; inset-inline-end: 0; bottom: 4px; margin: 0; padding: 0 8px 0 2px;
-        border-radius: var(--r-md); background: var(--raised); box-shadow: var(--sh-2);
-    }
-    .thread[data-bubbles] .user-wrap .user-tools { top: auto; bottom: 0; inset-inline-end: 100%; padding-inline-end: 4px; }
-}
-/* Narrow windows have no room beside the bubble. The rail opens in flow under the hovered or
-   focused reply (and stays open on the latest turn), pushing later messages down instead of
-   covering them. Keyboard focus opens it the same way; touch keeps the in-flow rail above. */
-@media (hover: hover) and (pointer: fine) and (max-width: 719px) {
-    .bubble-stack > .ai-actions,
-    .bubble-stack:has(pre, .table-wrap, .katex-display, .proc[data-open="true"]) > .ai-actions {
-        position: static; translate: none; margin: 0 0 0 -6px; padding: 0; max-height: 0; overflow: hidden;
-        background: none; box-shadow: none; border-radius: 0;
-        transition: opacity var(--dur-2), max-height var(--dur-3) var(--ease), margin var(--dur-3) var(--ease);
-    }
-    .bubble-stack > .ai-actions::before { content: none; }
-    .bubble-stack:hover > .ai-actions, .bubble-stack > .ai-actions:focus-within, .bubble-stack > .ai-actions[data-speaking],
-    .turn[data-last="true"] .bubble-stack > .ai-actions {
+    .thread[data-bubbles] .bubble-stack:is(:hover, :focus-within) > .ai-actions,
+    .thread[data-bubbles] .bubble-stack > .ai-actions[data-speaking],
+    .thread[data-bubbles] .turn[data-last="true"] .bubble-stack > .ai-actions {
         max-height: 44px; margin-top: 2px; opacity: 1; pointer-events: auto;
     }
+    .bubble-stack > .ai-actions .icon-btn:focus-visible { outline-offset: -2px; }
+    .thread[data-bubbles] .user-wrap .user-tools { top: auto; bottom: 0; inset-inline-end: 100%; padding-inline-end: 4px; }
 }
