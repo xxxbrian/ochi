@@ -16,6 +16,8 @@ credentials.json
 
 # Dependencies, generated builds and caches; native source is not ignored.
 node_modules/
+target/
+.nsh/
 .venv/
 dist/
 build/

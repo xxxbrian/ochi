@@ -1,0 +1,97 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ochi-protocol",
+    "crates/ochi-store",
+    "crates/ochi-llm",
+    "crates/ochi-runtime",
+    "crates/ochi-workspace",
+    "crates/ochi-engine",
+    "crates/ochi-server",
+    "crates/ochi-client-core",
+    "crates/ochi-client-nshm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Pragmatic relaxations for clean DTOs, domain types, and SQL queries.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+similar_names = "allow"
+doc_markdown = "allow"
+
+[workspace.dependencies]
+ochi-protocol = { path = "crates/ochi-protocol" }
+ochi-store = { path = "crates/ochi-store" }
+ochi-llm = { path = "crates/ochi-llm" }
+ochi-runtime = { path = "crates/ochi-runtime" }
+ochi-workspace = { path = "crates/ochi-workspace" }
+ochi-engine = { path = "crates/ochi-engine" }
+ochi-client-core = { path = "crates/ochi-client-core" }
+
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "multipart"] }
+axum-extra = { version = "0.10", features = ["cookie"] }
+base64 = "0.22"
+bcrypt = "0.17"
+bollard = { version = "0.22.0", default-features = false, features = ["pipe", "http"] }
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["serde", "std", "clock"] }
+chrono-tz = "0.10"
+cpal = "0.18"
+dashmap = "6"
+flate2 = "1"
+futures-util = "0.3"
+hex = "0.4"
+html-escape = "0.2"
+http = "1"
+httpdate = "1"
+jsonschema = { version = "0.64.1", default-features = false }
+mime_guess = "2"
+nsh-core = "0.8.1"
+nsh-extra = { version = "0.8.1", features = ["speech", "share"] }
+parking_lot = "0.12"
+percent-encoding = "2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots"] }
+rust-embed = "8"
+security-framework = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "chrono", "json", "macros"] }
+tar = "0.4"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+tokio-stream = "0.1"
+tokio-tungstenite = "0.26"
+tokio-util = { version = "0.7", features = ["rt"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+uuid = { version = "1", default-features = false, features = ["serde", "std", "v4", "v7"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
