@@ -3,6 +3,63 @@
 This document describes the maintained interface, not a history of UI reviews.
 Detailed implementation constraints live in the client `AGENTS.md` files.
 
+## Rust And NSH Clients
+
+The repository's Vite Web and Expo clients define the migration reference.
+NSH Web and the desktop application content follow the Web reference, including
+its compact browser layout, Paper default and optional Flat canvas, centered
+empty conversation, Settings dialog, and dedicated Administration sidebar.
+NSH iOS, iPadOS, and Android follow the Expo reference for the same device,
+including account placement, drawer geometry and gestures, keyboard behavior,
+system dialogs, and nested navigation. The main assistant's Scheduled Tasks
+and each Bot's Routines stay in their respective destinations.
+
+Share domain contracts, run state, localization, and the source design tokens
+across the NSH presentations. Derive native rendering and material choices from
+the platform's actual reference. On iOS, use the system controls for the
+reference's Liquid Glass, context menus, alerts, pickers, and share sheets, with
+the reference's supported OS and accessibility fallbacks.
+
+Session history and the chat header export saved conversations as named Markdown
+files. Settings › Data & privacy exports the authenticated memory list as
+`ochi-memories.json`. Web starts a browser download. iOS, iPadOS, Android, and
+macOS hand a private staged file to the system share sheet. Windows and GTK
+Linux use the system save dialog for transcripts, Memory exports, and the file
+action in artifact and image previews. Native artifact exports are limited to
+8 MiB. Dismissing the save dialog leaves the destination untouched.
+
+On NSH Web and desktop, document previews open in an inset dialog with a file
+tile, metadata, and a fullscreen toggle. At 720 px or less the dialog rests at
+the bottom and the title bar hides metadata. The desktop PDF reader sets its
+fit-width zoom from the first page and scrolls vertically through its pages.
+Scrolling updates the page counter and the selected thumbnail. Choosing a
+thumbnail scrolls to its page and respects reduced motion. Zoom, fit width, and
+fullscreen preserve the reading position. Narrow Web viewports scroll through
+the same pages with a centered zoom and page counter and a hidden thumbnail
+rail. On iOS and Android the preview is full-screen, with page navigation and
+the host's zoom controls.
+Ochi fetches up to 24 MiB through its scoped media request and parses the PDF
+once. Desktop rasterization and image caching are bounded to nearby pages and
+rail thumbnails. On mobile only the selected page is rasterized. Closing or
+changing the preview releases the document and its images. The toolbar offers
+the platform's download, save, or share action.
+
+Administration › Providers can refresh capability metadata independently of
+remote model discovery. In the model editor, administrators can resolve a
+remote ID or browse catalog providers and search their models. The editor
+previews the chosen capabilities and applies them when the administrator saves.
+The image model editor has an Images tab for size, quality, output format,
+background, and reference editing. Testing generates one fixed sample and
+shows the image below the model to the administrator who requested it.
+Run records open in a 620 px right drawer, full width at 720 px or below.
+
+Verify app-owned geometry with paired screenshots at identical viewport size,
+pixel density, theme, locale, and data. For motion, align paired recordings on
+the initiating gesture or action and include the in-flight and settled states.
+Exercise keyboard, cancellation, back navigation, and accessibility on the
+normal browser or installed app. Use the same reference revision throughout a
+comparison, and record its build and device configuration with the evidence.
+
 ## Shared Language
 
 - Neutral light/dark surfaces, restrained typography, compact information
@@ -54,10 +111,22 @@ the default choice; the field name belongs in its accessible label and tooltip.
 ## Conversation
 
 The composer owns draft/editing state independently from the growing transcript.
+In an existing conversation, the message list fills the viewport behind the
+floating composer. Its bottom inset follows the measured composer height so
+the last message and jump-to-latest button clear the card as the draft, queued
+turns, attachments, or keyboard change. Web fades the canvas around the card.
+Mobile uses the live transcript behind iOS glass and supported Android blur.
+When a tall mobile composer reaches the available height above the keyboard,
+its contents scroll within the conversation body and the send controls stay reachable.
 Stream updates are batched, settled history is memoized, and expensive raw tool
 payloads are rendered only on expansion. Editing uses the existing composer and
 restores the previous draft on cancel. Starting a new conversation clears that
 view without stopping another run.
+
+Reopening a project during its first send shows the pending draft and keeps it
+editable. Send becomes available once the request settles. A confirmed send
+clears the submitted draft and preserves newer edits. A rejected send leaves
+the draft available for retry.
 
 Each new ordinary Session starts with memory selected on. A compact composer menu
 lets the user choose on or off before the first send; creation fixes that choice
@@ -135,6 +204,11 @@ scrollable height and expensive payloads render only while open. Status animatio
 system state (indicator, active label), never on settled prose, and honors
 reduced motion.
 
+A Computer or project workspace wait has a card in the process timeline with
+the current queue position and elapsed active wait. The Computer viewer shows
+the manual takeover queue with Cancel waiting. That action removes the viewer's
+pending takeover request and leaves the current desktop owner in control.
+
 Failed, stopped and interrupted turns keep their already-public replies visible
 alongside their terminal status/error. Only a completed turn with an actual
 answer folds its earlier public updates. A turn with no final answer must not
@@ -145,6 +219,11 @@ Native Markdown uses Enriched Markdown/MD4C and RaTeX, with a streaming-only
 delimiter/fence/math balancer (`markdownRepair`) to prevent partial-token flicker
 while live prose streams. Isolated HTML artifacts and the authenticated computer
 viewer can use WebViews; the chat itself does not.
+The Web Computer dock embeds the authenticated same-origin viewer. Hosted HTML
+previews run in a sandbox with an opaque origin.
+Escape exits the full-screen Computer viewer even when the desktop has focus.
+In manual mode the viewer forwards keyboard shortcuts to the remote desktop and
+releases held keys when it loses focus.
 
 ## Bots
 
@@ -225,6 +304,9 @@ body colours are identity, so both looks keep them.
 
 ## Web Shell
 
+- Opening `/` restores the last selected ordinary conversation for the current
+  server and account after verifying access. New chat clears that selection.
+  A first send or navigation during verification takes precedence over restore.
 - The chat header stays at the top of the canvas independently of the empty
   conversation's centered content. Short viewports scroll that content without
   moving the navigation controls out of reach.

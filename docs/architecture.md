@@ -5,6 +5,27 @@ describe local contracts; `docs/design.md` covers presentation.
 
 ## Ownership
 
+The Rust and NSH implementation runs as one Axum API process backed by
+PostgreSQL and private Docker workspaces. The Web package is embedded in the
+release executable. All clients start from `app/App.tsx` and use
+`ochi-client-nshm` for the Rust conversation state, secure storage and native
+services. NSH supplies the views for Web, iOS, iPadOS, Android, macOS, Windows
+and Linux. The Go, Vite and Expo sources below remain the migration reference.
+
+| Rust module | Owns |
+| --- | --- |
+| `ochi-protocol` | Wire contracts, IDs, domain validation and public errors |
+| `ochi-store` | PostgreSQL transactions, durable queues, conversations and ownership |
+| `ochi-engine` | Run lifecycle, context assembly, tool dispatch and recovery |
+| `ochi-runtime` | Sequenced run projections and live subscriptions |
+| `ochi-llm` | Provider protocols, model options and streamed response decoding |
+| `ochi-workspace` | Docker provisioning and private workspace transport |
+| `ochi-server` | HTTP authentication and routes, WebSockets, SSE and embedded Web |
+| `ochi-client-core` | Client reduction, reconciliation and presentation models |
+| `ochi-client-nshm`, `app/` | NSH bindings, platform services and shared client views |
+
+### Go, Vite and Expo reference
+
 | Module | Owns |
 | --- | --- |
 | `server/cmd/server` | Process startup and HTTP lifecycle |
@@ -147,7 +168,10 @@ snapshots and `bot_runs` heads carry as `origin_name`. A result keeps its
 name after the routine is renamed or deleted, without a routine fetch.
 Trigger advancement and run creation share a transaction, and overlapping
 triggers for one routine reuse outstanding work. Existing Scheduled Tasks remain available
-with their original records.
+with their original records. In Rust, a main-assistant task in independent
+mode creates a fresh conversation for each execution. Its results remain
+available in the task's run history. A task set to use a conversation keeps
+its selected conversation across executions.
 
 ## Conversation And Run Lifetime
 
@@ -159,6 +183,12 @@ Pending inputs are durable PostgreSQL records. Ordinary Session turns run
 sequentially and retain their slot while waiting for the user. Bot chat turns
 also serialize their active execution. A Bot releases the chat slot when it
 parks for a decision. Background executions use their own slots.
+Stop and send first commits the new priority turn, then interrupts the run that
+held the slot when admission began. Priority turns precede the regular queue.
+Queue edits and removal take the same run lock as the dispatcher and update the
+linked visible message in the same transaction. A claimed input yields a conflict
+to the queue editor. Explicit reasoning budgets and toggles are checked against
+the selected model, saved with the run, and applied to its provider requests.
 Switching conversations leaves the previous run active. On restart, ordinary
 started work is interrupted and unstarted inputs remain queued. Bot waits
 remain answerable after restart. Running Bot work can resume from persisted
@@ -231,20 +261,25 @@ turn as an explicitly incomplete observation. Private reasoning is not inserted
 as that observation, and missing tool results remain unknown rather than being
 invented or replayed.
 
-Web and native clients use one conversation controller and stream reducer from
-`shared/conversation`. Transport and platform lifecycle are adapters; UI hooks
-do not independently merge command results, history and active runs. Ownership
-includes backend origin, account and conversation/draft identity. Changing that
-identity invalidates stale requests. Within one owner, serialized commands and
-revision checks prevent older reads from replacing newer accepted state.
+The NSH clients use the conversation controller and stream reducer in
+`ochi-client-core`. Transport and platform lifecycle are adapters. Ownership
+includes backend origin, account and conversation or draft identity, so a change
+invalidates stale requests. Within one owner, command revisions protect newer
+state from older reads. New-chat creation adopts the persisted thread in the
+same controller.
 
-Periodic reconciliation uses `GET /api/sessions/{id}/head`: session metadata,
-latest run identity/sequence/status and history/queue revisions. It does not
-read or clone process bodies. Clients fetch changed history, queue or run detail
-only when those identities/revisions require it; historical process detail is
-loaded on expansion. Active runs continue through SSE, including recovery after
-reconnect. New-chat creation adopts the accepted conversation in the same
-controller instead of creating a second live state owner.
+NSH uses an authenticated WebSocket for sequenced run frames and thread heads.
+If the socket is unavailable, HTTP event streams carry the same run frames and
+`GET /api/v1/threads/{id}/head` reconciles the open conversation until reconnect.
+Reconnecting also reads the head once so a run that settled during the outage
+can appear immediately if the subscription frames are delayed.
+The head carries thread metadata, the latest run identity, sequence and status,
+and history and queue revisions. The clients read changed history, queue and
+run snapshots as those revisions require. Settled messages carry a compact
+process summary. Expanding it fetches the saved run detail on demand.
+
+The Vite and Expo reference clients use `shared/conversation`, with SSE for run
+events and `GET /api/sessions/{id}/head` for periodic reconciliation.
 
 Ordinary chat and tool-loop requests omit output-token caps; the provider owns
 the single-generation allowance. Model output metadata describes capability,
@@ -310,8 +345,9 @@ standing language preference. Failed or malformed assessment does not admit a
 fact; this is a model judgment with explicit failure behavior, not a guarantee
 of perfect classification.
 
-Records carry `admission`: explicit user edits are `curated`, admitted
-automatic/agent facts are `durable`, and summaries/methods are `episodic`.
+Records carry `admission`. Explicit user writes default to `curated` and can
+select a different tier with user provenance. Admitted automatic/agent facts
+are `durable`, and generated summaries/methods are `episodic`.
 Only admitted facts/preferences enter stable profiles and fact recall.
 Unadmitted historical facts remain manageable by the user without influencing
 profile, lexical or vector retrieval. Extraction retains the existing durable
@@ -419,6 +455,12 @@ never replays the original action or later stale calls from the same model
 response. Project-only admission does not inspect the desktop. Run termination
 or permission revocation removes pending requests; client disconnects do not.
 
+The live tool occurrence publishes the arbiter's queue position and accumulated
+active time while the run waits. A manual takeover has its own foreground HTTP
+request and arbiter ticket. Authenticated Computer state can sample that attempt,
+and the cancel action removes its exact pending ticket. A disconnect from the
+takeover request also ends that manual wait.
+
 `exec` starts an owned Job and returns its result or identity after a short
 bounded wait. Tasks have finite deadlines and are cleaned up when their run
 finishes; explicit services can survive successful completion for later turns
@@ -455,8 +497,16 @@ Account-owned downloads still use authenticated file routes.
 Uploads and published outputs are immutable bytes. Only explicit publication
 or successful image generation creates a downloadable artifact; research files,
 source clones and intermediate scripts remain workspace files. Image input and
-image generation are separate model capabilities. Published image models are
-called through the provider Images API and can be used without Computer ON.
+image generation are separate model capabilities. The image tool is available
+when the configured model is published and supports image generation. With no
+configured model, it uses the first eligible published model in display order.
+Dispatch checks the live model and calls the provider Images API without
+requiring Computer ON. Bot runs require approval and record the effect after
+validation and immediately before the provider request. A confirmed result is
+reused on resume. If the outcome is uncertain, the Bot pauses for human review.
+Edits accept up to eight reference artifact IDs under the run's file access
+policy, with limits of 32 MiB per image and 64 MiB per request. The model must
+have editing enabled or unspecified.
 
 Raw file transfers have a configurable single-file limit of 1 GiB by default.
 Uploads, downloads, attachment staging and explicit environment copies stream
@@ -465,8 +515,9 @@ Text previews sample a bounded prefix and return at most 64,000 characters.
 Automatic PDF/Office extraction accepts at most 32 MiB of source and runs in a
 disposable parser process with time and memory bounds. Larger documents retain
 their paths for targeted analysis. Image previews resize to at most 1280 pixels;
-automatic chat image input remains limited to 8 MiB per image and 32 MiB total.
-Oversized images remain file attachments rather than failing their upload.
+automatic chat image input remains limited to 8 MiB per image and 32 MiB per turn.
+Chat sends supported images as inline data to vision-capable models. Oversized
+or unsupported images remain file attachments.
 
 The client distribution catalog is independent of ordinary application settings.
 Administrators publish one Android APK and one HTTPS iOS link. APK upload streams
@@ -486,9 +537,40 @@ receipt. iOS opens the configured HTTPS link on explicit request and does not
 poll automatically.
 
 Administrators publish providers/models and configure auxiliary models and
-search services. Users see published capabilities and supported reasoning
-controls, never provider credentials. Search adapters are server-side; results
-are grouped in the clients rather than one row for every fetched page.
+search services. The published model lists include the provider display name,
+bundled brand assets when available, and the reasoning controls supported by
+the configured transport. Chat lists expose configured token bounds and
+defaults for budget-capable models. Provider credentials and reasoning request
+encodings stay private. Search adapters are server-side; results are grouped in
+the clients rather than one row for every fetched page.
+
+The Rust Admin provider API returns the configured header names. Provider
+updates merge nonblank header values and remove names listed in `clear_headers`.
+Omitted and blank values preserve stored entries. The Rust Admin workspace list
+includes the control workspace and each account's main workspace. Reset accepts
+the main workspace key and removes the account's main, Bot and session compute
+environments while retaining the account, conversation history and published files.
+
+The Rust API caches the advisory models.dev capability catalog for authenticated
+administrators. Catalog requests use a fixed endpoint with no provider keys or
+headers. Matching prefers the configured provider and exact or canonical model
+identifiers. Remote discovery can use catalog metadata when available. An
+explicit capability refresh preserves the model's remote ID, publishing state,
+chosen catalog identity and field-level administrator overrides. Only the
+configured transport determines reasoning request fields. The Admin model
+list and catalog resolve preview return the current reasoning parameter,
+mapping, and budget configuration in `metadata`. Catalog records and overrides
+stay in the Admin API.
+
+Admin model records and catalog capability previews expose `image_config` with
+size, quality, output format, background, and optional reference editing support.
+Model updates merge the supplied image fields. An empty string or null clears a
+generation default, and null restores inferred reference-edit support. Catalog
+refresh and remote discovery preserve stored image settings. The Admin image
+test sends one fixed sample using the model's defaults and saves the returned
+image as a private artifact of the testing administrator. Other administrators
+can see the latest test status. The sample's metadata and content are visible
+to its owner.
 
 Speech settings independently enable dictation and reply read-aloud. Each
 selects an existing Provider connection and a manually entered upstream model
@@ -530,19 +612,23 @@ The control runtime owns private plugin configuration and injects scoped MCP
 credentials at transport/process startup. Ordinary user exec receives only
 public catalog and Skill assets, never the global configuration volume.
 The complete Skill catalog supports search and pagination; selected MCP slots
-are replaceable rather than a permanent discovery limit. External MCP JSON
-Schema remains separate from intrinsic tool validation and provider adaptation.
+are replaceable rather than a permanent discovery limit. The server validates
+built-in and external MCP arguments with one offline JSON Schema validator,
+separately from provider adaptation.
 Skill readiness is keyed to the target user's runtime and content identity,
 including the compiled resources actually executed there. Details belong to
 the [workspace contracts](../workspace/README.md).
 
 ## Trust Boundaries
 
-The Web client uses an authenticated server session; native clients keep the
-bearer session in SecureStore. Untrusted artifacts and external image URLs do
-not receive those credentials. HTML previews are isolated from application
-origin privileges. Docker, CDP, VNC and the workspace bridge are private; the Go
-service authenticates and proxies user computer access.
+Web uses HttpOnly session cookies. Expo stores native bearer sessions in
+SecureStore. NSH uses Apple's data protection keychain when available and stores
+fallback credentials in the host's private app data directory, with owner-only
+file permissions on Unix. Both stores key credentials by normalized server
+origin. The stored native bearer authenticates both HTTP and WebSocket requests.
+HTML previews run in an opaque origin, and external artifacts and images receive
+no Ochi credentials. The API authenticates and proxies Computer access. Docker,
+CDP, VNC and the workspace bridge stay private.
 
 For configuration and backups, see [Deployment](deployment.md). For checks and
 source organization, see [Development](development.md).

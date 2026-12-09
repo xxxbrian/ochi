@@ -1,0 +1,66 @@
+{
+  "id": "co.bojin.ochi",
+  "name": "Ochi",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "app/App.tsx",
+  "rust": "crates/ochi-client-nshm",
+  "icon": "app/assets/icon.png",
+  "web": {
+    "host": "./app/pages/ComputerFrame.web.js"
+  },
+  "android": {
+    "usesCleartextTraffic": true,
+    "permissions": ["android.permission.REQUEST_INSTALL_PACKAGES"],
+    "queries": ["<intent><action android:name=\"android.intent.action.INSTALL_PACKAGE\"/><data android:scheme=\"content\" android:mimeType=\"application/vnd.android.package-archive\"/></intent>"]
+  },
+  "window": { "defaultSize": { "width": 1200, "height": 800 }, "minSize": { "width": 360, "height": 520 }, "restoreBounds": true },
+  "appearance": "system",
+  "theme": "app/theme/theme.json",
+  "locales": [
+    "en",
+    "zh-CN",
+    "zh-TW"
+  ],
+  "capabilities": {
+    "host": ["ochi.downloadExport", "ochi.downloadUrl", "ochi.scrollPdf", "ochi.tabRoute", "ochi.apkRelease"],
+    "fs": {
+      "read": ["${dataDir}/ochi-exports"],
+      "write": ["${dataDir}/ochi-exports"]
+    },
+    "network": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "webview": {
+      "hosts": [
+        "*"
+      ],
+      "runtimeOrigin": true
+    },
+    "clipboard": true,
+    "picker": true,
+    "notifications": true,
+    "audio": true,
+    "statusBar": true,
+    "openUrl": {
+      "schemes": [
+        "http",
+        "https",
+        "mailto"
+      ]
+    },
+    "windows": {
+      "kinds": [
+        "normal",
+        "dialog",
+        "panel"
+      ],
+      "max": 6
+    },
+    "application": true,
+    "speech": true,
+    "share": true
+  }
+}

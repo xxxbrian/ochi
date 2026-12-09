@@ -2,6 +2,35 @@
 
 ## Tools And Setup
 
+### Rust and NSH
+
+Run the Rust candidate and the reference installation against separate
+databases. `docker compose -f compose.rust.yaml up -d --build` serves the
+candidate API and embedded NSH Web client on loopback port 8091. For an API-only
+development process, set `DATABASE_URL` to the candidate database and run
+`cargo run --locked -p ochi-server`. The Rust API uses `/api/v1`.
+
+The NSH entry is `app/App.tsx`, with target and runtime settings in `nsh.json`.
+The Web package uses NSH 0.8.1 and `wasm-bindgen-cli` 0.2.129, as pinned in
+`Dockerfile.rust`. Use the platform toolchain and the same manifest for
+`nsh package --target ios-simulator`, `android`, `macos`, `linux`, or `windows`.
+`nsh package --target web` produces the static directory used by the embedded
+server. These commands produce local packages.
+
+```sh
+cargo check --locked --workspace
+cargo test --locked --workspace
+nsh check
+nsh test app/tests/
+```
+
+To exercise PostgreSQL integration, set `OCHI_PROCESS_TEST_DATABASE_URL` to
+the disposable database described under Checks. To validate client migration,
+compare the built clients against the Vite and Expo reference on the same
+fixture and follow the visual and interaction checks in [Design](design.md).
+
+### Go, Vite and Expo reference
+
 The container workflow in the root README needs Docker Engine and Compose.
 Source-level checks additionally need Go 1.23 or newer, Node.js 22 or newer, pnpm (use
 the pinned `packageManager` in each client), and Python 3. Native builds need
