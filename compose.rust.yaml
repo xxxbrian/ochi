@@ -1,0 +1,102 @@
+# Parallel Docker Compose stack for the Rust server. The legacy Go stack
+# (`compose.yaml`) is untouched and keeps running side by side:
+#
+#   docker compose -f compose.rust.yaml up -d --build
+#
+# Isolation from the legacy stack:
+#   - own Compose project (`ochi-rust`), so its database and artifact volumes
+#     (`ochi-rust_database`, `ochi-rust_artifacts`) and containers never overlap;
+#   - own private networks (`ochi-rust`, `ochi-rust-compute`);
+#   - published on 127.0.0.1:8091 (legacy: 8090).
+#
+# Computer (Docker workspace) containers are derived from account/Bot ids by the
+# server and the plugin control container (`__admin__`) plus its two plugin volumes
+# have fixed names, so two stacks on one Docker Engine would share them. Workspaces
+# therefore stay OFF here unless you opt in with OCHI_RUST_WORKSPACE_ENABLED=true
+# (and stop the legacy stack's control workspace first).
+name: ochi-rust
+
+services:
+  db:
+    build: ./db
+    image: ${OCHI_POSTGRES_IMAGE:-ochi-postgres:local}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ochi
+      POSTGRES_USER: ochi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql/data
+    networks: [app]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U ochi -d ochi"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  ochi-server-rust:
+    build:
+      context: .
+      dockerfile: Dockerfile.rust
+      args:
+        REVISION: ${OCHI_REVISION:-development}
+        BUILT_AT: ${OCHI_BUILT_AT:-}
+    image: ${OCHI_RUST_SERVER_IMAGE:-ochi-server-rust:local}
+    restart: unless-stopped
+    ports: ["127.0.0.1:8091:8080"]
+    environment:
+      ADDR: :8080
+      DATABASE_URL: postgres://ochi:${POSTGRES_PASSWORD}@db:5432/ochi?sslmode=disable
+      OCHI_USERS: ${OCHI_USERS:-}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      RUNNER: ${RUNNER:-openai}
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      MODEL_NAME: ${MODEL_NAME:-}
+      WORKSPACE_ENABLED: ${OCHI_RUST_WORKSPACE_ENABLED:-false}
+      WORKSPACE_IMAGE: ${OCHI_WORKSPACE_IMAGE:-ochi-workspace:local}
+      WORKSPACE_NETWORK: ochi-rust
+      COMPUTE_NETWORK: ochi-rust-compute
+      ARTIFACTS_ROOT: /var/lib/ochi/artifacts
+      OCHI_UPDATE_URL: ${OCHI_UPDATE_URL:-}
+      OCHI_MAX_FILE_BYTES: ${OCHI_MAX_FILE_BYTES:-1073741824}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - artifacts:/var/lib/ochi/artifacts
+    depends_on:
+      db: {condition: service_healthy}
+      workspace-image:
+        condition: service_completed_successfully
+        required: false
+    networks: [app, compute]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    stop_grace_period: 700s
+
+  # Preload the tool image (only with `--profile workspace`). The server creates each
+  # account's real desktop; this just pulls/builds the image onto this Engine.
+  workspace-image:
+    profiles: [workspace]
+    build:
+      context: .
+      dockerfile: workspace/Dockerfile
+    image: ${OCHI_WORKSPACE_IMAGE:-ochi-workspace:local}
+    entrypoint: [/bin/true]
+    command: []
+    working_dir: /tmp
+    restart: "no"
+    network_mode: none
+    tmpfs: [/data]
+
+volumes:
+  database:
+  artifacts:
+
+networks:
+  app:
+    name: ochi-rust
+  compute:
+    name: ochi-rust-compute

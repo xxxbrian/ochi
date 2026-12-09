@@ -1,0 +1,94 @@
+# syntax=docker/dockerfile:1.7
+#
+# Rust deployment image for Ochi. It runs in parallel with the legacy Go image
+# (`Dockerfile`, untouched): same HTTP/SSE/WebSocket API, one binary with the NSH
+# Web app embedded. Build contexts are filtered by `Dockerfile.rust.dockerignore`.
+#
+#   docker build -f Dockerfile.rust -t ochi-server-rust:local .
+#   docker build -f Dockerfile.rust --target binary -o type=local,dest=out .
+#
+# Stages: web (NSH package for the browser) -> build (Rust release binary with
+# `--features embed-web`) -> binary (scratch, just the executable) and runtime
+# (Alpine, the default target).
+
+ARG NSH_VERSION=v0.8.1
+# Must match the wasm-bindgen version nsh's web runtime reports (nsh package fails with the exact version otherwise).
+ARG WASM_BINDGEN_VERSION=0.2.129
+ARG RUST_IMAGE=rust:1-alpine
+ARG RUNTIME_IMAGE=alpine:3.22
+
+# ── Web: the NSH app packaged as a static site ───────────────────────────────
+# The nsh CLI needs glibc 2.39 / GTK 4.14 (Ubuntu 24.04+). The app's Rust crate
+# (`nsh.json` "rust") is built for the host first and then for WebAssembly, so it
+# needs a Rust toolchain with the wasm target, `clang`/`llvm` for C dependencies
+# compiled to wasm, and the audio headers `cpal` links.
+FROM ubuntu:24.04 AS web
+ARG NSH_VERSION
+ARG WASM_BINDGEN_VERSION
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates clang curl libasound2-dev libgtk-4-1 llvm pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --target wasm32-unknown-unknown
+ENV PATH=/root/.cargo/bin:/root/.local/bin:${PATH}
+RUN curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="${NSH_VERSION}" sh \
+    && nsh --version \
+    && nsh component add web
+RUN cargo install wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --locked
+
+WORKDIR /src
+COPY nsh.json Cargo.toml Cargo.lock ./
+COPY app ./app
+COPY locales ./locales
+COPY crates ./crates
+COPY shared/conversation/messageTime.ts ./shared/conversation/messageTime.ts
+COPY shared/design/tokens.native.json ./shared/design/tokens.native.json
+COPY shared/highlight.ts ./shared/highlight.ts
+COPY web/public/favicon-48.png ./web/public/favicon-48.png
+COPY workspace/tools.json ./workspace/tools.json
+COPY server/internal/workspace/contract.json ./server/internal/workspace/contract.json
+# `nsh package --target web` writes the static site into a folder named after the app
+# (`<out>/Ochi`); normalize it to /out/web so later stages do not depend on that name.
+RUN nsh package --target web --out /out/package \
+    && index="$(find /out/package -name index.html -print -quit)" \
+    && test -n "${index}" \
+    && mkdir -p /out/web \
+    && cp -a "$(dirname "${index}")/." /out/web/ \
+    && test -f /out/web/index.html
+
+# ── Build: Rust release binary with the Web app embedded ─────────────────────
+FROM ${RUST_IMAGE} AS build
+ARG REVISION=development
+ARG BUILT_AT
+RUN apk add --no-cache build-base pkgconfig
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+# `ochi-workspace` embeds the tool catalog and the bridge contract at compile time.
+COPY workspace/tools.json ./workspace/tools.json
+COPY server/internal/workspace/contract.json ./server/internal/workspace/contract.json
+# `webui.rs` embeds `../../web/dist` relative to crates/ochi-server.
+COPY --from=web /out/web ./web/dist
+ENV OCHI_GIT_REVISION=${REVISION} \
+    OCHI_BUILT_AT=${BUILT_AT} \
+    CARGO_TARGET_DIR=/cargo-target \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/cargo-target \
+    cargo build --locked --release -p ochi-server --features embed-web \
+    && install -D -m 0755 /cargo-target/release/ochi-server /out/ochi-server
+
+FROM scratch AS binary
+COPY --from=build /out/ochi-server /ochi-server
+
+# ── Runtime ──────────────────────────────────────────────────────────────────
+FROM ${RUNTIME_IMAGE} AS runtime
+RUN apk add --no-cache ca-certificates
+WORKDIR /app
+# Keep the executable's directory writable for the administrator's self-update.
+COPY --from=build --chmod=0755 /out/ochi-server ./ochi-server
+EXPOSE 8080
+ENTRYPOINT ["/app/ochi-server"]

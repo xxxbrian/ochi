@@ -287,6 +287,34 @@ upload/timeouts for intended use. Do not expose PostgreSQL, Docker, bridge, CDP
 or VNC ports publicly. The Docker socket remains a private server capability;
 the application and its workspaces use the same single Docker Engine.
 
+### Native Rust Development With OrbStack
+
+Inside Docker, run the API on the workspace and compute networks configured by
+`WORKSPACE_NETWORK` and `COMPUTE_NETWORK`. Docker DNS resolves the container
+names. Leave `WORKSPACE_DNS_SUFFIX` unset for this setup. The Rust API scopes
+idle reclamation to these networks.
+
+When running the Rust API directly on macOS with OrbStack, enable **Settings →
+Network → Allow access to container domains & IPs** (`network_bridge`) and set
+`WORKSPACE_DNS_SUFFIX=orb.local` in the API process environment. Set
+`DOCKER_SOCKET` to the Unix socket of the OrbStack Docker context if it differs
+from `/var/run/docker.sock`. The API uses OrbStack's container domains for the
+bridge and both desktop WebSockets. Leave the workspace ports unpublished. If
+host access is unavailable, run the API container on the Docker networks.
+
+Existing Rust development databases created before priority sends need the
+`runs.queue_priority` column before starting this build. Back up the database,
+drain and stop the Rust service, and apply the two schema additions on a restored
+copy first. Existing queued turns receive regular priority.
+
+```sql
+BEGIN;
+ALTER TABLE runs ADD COLUMN queue_priority boolean NOT NULL DEFAULT false;
+CREATE INDEX messages_user_run_idx ON messages (run_id)
+    WHERE role = 'user' AND run_id IS NOT NULL AND NOT archived;
+COMMIT;
+```
+
 ### File Transfer Capacity
 
 `OCHI_MAX_FILE_BYTES` sets the maximum bytes in a single uploaded, downloaded or

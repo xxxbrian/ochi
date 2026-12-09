@@ -1,0 +1,38 @@
+# Build context for `Dockerfile.rust` (BuildKit prefers this file over `.dockerignore`
+# for that Dockerfile, so the legacy Go image's context rules stay untouched).
+*
+!nsh.json
+!Cargo.toml
+!Cargo.lock
+!app/
+!app/**
+!locales/
+!locales/**
+!crates/
+!crates/**
+!shared/
+!shared/conversation/
+!shared/conversation/messageTime.ts
+!shared/design/
+!shared/design/tokens.native.json
+!shared/highlight.ts
+!web/
+!web/public/
+!web/public/favicon-48.png
+# Compile-time inputs of `ochi-workspace` (tool catalog, bridge contract).
+!workspace/
+!workspace/tools.json
+!server/
+!server/internal/
+!server/internal/workspace/
+!server/internal/workspace/contract.json
+
+# Local build output and tooling state never enters the context.
+**/target/
+**/node_modules/
+**/.nsh/
+**/dist/
+**/.env*
+**/.DS_Store
+**/*.log
+**/AGENTS.md
