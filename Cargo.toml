@@ -69,8 +69,8 @@ http = "1"
 httpdate = "1"
 jsonschema = { version = "0.64.1", default-features = false }
 mime_guess = "2"
-nsh-core = "0.8.1"
-nsh-extra = { version = "0.8.1", features = ["speech", "share"] }
+nsh-core = "=0.9.0"
+nsh-extra = { version = "=0.9.0", features = ["speech", "share"] }
 parking_lot = "0.12"
 percent-encoding = "2"
 regex = "1"

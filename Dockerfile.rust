@@ -11,7 +11,7 @@
 # `--features embed-web`) -> binary (scratch, just the executable) and runtime
 # (Alpine, the default target).
 
-ARG NSH_VERSION=v0.8.1
+ARG NSH_VERSION=v0.9.0
 # Must match the wasm-bindgen version nsh's web runtime reports (nsh package fails with the exact version otherwise).
 ARG WASM_BINDGEN_VERSION=0.2.129
 ARG RUST_IMAGE=rust:1-alpine

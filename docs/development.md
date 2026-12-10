@@ -11,7 +11,7 @@ development process, set `DATABASE_URL` to the candidate database and run
 `cargo run --locked -p ochi-server`. The Rust API uses `/api/v1`.
 
 The NSH entry is `app/App.tsx`, with target and runtime settings in `nsh.json`.
-The Web package uses NSH 0.8.1 and `wasm-bindgen-cli` 0.2.129, as pinned in
+The Web package uses NSH 0.9.0 and `wasm-bindgen-cli` 0.2.129, as pinned in
 `Dockerfile.rust`. Use the platform toolchain and the same manifest for
 `nsh package --target ios-simulator`, `android`, `macos`, `linux`, or `windows`.
 `nsh package --target web` produces the static directory used by the embedded

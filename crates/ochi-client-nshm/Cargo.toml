@@ -23,7 +23,7 @@ uuid = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-context = "0.1"
-nsh-platform-android = { version = "0.8.1", default-features = false }
+nsh-platform-android = { version = "=0.9.0", default-features = false }
 sha2 = { workspace = true }
 url = { workspace = true }
 
@@ -38,7 +38,7 @@ uuid = { version = "1", default-features = false, features = ["js"] }
 security-framework = { workspace = true, features = ["OSX_10_15"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-nsh-platform-ios = { version = "0.8.1", default-features = false }
+nsh-platform-ios = { version = "=0.9.0", default-features = false }
 objc2 = "0.6.5"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObject", "NSString"] }
