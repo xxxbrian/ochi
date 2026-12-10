@@ -214,8 +214,10 @@ alongside their terminal status/error. Only a completed turn with an actual
 answer folds its earlier public updates. A turn with no final answer must not
 collapse its prose into process details.
 
-Web Markdown uses Streamdown with CJK, math/KaTeX and lazy code highlighting.
-Native Markdown uses Enriched Markdown/MD4C and RaTeX, with a streaming-only
+NSH uses `TextView` for streaming Markdown, math, code highlighting and copy
+actions. Code blocks scroll horizontally and can be copied while streaming.
+The Vite reference uses Streamdown with CJK, math/KaTeX and lazy code highlighting.
+The Expo reference uses Enriched Markdown/MD4C and RaTeX, with a streaming-only
 delimiter/fence/math balancer (`markdownRepair`) to prevent partial-token flicker
 while live prose streams. Isolated HTML artifacts and the authenticated computer
 viewer can use WebViews; the chat itself does not.

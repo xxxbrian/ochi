@@ -64,6 +64,7 @@ describe("NativeSidebar account anchored glass menu", () => {
     const triggerBounds = app.layout("label:Account options");
     expect(triggerBounds).not.toBeNull();
     expect(triggerBounds!.height).toBeGreaterThanOrEqual(44);
+    expect(app.accessibility("label:Account options")?.expanded).toBe(false);
 
     await app.press("label:Account options");
     await app.waitFor("id:native-account-menu");
@@ -93,8 +94,7 @@ describe("NativeSidebar account anchored glass menu", () => {
     expect(signOutBounds!.height).toBeGreaterThanOrEqual(46);
     expect(adminBounds!.y).toBeLessThan(signOutBounds!.y);
 
-    // Menu exposes role=menu + menuitem roles, trigger reports expanded=true, backdrop is labelled Close.
-    expect(app.accessibility("label:Account options")?.expanded).toBe(true);
+    expect(app.accessibility("label:Account options")).toBeNull();
     const menuA11y = app.accessibility("id:native-account-menu");
     expect(menuA11y?.role).toBe("menu");
     expect(menuA11y?.label).toBe("Account menu");

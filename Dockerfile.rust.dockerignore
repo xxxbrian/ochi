@@ -15,7 +15,6 @@
 !shared/conversation/messageTime.ts
 !shared/design/
 !shared/design/tokens.native.json
-!shared/highlight.ts
 !web/
 !web/public/
 !web/public/favicon-48.png

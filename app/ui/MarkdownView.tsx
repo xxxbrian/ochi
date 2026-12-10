@@ -3,22 +3,18 @@ import {
   AnimatedValue,
   Clipboard,
   Easing,
-  Scroll,
   Text,
   View,
   cleanup,
   effect,
   openUrl,
-  platform,
   reduceMotion,
   signal,
   token,
-  windowSize,
 } from "nsh";
 import {
   Button as BaseButton,
   TextView,
-  type TextViewCodeBlock,
   type TextViewImage,
   type TextViewInline,
   type TextViewTable,
@@ -26,7 +22,6 @@ import {
 import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { OchiInfo } from "ochi/core";
-import { flavorOf, highlightLines, type Token, type TokenClass } from "../../shared/highlight";
 import { isNativeMobile } from "../lib/displayPreferences";
 import { lookMetrics } from "../lib/state";
 import { Icon } from "./Icon";
@@ -48,113 +43,6 @@ export interface MarkdownViewProps {
   onLinkPress?: (url: string) => void;
   onImagePress?: (image: TextViewImage) => void;
   class?: string;
-}
-
-const SYNTAX_COLOR: Record<TokenClass, () => string> = {
-  "tk-c": () => token("syntax-comment"),
-  "tk-s": () => token("syntax-string"),
-  "tk-k": () => token("syntax-keyword"),
-  "tk-n": () => token("syntax-number"),
-  "tk-f": () => token("syntax-fn"),
-  "tk-comma": () => token("muted-foreground"),
-};
-
-/**
- * Normalizes LaTeX `\[...\]` and `\(...\)` delimiters to `$...$` / `$$...$$`
- * outside fenced code blocks and inline code spans so `TextView`'s built-in
- * RaTeX math renderer processes all formula styles consistently.
- */
-function normalizeMathDelimiters(source: string): string {
-  if (!source.includes("\\(") && !source.includes("\\[")) {
-    return source;
-  }
-
-  let out = "";
-  let i = 0;
-  let fenceChar = "";
-  let fenceLen = 0;
-
-  while (i < source.length) {
-    // Track line-start fenced code blocks (``` or ~~~)
-    if (i === 0 || source[i - 1] === "\n") {
-      const lineRest = source.slice(i);
-      const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(lineRest);
-      if (fenceMatch) {
-        const marker = fenceMatch[1]!;
-        const ch = marker[0]!;
-        const len = marker.length;
-        const nl = source.indexOf("\n", i);
-        const end = nl === -1 ? source.length : nl + 1;
-        out += source.slice(i, end);
-        i = end;
-        if (!fenceChar) {
-          fenceChar = ch;
-          fenceLen = len;
-        } else if (ch === fenceChar && len >= fenceLen) {
-          fenceChar = "";
-          fenceLen = 0;
-        }
-        continue;
-      }
-    }
-
-    if (fenceChar) {
-      const nl = source.indexOf("\n", i);
-      const end = nl === -1 ? source.length : nl + 1;
-      out += source.slice(i, end);
-      i = end;
-      continue;
-    }
-
-    // Preserve inline code spans (`...`)
-    if (source[i] === "`") {
-      let tickLen = 0;
-      while (i + tickLen < source.length && source[i + tickLen] === "`") tickLen++;
-      const closeIdx = source.indexOf("`".repeat(tickLen), i + tickLen);
-      if (closeIdx !== -1) {
-        out += source.slice(i, closeIdx + tickLen);
-        i = closeIdx + tickLen;
-        continue;
-      }
-      out += source.slice(i, i + tickLen);
-      i += tickLen;
-      continue;
-    }
-
-    // Preserve escaped backslashes (\\)
-    if (source[i] === "\\" && source[i + 1] === "\\") {
-      out += "\\\\";
-      i += 2;
-      continue;
-    }
-
-    // Display math: \[ ... \]
-    if (source[i] === "\\" && source[i + 1] === "[") {
-      const closeIdx = source.indexOf("\\]", i + 2);
-      if (closeIdx !== -1) {
-        const inner = source.slice(i + 2, closeIdx).trim();
-        out += `\n\n$$\n${inner}\n$$\n\n`;
-        i = closeIdx + 2;
-        continue;
-      }
-    }
-
-    // Inline math: \( ... \)
-    if (source[i] === "\\" && source[i + 1] === "(") {
-      const closeIdx = source.indexOf("\\)", i + 2);
-      if (closeIdx !== -1 && !source.slice(i + 2, closeIdx).includes("\n")) {
-        const inner = source.slice(i + 2, closeIdx).trim();
-        out += `$${inner}$`;
-        i = closeIdx + 2;
-        continue;
-      }
-    }
-
-    out += source[i]!;
-    i++;
-  }
-
-  return out;
 }
 
 function inlineToPlainText(nodes: TextViewInline[]): string {
@@ -245,149 +133,6 @@ function StreamingCaret() {
   );
 }
 
-function renderHighlightedLines(lines: Token[][], selectable: boolean) {
-  return (
-    <View selectable={selectable}>
-      <Text class="font-mono text-[12.5px] leading-[20.5px] text-foreground">
-        {lines.map((line, li) => (
-          <>
-            {li > 0 ? "\n" : ""}
-            {line.length === 0
-              ? ""
-              : line.map((tok) =>
-                  tok.cls ? (
-                    <Text style={{ color: SYNTAX_COLOR[tok.cls]() }}>{tok.text}</Text>
-                  ) : (
-                    tok.text
-                  ),
-                )}
-          </>
-        ))}
-      </Text>
-    </View>
-  );
-}
-
-function CodeBlockCard(props: { block: TextViewCodeBlock; selectable: boolean }) {
-  const wrapped = signal(Boolean(props.block.wrap));
-  const copied = signal(false);
-  let copyTimer: ReturnType<typeof setTimeout> | null = null;
-  const compactBrowser = () => platform.os === "web" && windowSize().width <= 760;
-
-  cleanup(() => {
-    if (copyTimer) clearTimeout(copyTimer);
-  });
-
-  const handleCopy = () => {
-    void Clipboard.writeText(props.block.code).then(() => {
-      copied.set(true);
-      if (copyTimer) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => copied.set(false), 1400);
-      toast({ title: t("chat.markdown.copied"), durationMs: 1400 });
-    });
-  };
-
-  const langLabel = () => {
-    const lang = props.block.language?.trim();
-    if (lang) return lang;
-    return t("chat.markdown.code").toLowerCase();
-  };
-
-  const tokenizedLines = (): Token[][] | null => {
-    const raw = props.block.code;
-    if (raw.length > 24000) return null;
-    return highlightLines(raw, flavorOf(props.block.language ?? "plain"));
-  };
-
-  const bodyElement = () => {
-    const lines = tokenizedLines();
-    if (!lines) {
-      return (
-        <View selectable={props.selectable}>
-          <Text class="font-mono text-[12.5px] leading-[20.5px] text-foreground">
-            {props.block.code}
-          </Text>
-        </View>
-      );
-    }
-    return renderHighlightedLines(lines, props.selectable);
-  };
-
-  return (
-    <View class="my-2 rounded-(--radius-lg) bg-code-bg border border-border overflow-hidden">
-      <View class={`border-b border-border flex-row items-center justify-between gap-2 ${
-        isNativeMobile ? "h-8.5 px-3" : `pl-3.5 pr-1.5 ${compactBrowser() ? "h-10" : "h-8.5"}`
-      }`}>
-        <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <Text
-            class="font-mono text-[11px] font-medium text-muted-foreground truncate"
-            style={{ numberOfLines: 1 }}
-          >
-            {langLabel()}
-          </Text>
-          <If when={props.block.meta?.trim()}>
-            {(meta) => (
-              <Text
-                class="font-mono text-[11px] text-subtle truncate"
-                style={{ numberOfLines: 1 }}
-              >
-                {meta()}
-              </Text>
-            )}
-          </If>
-        </View>
-        <View class="flex-row items-center gap-1 shrink-0">
-          <If when={isNativeMobile}>
-            <BaseButton
-              accessibilityLabel={wrapped() ? t("chat.markdown.unwrapLines") : t("chat.markdown.wrapLines")}
-              onPress={() => wrapped.update((v) => !v)}
-              class={`h-6 px-2 rounded-(--radius-xs) flex-row items-center gap-1 transition-colors ${wrapped() ? "bg-accent-soft text-primary" : "hover:bg-hover text-muted-foreground"}`}
-            >
-              <Text class={`text-[11px] font-medium ${wrapped() ? "text-primary" : "text-muted-foreground"}`}>
-                {wrapped() ? t("chat.markdown.unwrapLines") : t("chat.markdown.wrapLines")}
-              </Text>
-            </BaseButton>
-          </If>
-          <BaseButton
-            accessibilityLabel={t("chat.markdown.copyCode")}
-            onPress={handleCopy}
-            class={`rounded-(--radius-sm) flex-row items-center justify-center gap-1 hover:bg-hover active:bg-active transition-colors ${
-              isNativeMobile ? "h-6 px-2" : compactBrowser() ? "w-9 h-9" : "w-7 h-7"
-            }`}
-          >
-            <Icon
-              name={copied() ? "check" : "copy"}
-              size={isNativeMobile ? 12 : 14}
-              tone={copied() ? "success" : "muted"}
-            />
-            <If when={isNativeMobile}>
-              <Text class={`text-[11px] font-medium ${copied() ? "text-success" : "text-muted-foreground"}`}>
-                {copied() ? t("common.copied") : t("common.copy")}
-              </Text>
-            </If>
-          </BaseButton>
-        </View>
-      </View>
-
-      <If
-        when={wrapped()}
-        else={
-          <Scroll
-            horizontal
-            scrollbar={false}
-            class="w-full"
-            contentClass={`px-3.5 min-w-full ${isNativeMobile ? "py-2.5" : "py-3"}`}
-          >
-            <View class="items-start">{bodyElement()}</View>
-          </Scroll>
-        }
-      >
-        <View class={`px-3.5 w-full ${isNativeMobile ? "py-2.5" : "py-3"}`}>{bodyElement()}</View>
-      </If>
-    </View>
-  );
-}
-
 function TableActionBar(props: { table: TextViewTable }) {
   const copied = signal(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -422,9 +167,9 @@ function TableActionBar(props: { table: TextViewTable }) {
 /**
  * Ochi Markdown prose renderer built over `nsh/base` `TextView`.
  * Supports display/inline math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`),
- * custom syntax-highlighted code blocks with language header, wrap toggle & copy,
- * wrapping bordered tables with Markdown copy, streaming syntax balancing,
- * and safe link validation.
+ * `TextView`'s own code blocks (built-in highlighting, copy action, a code
+ * block kept while it streams), wrapping bordered tables with Markdown copy,
+ * streaming syntax balancing, and safe link validation.
  */
 export function MarkdownView(props: MarkdownViewProps) {
   const handleLink = (rawUrl: string) => {
@@ -438,7 +183,6 @@ export function MarkdownView(props: MarkdownViewProps) {
     }
   };
 
-  const normalizedMarkdown = () => normalizeMathDelimiters(props.markdown);
   const selectable = () => props.selectable ?? true;
   const proseSize = () => props.compact ? 13.5 : lookMetrics().fontSize.prose - (props.bubble ? 1 : 0);
   const proseClass = () => props.compact ? "text-[13.5px] leading-[1.58]" : props.bubble
@@ -452,7 +196,7 @@ export function MarkdownView(props: MarkdownViewProps) {
 
   const body = (
     <TextView
-      markdown={normalizedMarkdown()}
+      markdown={props.markdown}
       selectable={selectable()}
       links="report"
       options={{
@@ -464,9 +208,8 @@ export function MarkdownView(props: MarkdownViewProps) {
         streaming: Boolean(props.streaming),
       }}
       streamingCaret={props.streaming ? <StreamingCaret /> : undefined}
-      renderCodeBlock={(block) => (
-        <CodeBlockCard block={block} selectable={selectable()} />
-      )}
+      codeBlockActions={[{ id: "copy", label: t("chat.markdown.copyCode") }]}
+      codeBlockScrollbar={false}
       renderTableActions={isNativeMobile ? (table) => <TableActionBar table={table} /> : undefined}
       onLinkPress={({ url }) => handleLink(url)}
       onImagePress={props.onImagePress ? ({ image }) => props.onImagePress?.(image) : undefined}
@@ -505,8 +248,10 @@ export function MarkdownView(props: MarkdownViewProps) {
         tableGrid: "w-full",
         tableHead: "bg-sunken border-b border-border",
         tableRow: "border-b border-border/70",
-        tableHeaderCell: "px-3 py-2 text-left text-[12px] font-semibold text-ink-2 break-words min-w-[72px] max-w-[300px]",
-        tableCell: "px-3 py-2 text-[13px] leading-[1.45] text-foreground break-words min-w-[72px] max-w-[300px]",
+        tableHeaderCell: "px-3 py-2 text-left text-[12px] font-semibold text-ink-2 min-w-[72px] max-w-[300px]",
+        tableCell: "px-3 py-2 text-[13px] leading-[1.45] text-foreground min-w-[72px] max-w-[300px]",
+        codeBlock: "my-2 rounded-(--radius-lg) bg-code-bg overflow-hidden",
+        codeBlockCode: "font-mono text-[12.5px] leading-[20.5px] text-foreground",
       }}
     />
   );

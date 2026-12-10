@@ -69,7 +69,7 @@ export function NativeDrawerFrame(props: NativeDrawerFrameProps) {
     const limit = Math.max(1, width());
     return totalShift.interpolate({
       inputRange: [0, limit],
-      outputRange: [0, limit],
+      outputRange: props.open ? [-limit, 0] : [0, limit],
       extrapolate: "clamp",
     });
   });
@@ -256,6 +256,7 @@ export function NativeDrawerFrame(props: NativeDrawerFrameProps) {
       <View
         class="flex-1 min-w-0 bg-background"
         style={{
+          left: props.compact && props.open ? width() : 0,
           transform: props.compact ? [{ translateX: frameShift() }] : undefined,
           borderRadius: cardRadius(),
           borderCurve: isIOS ? "continuous" : undefined,

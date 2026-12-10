@@ -1776,6 +1776,8 @@ describe("responsive layout", () => {
     await app.waitFor("label:Close settings");
     expect(app.shows("Export memories")).toBe(false);
     await app.press("label:Close settings");
+    await app.waitFor("label:Account options");
+    await app.press("label:Close sidebar");
     await app.waitFor("What shall we work on today?");
     expect(unknownRequests(app, server)).toEqual([]);
   });

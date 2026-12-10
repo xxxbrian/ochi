@@ -45,7 +45,6 @@ COPY locales ./locales
 COPY crates ./crates
 COPY shared/conversation/messageTime.ts ./shared/conversation/messageTime.ts
 COPY shared/design/tokens.native.json ./shared/design/tokens.native.json
-COPY shared/highlight.ts ./shared/highlight.ts
 COPY web/public/favicon-48.png ./web/public/favicon-48.png
 COPY workspace/tools.json ./workspace/tools.json
 COPY server/internal/workspace/contract.json ./server/internal/workspace/contract.json
