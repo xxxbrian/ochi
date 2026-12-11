@@ -414,21 +414,6 @@ export function deviceTimeZone(): string {
   }
 }
 
-/** Offset of an IANA zone from UTC in minutes at `at`, or `null` for an unknown zone. */
-export function zoneOffsetMinutes(timeZone: string, at: Date = new Date()): number | null {
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" }).formatToParts(at);
-    const raw = parts.find((part) => part.type === "timeZoneName")?.value ?? "GMT";
-    if (raw === "GMT") return 0;
-    const match = /^GMT([+-])(\d{1,2})(?::?(\d{2}))?$/.exec(raw);
-    if (!match) return null;
-    const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0);
-    return match[1] === "-" ? -minutes : minutes;
-  } catch {
-    return null;
-  }
-}
-
 /** `YYYY-MM-DDTHH:MM` in the device's local time (the wall-clock format of the once-schedule field). */
 export function toLocalInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");

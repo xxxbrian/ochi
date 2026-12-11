@@ -146,10 +146,10 @@ mod tests {
             );
         }
 
-        let schedule = json(&OchiInfo::validate_routine_schedule(
+        let schedule = OchiInfo::preview_next_routine_run(
             r#"{"recurrence":"interval","interval_minutes":30}"#.to_owned(),
-        ))?;
-        assert_eq!(schedule["valid"], true);
+        );
+        assert!(schedule.next_run_utc.is_some());
         Ok(())
     }
 

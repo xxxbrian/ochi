@@ -2968,7 +2968,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
- "chrono-tz",
  "dashmap",
  "futures-util",
  "hex",
@@ -3022,6 +3021,7 @@ name = "ochi-protocol"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "serde",
  "serde_json",
  "sqlx",

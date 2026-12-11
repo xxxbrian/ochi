@@ -587,43 +587,8 @@ pub enum MemorySource {
     Agent,
 }
 
-/// Recurrence schedule for a unified routine (owned by `main` or `bot`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "recurrence", rename_all = "snake_case")]
-pub enum RoutineSchedule {
-    Interval {
-        interval_minutes: u32,
-    },
-    Once {
-        run_at: DateTime<Utc>,
-    },
-    Daily {
-        time_of_day: String,
-        timezone: String,
-    },
-    Weekly {
-        time_of_day: String,
-        /// ISO weekdays 1 (Monday) ..= 7 (Sunday).
-        weekdays: Vec<u8>,
-        timezone: String,
-    },
-}
-
-/// How a routine executes relative to its assistant's conversation thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    feature = "sqlx",
-    derive(sqlx::Type),
-    sqlx(type_name = "routine_delivery_mode", rename_all = "snake_case")
-)]
-pub enum RoutineDeliveryMode {
-    /// Run alongside chat in a private segment and post the result (default).
-    #[default]
-    Alongside,
-    /// Enter the thread's serialized chat queue.
-    InChat,
-}
+/// Recurrence schedules and delivery modes are defined in [`crate::routine`].
+pub use crate::routine::{RoutineDeliveryMode, RoutineSchedule};
 
 /// Kind of background job in the unified `background_jobs` table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -10,6 +10,7 @@ pub mod bots;
 pub mod domain;
 pub mod i18n;
 pub mod ids;
+pub mod routine;
 #[cfg(feature = "sqlx")]
 pub mod sql;
 pub mod tools;

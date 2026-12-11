@@ -4,14 +4,13 @@
 //! transactional claims (`Store::claim_routine`), reuses overlapping runs, and
 //! supports explicit manual triggers.
 
-use std::str::FromStr;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, NaiveTime, TimeZone, Utc};
-use chrono_tz::Tz;
-use ochi_protocol::domain::{AssistantKind, RoutineSchedule};
+use chrono::{DateTime, Utc};
+use ochi_protocol::domain::AssistantKind;
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::{RoutineId, ThreadId, UserId};
+use ochi_protocol::routine::RoutineSchedule;
 use ochi_store::Store;
 use ochi_store::error::StoreError;
 use ochi_store::routines::{RoutineClaim, RoutineRunAdmission, RoutineTrigger};
@@ -30,70 +29,10 @@ pub fn compute_next_run(
     schedule: &RoutineSchedule,
     now: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, StoreError> {
-    match schedule {
-        RoutineSchedule::Interval { interval_minutes } => {
-            if *interval_minutes == 0 || *interval_minutes > 10_080 {
-                return Err(StoreError::InvalidInput(ErrorCode::RoutineIntervalInvalid));
-            }
-            let delta = chrono::Duration::minutes(i64::from(*interval_minutes));
-            Ok(Some(now + delta))
-        }
-        RoutineSchedule::Once { run_at } => {
-            if *run_at > now {
-                Ok(Some(*run_at))
-            } else {
-                Ok(None)
-            }
-        }
-        RoutineSchedule::Daily {
-            time_of_day,
-            timezone,
-        } => {
-            let tz = parse_timezone(timezone)?;
-            let time = parse_time_of_day(time_of_day)?;
-            let local_now = now.with_timezone(&tz);
-            let mut date = local_now.date_naive();
-            for _ in 0..8 {
-                if let Some(candidate) = resolve_local_datetime(tz, date, time)
-                    && candidate > now
-                {
-                    return Ok(Some(candidate));
-                }
-                date = date
-                    .succ_opt()
-                    .ok_or(StoreError::InvalidInput(ErrorCode::RoutineTimeInvalid))?;
-            }
-            Err(StoreError::InvalidInput(ErrorCode::RoutineTimeInvalid))
-        }
-        RoutineSchedule::Weekly {
-            time_of_day,
-            weekdays,
-            timezone,
-        } => {
-            if weekdays.is_empty() {
-                return Err(StoreError::InvalidInput(ErrorCode::RoutineWeekdaysRequired));
-            }
-            if weekdays.iter().any(|d| !(1..=7).contains(d)) {
-                return Err(StoreError::InvalidInput(ErrorCode::RoutineWeekdayInvalid));
-            }
-            let tz = parse_timezone(timezone)?;
-            let time = parse_time_of_day(time_of_day)?;
-            let local_now = now.with_timezone(&tz);
-            let mut date = local_now.date_naive();
-            for _ in 0..16 {
-                let iso_day = u8::try_from(date.weekday().number_from_monday()).unwrap_or(0);
-                if weekdays.contains(&iso_day)
-                    && let Some(candidate) = resolve_local_datetime(tz, date, time)
-                    && candidate > now
-                {
-                    return Ok(Some(candidate));
-                }
-                date = date
-                    .succ_opt()
-                    .ok_or(StoreError::InvalidInput(ErrorCode::RoutineTimeInvalid))?;
-            }
-            Err(StoreError::InvalidInput(ErrorCode::RoutineTimeInvalid))
-        }
+    match schedule.next_run(now) {
+        Ok(next) => Ok(Some(next)),
+        Err(ErrorCode::RoutineFutureRequired) => Ok(None),
+        Err(code) => Err(StoreError::InvalidInput(code)),
     }
 }
 
@@ -103,54 +42,9 @@ pub fn compute_initial_next_run(
     schedule: &RoutineSchedule,
     now: DateTime<Utc>,
 ) -> EngineResult<DateTime<Utc>> {
-    if let RoutineSchedule::Once { run_at } = schedule {
-        if *run_at <= now {
-            return Err(EngineError::domain(
-                ErrorCode::RoutineFutureRequired,
-                "one-time routine must be scheduled in the future",
-            ));
-        }
-        return Ok(*run_at);
-    }
-    compute_next_run(schedule, now)?
-        .ok_or_else(|| EngineError::domain(ErrorCode::RoutineFutureRequired, "no future fire time"))
-}
-
-fn parse_timezone(raw: &str) -> Result<Tz, StoreError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(chrono_tz::UTC);
-    }
-    Tz::from_str(trimmed).map_err(|_| StoreError::InvalidInput(ErrorCode::TimezoneInvalid))
-}
-
-fn parse_time_of_day(raw: &str) -> Result<NaiveTime, StoreError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(StoreError::InvalidInput(ErrorCode::RoutineTimeRequired));
-    }
-    NaiveTime::parse_from_str(trimmed, "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(trimmed, "%H:%M:%S"))
-        .map_err(|_| StoreError::InvalidInput(ErrorCode::RoutineTimeInvalid))
-}
-
-fn resolve_local_datetime(
-    tz: Tz,
-    date: chrono::NaiveDate,
-    time: NaiveTime,
-) -> Option<DateTime<Utc>> {
-    let naive = date.and_time(time);
-    match tz.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
-        chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest.with_timezone(&Utc)),
-        chrono::LocalResult::None => {
-            // Spring-forward DST gap: shift forward by 1 hour.
-            let shifted = naive + chrono::Duration::hours(1);
-            tz.from_local_datetime(&shifted)
-                .earliest()
-                .map(|dt| dt.with_timezone(&Utc))
-        }
-    }
+    schedule
+        .next_run(now)
+        .map_err(|code| EngineError::domain(code, "invalid routine schedule"))
 }
 
 /// Triggers one routine (scheduled or manual), resolving its admission model
@@ -280,5 +174,72 @@ pub async fn run_routine_scheduler(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
+        let Some(instant) = Utc
+            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+            .single()
+        else {
+            panic!("invalid test date")
+        };
+        instant
+    }
+
+    fn daily(time_of_day: &str, timezone: &str) -> RoutineSchedule {
+        RoutineSchedule::Daily {
+            time_of_day: time_of_day.to_owned(),
+            timezone: timezone.to_owned(),
+        }
+    }
+
+    #[test]
+    fn daily_schedule_crosses_dst_with_the_zone_rules() -> Result<(), StoreError> {
+        // 2025-03-09 is the US spring-forward day: 09:00 is EDT (UTC-4).
+        assert_eq!(
+            compute_next_run(&daily("09:00", "America/New_York"), at(2025, 3, 8, 15, 0))?,
+            Some(at(2025, 3, 9, 13, 0))
+        );
+        // 02:30 does not exist that day; the engine fires at 03:30 EDT.
+        assert_eq!(
+            compute_next_run(&daily("02:30", "America/New_York"), at(2025, 3, 9, 5, 0))?,
+            Some(at(2025, 3, 9, 7, 30))
+        );
+        // 2025-11-02 01:30 is ambiguous; the earlier (EDT) instant wins.
+        assert_eq!(
+            compute_next_run(&daily("01:30", "America/New_York"), at(2025, 11, 2, 4, 0))?,
+            Some(at(2025, 11, 2, 5, 30))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn initial_next_run_rejects_past_once_and_keeps_future_once() -> EngineResult<()> {
+        let now = at(2026, 1, 1, 12, 0);
+        assert!(
+            compute_initial_next_run(
+                &RoutineSchedule::Once {
+                    run_at: at(2026, 1, 1, 11, 59),
+                },
+                now,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            compute_initial_next_run(
+                &RoutineSchedule::Once {
+                    run_at: at(2026, 1, 1, 12, 1),
+                },
+                now,
+            )?,
+            at(2026, 1, 1, 12, 1)
+        );
+        Ok(())
     }
 }

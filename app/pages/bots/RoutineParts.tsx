@@ -30,7 +30,6 @@ import {
   runRoutineNow,
   saveRoutine,
   toLocalInput,
-  zoneOffsetMinutes,
   type Page,
   type ProjectRef,
   type RoutineDeliveryMode,
@@ -156,8 +155,8 @@ function loadScheduleForm(form: ScheduleForm, schedule: RoutineSchedule | null):
 function buildSchedule(form: ScheduleForm): RoutineSchedule | null {
   switch (form.recurrence()) {
     case "interval": {
-      const minutes = Number.parseInt(form.intervalMinutes().trim(), 10);
-      return Number.isFinite(minutes) ? { recurrence: "interval", interval_minutes: minutes } : null;
+      const minutes = Number(form.intervalMinutes().trim());
+      return Number.isSafeInteger(minutes) && minutes >= 0 ? { recurrence: "interval", interval_minutes: minutes } : null;
     }
     case "once": {
       const at = new Date(form.onceAt().trim());
@@ -181,44 +180,22 @@ interface SchedulePreview {
   next?: string;
 }
 
-/** Localized reason a schedule is rejected, using the same rules as `OchiInfo.validateRoutineSchedule`. */
-function explainInvalid(form: ScheduleForm): string {
-  switch (form.recurrence()) {
-    case "interval":
-      return t("pages.routines.intervalRange");
-    case "once":
-      return Number.isNaN(new Date(form.onceAt().trim()).getTime())
-        ? t("tasks.schedule.invalidDate")
-        : t("pages.routines.futureOnly");
-    default:
-      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(form.time().trim())) return t("tasks.schedule.invalidTime");
-      if (zoneOffsetMinutes(form.timezone().trim()) === null) return t("routines.invalidTimezone");
-      if (form.recurrence() === "weekly" && form.weekdays().length === 0)
-        return t("tasks.schedule.chooseWeekday");
-      return t("tasks.schedule.invalidDate");
-  }
-}
-
 /** Live validity and next-run preview of the schedule being edited (`OchiInfo` is the authority). */
 function createSchedulePreview(form: ScheduleForm) {
   return computed<SchedulePreview>(() => {
     const schedule = buildSchedule(form);
-    if (!schedule) return { ok: false, error: explainInvalid(form) };
-
-    let offset = 0;
-    let zone: string | undefined;
-    if (schedule.recurrence === "daily" || schedule.recurrence === "weekly") {
-      const resolved = zoneOffsetMinutes(schedule.timezone);
-      if (resolved === null) return { ok: false, error: t("routines.invalidTimezone") };
-      offset = resolved;
-      zone = schedule.timezone;
+    if (!schedule) {
+      const error = form.recurrence() === "interval" ? t("pages.routines.intervalRange") : t("tasks.schedule.invalidDate");
+      return { ok: false, error };
     }
-
-    const body = JSON.stringify(schedule);
-    const verdict = JSON.parse(OchiInfo.validateRoutineSchedule(body)) as { valid: boolean };
-    if (!verdict.valid) return { ok: false, error: explainInvalid(form) };
-    const next = JSON.parse(OchiInfo.previewNextRoutineRun(body, offset)) as { next_run_utc?: string };
-    return { ok: true, next: next.next_run_utc ? formatDateTime(next.next_run_utc, zone) : undefined };
+    const result = OchiInfo.previewNextRoutineRun(JSON.stringify(schedule));
+    if (!result.nextRunUtc) {
+      const error = schedule.recurrence === "interval" ? t("pages.routines.intervalRange")
+        : OchiInfo.translateError(result.error ?? "routine_recurrence_invalid", activeLocale());
+      return { ok: false, error };
+    }
+    const zone = "timezone" in schedule ? schedule.timezone : undefined;
+    return { ok: true, next: formatDateTime(result.nextRunUtc, zone) };
   });
 }
 

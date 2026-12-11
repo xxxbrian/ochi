@@ -21,11 +21,10 @@ use ochi_client_core::domain_helpers::{
     apply_mention, bucket_threads, build_reply_target, chronological_group_entries,
     chunk_speech_markdown, classify_file, context_label, decision_outcome,
     export_transcript_markdown, file_language, file_type_label, filter_mentions, format_bytes,
-    format_decision_receipt, format_wall_time, is_same_origin, mention_query, mention_spans,
-    move_model, needs_date_separator, opens_in_dock, parse_and_localize_approval, parse_csv,
-    parse_peer_reply, preview_next_routine_run, resolve_chat_model, resolve_dictation_source,
-    run_ended_by_expiry, split_handoff, supports_client_model_picker, validate_routine_schedule,
-    waiting_action,
+    format_decision_receipt, is_same_origin, mention_query, mention_spans, move_model,
+    needs_date_separator, opens_in_dock, parse_and_localize_approval, parse_csv, parse_peer_reply,
+    resolve_chat_model, resolve_dictation_source, run_ended_by_expiry, split_handoff,
+    supports_client_model_picker, waiting_action,
 };
 use ochi_client_core::presentation::{
     BlockRole, DescribeHeaderInput, EntryClock, HeaderState, PermissionDecision, ProcessEntry,
@@ -50,9 +49,9 @@ use ochi_protocol::api::{
 };
 use ochi_protocol::domain::{
     ArtifactDto, DecisionOutcome, DictationMode, ItemBody, ItemState, MessageRole, ModelKind,
-    ReasoningControlKind, ReasoningKind, RoutineSchedule, RunDecision, RunItem, RunOrigin,
-    RunPhase, RunStatus, SpeechSettings, TerminalOutcome, TextPhase, ThreadKind, TitleSource,
-    TokenUsage, ToolStepOutcome, ToolStepStatus, UserPreferences, WaitKind, WaitingPrompt,
+    ReasoningControlKind, ReasoningKind, RunDecision, RunItem, RunOrigin, RunPhase, RunStatus,
+    SpeechSettings, TerminalOutcome, TextPhase, ThreadKind, TitleSource, TokenUsage,
+    ToolStepOutcome, ToolStepStatus, UserPreferences, WaitKind, WaitingPrompt,
 };
 use ochi_protocol::i18n::{ErrorCode, LanguagePreference, Locale};
 use ochi_protocol::ids::{
@@ -1479,7 +1478,7 @@ fn session_bucketing_preferences_queue_and_model_resolution() {
 }
 
 #[test]
-fn speech_chunking_dictation_files_csv_markdown_export_mentions_and_schedules() {
+fn speech_chunking_dictation_files_csv_markdown_export_and_mentions() {
     // 1. Speech chunker strips fenced code blocks, images, links, and splits within max chars.
     let md = "# Summary\n\nHere is **important** [documentation](https://example.com/docs).\n\n```rust\nfn main() { println!(\"skip me\"); }\n```\n\n| Key | Val |\n| --- | --- |\n| A | 1 |\n";
     let chunks = chunk_speech_markdown(md, 60);
@@ -1704,28 +1703,8 @@ fn speech_chunking_dictation_files_csv_markdown_export_mentions_and_schedules() 
     );
     assert_eq!(ordered_group[0].0, "human");
 
-    // 5. Routine schedule validation & next preview.
-    let now = ts(2026, 11, 10, 8, 30, 0); // Tuesday (ISO 2)
-    let daily = RoutineSchedule::Daily {
-        time_of_day: "09:00".to_owned(),
-        timezone: "UTC".to_owned(),
-    };
-    assert!(validate_routine_schedule(&daily, now).is_ok());
-    assert_eq!(
-        preview_next_routine_run(&daily, now, 0),
-        Some(ts(2026, 11, 10, 9, 0, 0))
-    );
-    assert_eq!(
-        format_wall_time(ts(2026, 11, 10, 9, 0, 0), 0),
-        "2026-11-10T09:00"
-    );
-
-    let bad_interval = RoutineSchedule::Interval {
-        interval_minutes: 0,
-    };
-    assert!(validate_routine_schedule(&bad_interval, now).is_err());
-
-    // 6. Conversation view model serializes cleanly to JSON for NSH FFI boundary.
+    // 5. Conversation view model serializes cleanly to JSON for NSH FFI boundary.
+    let now = ts(2026, 11, 10, 10, 0, 0);
     let mut ctrl = ConversationController::new(OwnerKey::for_thread(
         "https://ochi.example",
         Some(UserId::from_uuid(uuid_n(1))),

@@ -5,15 +5,14 @@
 //! - Speech read-aloud Markdown chunker (1..=2000 Unicode chars) & dictation mode resolver
 //! - File classification, RFC 4180 CSV/TSV parser, human byte formatting, same-origin check & Markdown transcript export
 //! - Bot group `@mention` / reply target / waiting-decision / approval / handoff / peer-reply helpers
-//! - Routine schedule validation & next-run preview helpers
 
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ochi_protocol::api::{MessageDto, ModelDto, ThreadDto, UpdatePreferencesRequest};
 use ochi_protocol::domain::{
-    ArtifactDto, DecisionOutcome, DictationMode, MessageRole, ModelKind, RoutineSchedule,
-    RunDecision, RunStatus, SpeechSettings, ThreadKind, UserPreferences, WaitKind,
+    ArtifactDto, DecisionOutcome, DictationMode, MessageRole, ModelKind, RunDecision, RunStatus,
+    SpeechSettings, ThreadKind, UserPreferences, WaitKind,
 };
 use ochi_protocol::i18n::{LanguagePreference, Locale};
 use ochi_protocol::ids::{AssistantId, ModelId, UserId};
@@ -2313,161 +2312,4 @@ where
             .then_with(|| a.0.cmp(&b.0))
     });
     indexed.into_iter().map(|(_, _, _, item)| item).collect()
-}
-
-// ── 7. Routine Schedule Validation & Next-Run Preview ─────────────────────────
-
-/// Validation error returned by [`validate_routine_schedule`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ScheduleValidationError {
-    #[error("interval must be between 1 and 43200 minutes")]
-    InvalidInterval,
-    #[error("time_of_day must use HH:MM (00:00..=23:59)")]
-    InvalidTimeOfDay,
-    #[error("timezone must be a non-empty IANA timezone name")]
-    InvalidTimezone,
-    #[error("weekly schedule requires at least one valid ISO weekday (1..=7)")]
-    InvalidWeekdays,
-    #[error("one-time schedule must be in the future")]
-    RunAtInPast,
-}
-
-/// Parses `"HH:MM"` into a [`NaiveTime`].
-pub fn parse_time_of_day(raw: &str) -> Option<NaiveTime> {
-    let (h, m) = raw.trim().split_once(':')?;
-    if h.len() != 2 || m.len() != 2 {
-        return None;
-    }
-    let hour: u32 = h.parse().ok()?;
-    let minute: u32 = m.parse().ok()?;
-    NaiveTime::from_hms_opt(hour, minute, 0)
-}
-
-fn is_plausible_timezone(tz: &str) -> bool {
-    let t = tz.trim();
-    if t.is_empty() || t.len() > 64 {
-        return false;
-    }
-    if t == "UTC" || t == "GMT" || t == "Etc/UTC" {
-        return true;
-    }
-    t.contains('/')
-        && t.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+'))
-}
-
-/// Validates a [`RoutineSchedule`] before submission.
-pub fn validate_routine_schedule(
-    schedule: &RoutineSchedule,
-    now_utc: DateTime<Utc>,
-) -> Result<(), ScheduleValidationError> {
-    match schedule {
-        RoutineSchedule::Interval { interval_minutes } => {
-            if *interval_minutes == 0 || *interval_minutes > 43_200 {
-                return Err(ScheduleValidationError::InvalidInterval);
-            }
-        }
-        RoutineSchedule::Once { run_at } => {
-            if *run_at <= now_utc {
-                return Err(ScheduleValidationError::RunAtInPast);
-            }
-        }
-        RoutineSchedule::Daily {
-            time_of_day,
-            timezone,
-        } => {
-            if parse_time_of_day(time_of_day).is_none() {
-                return Err(ScheduleValidationError::InvalidTimeOfDay);
-            }
-            if !is_plausible_timezone(timezone) {
-                return Err(ScheduleValidationError::InvalidTimezone);
-            }
-        }
-        RoutineSchedule::Weekly {
-            time_of_day,
-            weekdays,
-            timezone,
-        } => {
-            if parse_time_of_day(time_of_day).is_none() {
-                return Err(ScheduleValidationError::InvalidTimeOfDay);
-            }
-            if !is_plausible_timezone(timezone) {
-                return Err(ScheduleValidationError::InvalidTimezone);
-            }
-            if weekdays.is_empty() || weekdays.iter().any(|&d| !(1..=7).contains(&d)) {
-                return Err(ScheduleValidationError::InvalidWeekdays);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Computes the next preview firing timestamp in UTC for a valid [`RoutineSchedule`],
-/// using `tz_offset_minutes` for wall-clock `Daily` / `Weekly` schedules (platform
-/// adapters can resolve exact IANA DST offsets for the selected timezone).
-pub fn preview_next_routine_run(
-    schedule: &RoutineSchedule,
-    now_utc: DateTime<Utc>,
-    tz_offset_minutes: i32,
-) -> Option<DateTime<Utc>> {
-    match schedule {
-        RoutineSchedule::Interval { interval_minutes } => {
-            if *interval_minutes == 0 {
-                return None;
-            }
-            Some(now_utc + Duration::minutes(i64::from(*interval_minutes)))
-        }
-        RoutineSchedule::Once { run_at } => (*run_at > now_utc).then_some(*run_at),
-        RoutineSchedule::Daily { time_of_day, .. } => {
-            let target_time = parse_time_of_day(time_of_day)?;
-            let offset = Duration::minutes(i64::from(tz_offset_minutes));
-            let local_now = now_utc + offset;
-            let today = local_now.date_naive();
-            let candidate_local = today.and_time(target_time);
-            let chosen_local = if candidate_local > local_now.naive_utc() {
-                candidate_local
-            } else {
-                (today + Duration::days(1)).and_time(target_time)
-            };
-            Some(Utc.from_utc_datetime(&chosen_local) - offset)
-        }
-        RoutineSchedule::Weekly {
-            time_of_day,
-            weekdays,
-            ..
-        } => {
-            let target_time = parse_time_of_day(time_of_day)?;
-            if weekdays.is_empty() || weekdays.iter().any(|&d| !(1..=7).contains(&d)) {
-                return None;
-            }
-            let offset = Duration::minutes(i64::from(tz_offset_minutes));
-            let local_now = now_utc + offset;
-            let today = local_now.date_naive();
-            for day_delta in 0..=7 {
-                let date: NaiveDate = today + Duration::days(day_delta);
-                let iso_day = u8::try_from(date.weekday().number_from_monday()).ok()?;
-                if !weekdays.contains(&iso_day) {
-                    continue;
-                }
-                let candidate_local = date.and_time(target_time);
-                if candidate_local > local_now.naive_utc() {
-                    return Some(Utc.from_utc_datetime(&candidate_local) - offset);
-                }
-            }
-            None
-        }
-    }
-}
-
-/// Formats a UTC timestamp at a fixed minute offset into `"YYYY-MM-DDTHH:MM"` for schedule inputs.
-pub fn format_wall_time(instant: DateTime<Utc>, tz_offset_minutes: i32) -> String {
-    let local = instant + Duration::minutes(i64::from(tz_offset_minutes));
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}",
-        local.year(),
-        local.month(),
-        local.day(),
-        local.hour(),
-        local.minute()
-    )
 }

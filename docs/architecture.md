@@ -167,7 +167,12 @@ records the routine's name at creation (`runs.origin_name`), which messages,
 snapshots and `bot_runs` heads carry as `origin_name`. A result keeps its
 name after the routine is renamed or deleted, without a routine fetch.
 Trigger advancement and run creation share a transaction, and overlapping
-triggers for one routine reuse outstanding work. Existing Scheduled Tasks remain available
+triggers for one routine reuse outstanding work. The scheduler and NSH preview
+use the same `RoutineSchedule::next_run` calculation in `ochi-protocol`.
+Intervals range from 1 to 525,600 minutes. Daily and weekly schedules follow
+their IANA zone, choosing the earlier instant for a repeated local time and
+shifting a missing local time forward by one hour.
+Existing Scheduled Tasks remain available
 with their original records. In Rust, a main-assistant task in independent
 mode creates a fresh conversation for each execution. Its results remain
 available in the task's run history. A task set to use a conversation keeps

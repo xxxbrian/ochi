@@ -2,16 +2,14 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
 use nsh_core::prelude::*;
 use ochi_client_core::domain_helpers::{
     ClientUiPreferences, MentionCandidate, MentionQuery, PlatformSpeechCapabilities,
     append_dictation, apply_mention, chunk_speech_markdown, classify_file, context_label,
     download_url, export_transcript_markdown, file_extension, file_language, file_type_label,
-    filter_mentions, format_bytes, format_wall_time, is_raster_image, is_same_origin,
-    mention_query, mention_spans, opens_in_dock, parse_csv, parse_delimited, parse_peer_reply,
-    preview_next_routine_run, resolve_chat_model, resolve_dictation_source, resolve_effort,
-    split_handoff, validate_routine_schedule,
+    filter_mentions, format_bytes, is_raster_image, is_same_origin, mention_query, mention_spans,
+    opens_in_dock, parse_csv, parse_delimited, parse_peer_reply, resolve_chat_model,
+    resolve_dictation_source, resolve_effort, split_handoff,
 };
 use ochi_client_core::presentation::{
     effort_label, format_step_duration, public_web_url, tool_info, website_info,
@@ -56,19 +54,10 @@ struct GroupAvatarShownJson<M> {
     slot: ochi_protocol::bots::GroupAvatarSlot,
 }
 
-#[derive(Debug, Serialize)]
-struct RoutineValidationJson {
-    valid: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct RoutinePreviewJson {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_run_utc: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    wall_time: Option<String>,
+#[derive(Debug, JsObject)]
+pub struct RoutinePreview {
+    pub next_run_utc: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -265,29 +254,21 @@ impl OchiInfo {
         context_label(js_u64(tokens))
     }
 
-    /// Validates a JSON `RoutineSchedule` being edited, returning `{ valid, error? }` JSON.
-    pub fn validate_routine_schedule(schedule_json: String) -> String {
-        let verdict = serde_json::from_str::<RoutineSchedule>(&schedule_json)
-            .map_err(|_| "Invalid routine schedule payload".to_owned())
-            .and_then(|schedule| {
-                validate_routine_schedule(&schedule, now_utc()).map_err(|err| err.to_string())
-            });
-        to_json(&RoutineValidationJson {
-            valid: verdict.is_ok(),
-            error: verdict.err(),
-        })
-    }
-
-    /// Previews the next firing instant for a JSON `RoutineSchedule`, returning
-    /// `{ next_run_utc?, wall_time? }` JSON; empty while the schedule is incomplete.
-    pub fn preview_next_routine_run(schedule_json: String, tz_offset_minutes: i32) -> String {
-        let next = serde_json::from_str::<RoutineSchedule>(&schedule_json)
-            .ok()
-            .and_then(|schedule| preview_next_routine_run(&schedule, now_utc(), tz_offset_minutes));
-        to_json(&RoutinePreviewJson {
-            next_run_utc: next,
-            wall_time: next.map(|ts| format_wall_time(ts, tz_offset_minutes)),
-        })
+    /// Returns the next firing instant or a schedule validation error code.
+    pub fn preview_next_routine_run(schedule_json: String) -> RoutinePreview {
+        match serde_json::from_str::<RoutineSchedule>(&schedule_json)
+            .map_err(|_| ErrorCode::RoutineRecurrenceInvalid)
+            .and_then(|schedule| schedule.next_run(now_utc()))
+        {
+            Ok(next) => RoutinePreview {
+                next_run_utc: Some(next.to_rfc3339()),
+                error: None,
+            },
+            Err(code) => RoutinePreview {
+                next_run_utc: None,
+                error: Some(code.as_str().to_owned()),
+            },
+        }
     }
 
     /// Exports a conversation transcript (`MessageDto[]` JSON) as Markdown.

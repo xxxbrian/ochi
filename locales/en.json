@@ -1891,7 +1891,7 @@
   "pages.projects.noChats": "No chats in this project yet",
   "pages.projects.workspacePath": "Workspace path",
   "pages.routines.futureOnly": "Choose a time in the future",
-  "pages.routines.intervalRange": "Choose between 1 and 43200 minutes",
+  "pages.routines.intervalRange": "Choose between 1 and 525600 minutes",
   "pages.settings.accountMemory": "Memory",
   "pages.settings.effort": "Reasoning effort",
   "pages.settings.locked": "Locked",

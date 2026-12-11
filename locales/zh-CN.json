@@ -1891,7 +1891,7 @@
   "pages.projects.noChats": "此项目还没有对话",
   "pages.projects.workspacePath": "工作区路径",
   "pages.routines.futureOnly": "请选择未来的时间",
-  "pages.routines.intervalRange": "请输入 1 到 43200 分钟",
+  "pages.routines.intervalRange": "请输入 1 到 525600 分钟",
   "pages.settings.accountMemory": "记忆",
   "pages.settings.effort": "推理强度",
   "pages.settings.locked": "已锁定",
