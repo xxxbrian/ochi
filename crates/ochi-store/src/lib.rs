@@ -7,6 +7,7 @@
 pub mod artifacts;
 pub mod assistants;
 pub mod bots_collab;
+pub mod dispatch;
 pub mod error;
 pub mod jobs_and_telemetry;
 pub mod memories;

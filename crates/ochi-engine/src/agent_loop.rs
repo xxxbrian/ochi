@@ -1295,11 +1295,8 @@ async fn load_active_task_state(
     store: &Store,
     thread_id: ThreadId,
 ) -> EngineResult<Option<TaskState>> {
-    let state: Option<Option<Json<TaskState>>> =
-        sqlx::query_scalar("SELECT task_state FROM threads WHERE id = $1")
-            .bind(thread_id.as_uuid())
-            .fetch_optional(store.pool())
-            .await
-            .map_err(ochi_store::error::StoreError::from)?;
-    Ok(state.flatten().map(|Json(state)| state))
+    let Some(state) = store.active_task_state(thread_id).await? else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::from_value(state)?))
 }

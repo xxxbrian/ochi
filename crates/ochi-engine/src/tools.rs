@@ -1737,22 +1737,16 @@ async fn exec_task_update(
     };
     let state_json = serde_json::to_value(&state)?;
 
-    let revision: Option<i64> = sqlx::query_scalar(
-        "UPDATE threads
-         SET task_state = $3,
-             task_revision = task_revision + 1,
-             updated_at = now()
-         WHERE id = $1 AND user_id = $2
-         RETURNING task_revision",
-    )
-    .bind(permit.thread_id.as_uuid())
-    .bind(permit.user_id.as_uuid())
-    .bind(&state_json)
-    .fetch_optional(ctx.store.pool())
-    .await
-    .map_err(ochi_store::error::StoreError::from)?;
-    let revision = revision
-        .ok_or_else(|| EngineError::domain(ErrorCode::NotFound, "conversation not found"))?;
+    let revision = ctx
+        .store
+        .save_task_state(permit.thread_id, permit.user_id, &state_json)
+        .await
+        .map_err(|err| match err {
+            ochi_store::error::StoreError::NotFound => {
+                EngineError::domain(ErrorCode::NotFound, "conversation not found")
+            }
+            other => other.into(),
+        })?;
 
     let status = if state.completed {
         "complete"

@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use ochi_protocol::domain::{UserDto, UserPreferences, UserRole};
 use ochi_protocol::i18n::{ErrorCode, LanguagePreference};
 use ochi_protocol::ids::{AssistantId, UserId};
-use sqlx::{FromRow, Row};
+use sqlx::{FromRow, PgConnection, Row};
 
 use crate::Store;
 use crate::error::{StoreError, StoreResult};
@@ -41,6 +41,36 @@ pub struct NewUser<'a> {
     pub password_hash: &'a str,
     pub role: UserRole,
     pub enabled: bool,
+}
+
+const OTHER_ADMINS: &str =
+    "SELECT count(*) FROM users WHERE id <> $1 AND role = 'admin'::user_role AND enabled";
+
+async fn lock_user_for_admin_change(
+    connection: &mut PgConnection,
+    user_id: UserId,
+) -> StoreResult<Option<UserDto>> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('ochi:user-admin'))")
+        .execute(&mut *connection)
+        .await?;
+    Ok(sqlx::query_as(
+        "SELECT id, username, display_name, role, enabled, created_at
+         FROM users WHERE id = $1 FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(connection)
+    .await?)
+}
+
+async fn require_other_admin(connection: &mut PgConnection, user_id: UserId) -> StoreResult<()> {
+    let others: i64 = sqlx::query_scalar(OTHER_ADMINS)
+        .bind(user_id)
+        .fetch_one(connection)
+        .await?;
+    if others == 0 {
+        return Err(StoreError::Conflict(ErrorCode::LastAdminRequired));
+    }
+    Ok(())
 }
 
 /// Administrator changes to an account; `None` keeps the stored value.
@@ -95,6 +125,63 @@ impl Store {
         .await?
         .ok_or(StoreError::NotFound)?;
         Ok(row)
+    }
+
+    /// Reports whether an account row exists, without treating absence as a lookup failure.
+    pub async fn account_exists(&self, user_id: UserId) -> StoreResult<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
+                .bind(user_id)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Number of queued, running, or waiting turns across every thread the user owns.
+    /// Account maintenance refuses to proceed while this is non-zero.
+    pub async fn count_active_runs_for_user(&self, user_id: UserId) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runs r
+             JOIN threads t ON t.id = r.thread_id
+             WHERE t.user_id = $1
+               AND r.status IN ('queued'::run_status, 'running'::run_status,
+                                'waiting_user'::run_status, 'waiting_resource'::run_status,
+                                'cancelling'::run_status)",
+        )
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Number of enabled administrators other than `user_id`.
+    pub async fn count_other_enabled_admins(&self, user_id: UserId) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(OTHER_ADMINS)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// Deletes an account under the `ochi:user-admin` advisory lock used by [`Store::update_user`],
+    /// re-verifying the last-enabled-administrator invariant inside the transaction.
+    ///
+    /// Returns [`StoreError::Conflict`] with `LastAdminRequired` when the account is the last
+    /// enabled administrator, and [`StoreError::NotFound`] when the row disappeared.
+    pub async fn delete_user_exclusive(&self, user_id: UserId) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        let current = lock_user_for_admin_change(&mut tx, user_id)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+
+        if current.role == UserRole::Admin && current.enabled {
+            require_other_admin(&mut tx, user_id).await?;
+        }
+
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Loads a user plus bcrypt hash by username for login verification.
@@ -283,18 +370,9 @@ impl Store {
     /// A new password or disabling the account revokes its login sessions.
     pub async fn update_user(&self, user_id: UserId, patch: UserPatch<'_>) -> StoreResult<UserDto> {
         let mut tx = self.pool.begin().await?;
-        // Serialize administrator-set changes so the "last administrator" rule cannot race.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('ochi:user-admin'))")
-            .execute(&mut *tx)
-            .await?;
-        let current = sqlx::query_as::<_, UserDto>(
-            "SELECT id, username, display_name, role, enabled, created_at
-             FROM users WHERE id = $1 FOR UPDATE",
-        )
-        .bind(user_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(StoreError::InvalidInput(ErrorCode::UserNotFound))?;
+        let current = lock_user_for_admin_change(&mut tx, user_id)
+            .await?
+            .ok_or(StoreError::InvalidInput(ErrorCode::UserNotFound))?;
         let role = patch.role.unwrap_or(current.role);
         let enabled = patch.enabled.unwrap_or(current.enabled);
 
@@ -302,16 +380,7 @@ impl Store {
             && current.enabled
             && !(role == UserRole::Admin && enabled);
         if loses_admin {
-            let others: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM users
-                 WHERE id <> $1 AND role = 'admin'::user_role AND enabled",
-            )
-            .bind(user_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if others == 0 {
-                return Err(StoreError::Conflict(ErrorCode::LastAdminRequired));
-            }
+            require_other_admin(&mut tx, user_id).await?;
         }
 
         let updated = sqlx::query_as::<_, UserDto>(

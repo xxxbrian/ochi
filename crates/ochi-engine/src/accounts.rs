@@ -14,10 +14,10 @@ use ochi_protocol::domain::UserRole;
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::{ThreadId, UserId};
 use ochi_store::Store;
+use ochi_store::error::StoreError;
 use ochi_workspace::WorkspaceManager;
 use ochi_workspace::docker::RemoveUserOptions;
 use parking_lot::Mutex;
-use sqlx::Row;
 
 use crate::error::{EngineError, EngineResult};
 
@@ -172,32 +172,14 @@ pub async fn ensure_account_idle_for_maintenance(
     workspace: Option<&WorkspaceManager>,
     user_id: UserId,
 ) -> EngineResult<(String, Vec<ThreadId>, Vec<String>)> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
-        .bind(user_id.as_uuid())
-        .fetch_one(store.pool())
-        .await
-        .map_err(ochi_store::error::StoreError::from)?;
-    if !exists {
+    if !store.account_exists(user_id).await? {
         return Err(EngineError::domain(
             ErrorCode::UserNotFound,
             "user not found",
         ));
     }
 
-    let active_runs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM runs r
-         JOIN threads t ON t.id = r.thread_id
-         WHERE t.user_id = $1
-           AND r.status IN ('queued'::run_status, 'running'::run_status,
-                            'waiting_user'::run_status, 'waiting_resource'::run_status,
-                            'cancelling'::run_status)",
-    )
-    .bind(user_id.as_uuid())
-    .fetch_one(store.pool())
-    .await
-    .map_err(ochi_store::error::StoreError::from)?;
-
-    if active_runs > 0 {
+    if store.count_active_runs_for_user(user_id).await? > 0 {
         return Err(EngineError::domain(
             ErrorCode::AccountBusy,
             "account has queued, running, or waiting runs",
@@ -211,12 +193,7 @@ pub async fn ensure_account_idle_for_maintenance(
         .map(|b| b.computer_id.as_str().to_owned())
         .collect();
 
-    let session_ids: Vec<ThreadId> =
-        sqlx::query_scalar("SELECT id FROM threads WHERE user_id = $1")
-            .bind(user_id.as_uuid())
-            .fetch_all(store.pool())
-            .await
-            .map_err(ochi_store::error::StoreError::from)?;
+    let session_ids: Vec<ThreadId> = store.list_thread_ids_for_user(user_id).await?;
 
     if let Some(ws) = workspace {
         // Check live desktop Jobs on main Computer and every Bot Computer.
@@ -293,20 +270,14 @@ pub async fn delete_user_account(
     // Fast pre-check before touching Docker workspaces so we never destroy containers
     // for the last enabled administrator.
     let target = store.get_user(user_id).await?;
-    if target.role == UserRole::Admin && target.enabled {
-        let others: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM users WHERE id <> $1 AND role = 'admin'::user_role AND enabled",
-        )
-        .bind(user_id.as_uuid())
-        .fetch_one(store.pool())
-        .await
-        .map_err(ochi_store::error::StoreError::from)?;
-        if others == 0 {
-            return Err(EngineError::domain(
-                ErrorCode::LastAdminRequired,
-                "cannot delete the last enabled administrator",
-            ));
-        }
+    if target.role == UserRole::Admin
+        && target.enabled
+        && store.count_other_enabled_admins(user_id).await? == 0
+    {
+        return Err(EngineError::domain(
+            ErrorCode::LastAdminRequired,
+            "cannot delete the last enabled administrator",
+        ));
     }
 
     if let Some(ws) = workspace {
@@ -321,60 +292,16 @@ pub async fn delete_user_account(
         .map_err(|err| maintenance_failure(err.into(), ErrorCode::UserDeleteFailed))?;
     }
 
-    // Acquire the same advisory lock as `patch_user` and re-verify the last-admin
-    // invariant atomically inside the deletion transaction.
-    let mut tx = store
-        .pool()
-        .begin()
+    // Deletion acquires the same advisory lock as `patch_user` and re-verifies the
+    // last-admin invariant atomically inside its transaction.
+    store
+        .delete_user_exclusive(user_id)
         .await
-        .map_err(ochi_store::error::StoreError::from)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('ochi:user-admin'))")
-        .execute(&mut *tx)
-        .await
-        .map_err(ochi_store::error::StoreError::from)?;
-
-    let row = sqlx::query("SELECT role::text AS role, enabled FROM users WHERE id = $1 FOR UPDATE")
-        .bind(user_id.as_uuid())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(ochi_store::error::StoreError::from)?
-        .ok_or_else(|| EngineError::domain(ErrorCode::UserNotFound, "user not found"))?;
-    let role_str: String = row
-        .try_get("role")
-        .map_err(ochi_store::error::StoreError::from)?;
-    let enabled: bool = row
-        .try_get("enabled")
-        .map_err(ochi_store::error::StoreError::from)?;
-
-    if role_str == "admin" && enabled {
-        let others: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM users WHERE id <> $1 AND role = 'admin'::user_role AND enabled",
-        )
-        .bind(user_id.as_uuid())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(ochi_store::error::StoreError::from)?;
-        if others == 0 {
-            return Err(EngineError::domain(
-                ErrorCode::LastAdminRequired,
-                "cannot delete the last enabled administrator",
-            ));
-        }
-    }
-
-    let deleted = sqlx::query("DELETE FROM users WHERE id = $1")
-        .bind(user_id.as_uuid())
-        .execute(&mut *tx)
-        .await
-        .map_err(ochi_store::error::StoreError::from)?;
-    if deleted.rows_affected() == 0 {
-        return Err(EngineError::domain(
-            ErrorCode::UserNotFound,
-            "user not found",
-        ));
-    }
-    tx.commit()
-        .await
-        .map_err(ochi_store::error::StoreError::from)?;
-    Ok(())
+        .map_err(|err| match err {
+            StoreError::Conflict(code) => {
+                EngineError::domain(code, "cannot delete the last enabled administrator")
+            }
+            StoreError::NotFound => EngineError::domain(ErrorCode::UserNotFound, "user not found"),
+            other => other.into(),
+        })
 }

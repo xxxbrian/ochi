@@ -9,6 +9,7 @@ use ochi_protocol::domain::{ThreadKind, TitleSource};
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::{AssistantId, ModelId, ProjectId, ThreadId, UserId};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
 use crate::Store;
@@ -345,6 +346,60 @@ impl Store {
             tidy_preview(&mut group.activity.last_message_preview);
         }
         Ok(groups)
+    }
+
+    /// Every thread ID owned by `user_id`, used to tear down their Computers and workspaces.
+    pub async fn list_thread_ids_for_user(&self, user_id: UserId) -> StoreResult<Vec<ThreadId>> {
+        Ok(
+            sqlx::query_scalar("SELECT id FROM threads WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Owner of `thread_id` without a caller-supplied ownership filter.
+    pub async fn thread_owner(&self, thread_id: ThreadId) -> StoreResult<UserId> {
+        sqlx::query_scalar("SELECT user_id FROM threads WHERE id = $1")
+            .bind(thread_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)
+    }
+
+    /// Persists the active task state of a thread owned by `user_id`, returning the new
+    /// revision the caller quotes back as evidence.
+    pub async fn save_task_state(
+        &self,
+        thread_id: ThreadId,
+        user_id: UserId,
+        state: &Value,
+    ) -> StoreResult<i64> {
+        let revision = sqlx::query_scalar(
+            "UPDATE threads
+             SET task_state = $3,
+                 task_revision = task_revision + 1,
+                 updated_at = now()
+             WHERE id = $1 AND user_id = $2
+             RETURNING task_revision",
+        )
+        .bind(thread_id)
+        .bind(user_id)
+        .bind(state)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Ok(revision)
+    }
+
+    /// Active task state of `thread_id`, if the thread has one.
+    pub async fn active_task_state(&self, thread_id: ThreadId) -> StoreResult<Option<Value>> {
+        let state: Option<Option<Value>> =
+            sqlx::query_scalar("SELECT task_state FROM threads WHERE id = $1")
+                .bind(thread_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(state.flatten())
     }
 
     /// Names a still-untitled thread; a title the user set meanwhile wins.

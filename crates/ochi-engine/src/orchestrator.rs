@@ -12,21 +12,20 @@ use ochi_protocol::domain::{
     ReasoningControlKind, RunOrigin, RunPhase, RunStatus, TerminalOutcome, ThreadKind, WaitKind,
 };
 use ochi_protocol::i18n::{ErrorCode, Locale};
-use ochi_protocol::ids::{AssistantId, MessageId, RoundId, RunId, ThreadId, UserId};
+use ochi_protocol::ids::{AssistantId, RoundId, RunId, ThreadId, UserId};
 use ochi_runtime::handle::{RunHandle, WaitResolution, computer_permission_decision};
 use ochi_runtime::hub::RunHub;
 use ochi_store::Store;
+use ochi_store::dispatch::RunExecMetadata;
 use ochi_store::runs::{
     ClaimedRun, CompleteRunInput, EnqueueRunInput, RunCancellation, RunCheckpointUpdate,
     TurnOptions,
 };
 use ochi_workspace::WorkspaceManager;
-use sqlx::Row;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
-use uuid::Uuid;
 
 use crate::accounts::AccountGate;
 use crate::agent_loop::{AgentRunContext, LoopOutcome, RunnerMode, execute_agent_loop};
@@ -207,26 +206,15 @@ impl Orchestrator {
         let mut msg = req.message.trim().to_owned();
         let mut attachment_ids = req.attachment_ids.clone();
         if is_revision {
-            let previous: Option<(String, serde_json::Value)> = sqlx::query_as(
-                "SELECT content, attachments FROM messages
-                 WHERE thread_id = $1 AND role = 'user'::message_role AND NOT archived
-                   AND (id = $2 OR run_id = $3)",
-            )
-            .bind(thread_id.as_uuid())
-            .bind(req.edit_message_id.map(MessageId::as_uuid))
-            .bind(req.retry_run_id.map(RunId::as_uuid))
-            .fetch_optional(self.store.pool())
-            .await
-            .map_err(ochi_store::error::StoreError::from)?;
-            let (previous_content, previous_attachments) =
-                previous.ok_or(ochi_store::error::StoreError::NotFound)?;
+            let previous = self
+                .store
+                .revision_target(thread_id, req.edit_message_id, req.retry_run_id)
+                .await?;
             if req.retry_run_id.is_some() {
-                msg = previous_content;
+                msg = previous.content;
             }
             if attachment_ids.is_empty() {
-                let previous: Vec<ochi_protocol::domain::ArtifactDto> =
-                    serde_json::from_value(previous_attachments)?;
-                attachment_ids.extend(previous.into_iter().map(|artifact| artifact.id));
+                attachment_ids.extend(previous.attachments.into_iter().map(|artifact| artifact.id));
             }
         }
         let has_handoff_excerpts = !req.handoff_source_message_ids.is_empty();
@@ -783,15 +771,7 @@ impl Orchestrator {
         if self.cancel.is_cancelled() || self.hub.is_stopped() {
             return;
         }
-        let threads: Vec<ThreadId> = match sqlx::query_scalar(
-            "SELECT DISTINCT thread_id
-             FROM runs
-             WHERE status = 'queued'::run_status
-             LIMIT 64",
-        )
-        .fetch_all(self.store.pool())
-        .await
-        {
+        let threads: Vec<ThreadId> = match self.store.queued_thread_ids(64).await {
             Ok(threads) => threads,
             Err(err) => {
                 warn!(error = %err, "queued thread sweep failed");
@@ -1149,84 +1129,36 @@ impl Orchestrator {
 
 // ── Storage Query Helpers for Orchestration ───────────────────────────────────
 
-struct RunExecMetadata {
-    assistant_id: Option<AssistantId>,
-    hops: i32,
-    timezone: String,
-    cancelling: bool,
-}
-
 async fn fetch_run_exec_metadata(
     store: &Store,
     run_id: RunId,
     attempt: i64,
 ) -> EngineResult<RunExecMetadata> {
-    let row = sqlx::query(
-        "SELECT assistant_id, hops, timezone, status = 'cancelling' AS cancelling
-         FROM runs WHERE id = $1 AND attempt = $2",
-    )
-    .bind(run_id.as_uuid())
-    .bind(attempt)
-    .fetch_optional(store.pool())
-    .await
-    .map_err(ochi_store::error::StoreError::from)?
-    .ok_or_else(|| EngineError::domain(ErrorCode::NotFound, "run not found"))?;
-    let assistant_id: Option<Uuid> = row
-        .try_get("assistant_id")
-        .map_err(ochi_store::error::StoreError::from)?;
-    let hops: i32 = row
-        .try_get("hops")
-        .map_err(ochi_store::error::StoreError::from)?;
-    let timezone: String = row
-        .try_get("timezone")
-        .map_err(ochi_store::error::StoreError::from)?;
-    Ok(RunExecMetadata {
-        assistant_id: assistant_id.map(AssistantId::from_uuid),
-        hops,
-        timezone,
-        cancelling: row
-            .try_get("cancelling")
-            .map_err(ochi_store::error::StoreError::from)?,
-    })
+    store
+        .run_exec_metadata(run_id, attempt)
+        .await?
+        .ok_or_else(|| EngineError::domain(ErrorCode::NotFound, "run not found"))
 }
 
 async fn fetch_run_attempt(store: &Store, run_id: RunId) -> EngineResult<i64> {
-    let attempt: i64 = sqlx::query_scalar("SELECT attempt FROM runs WHERE id = $1")
-        .bind(run_id.as_uuid())
-        .fetch_optional(store.pool())
-        .await
-        .map_err(ochi_store::error::StoreError::from)?
-        .ok_or_else(|| EngineError::domain(ErrorCode::NotFound, "run not found"))?;
-    Ok(attempt)
+    store
+        .run_attempt(run_id)
+        .await?
+        .ok_or_else(|| EngineError::domain(ErrorCode::NotFound, "run not found"))
 }
 
 async fn fetch_thread_owner(store: &Store, thread_id: ThreadId) -> EngineResult<UserId> {
-    let uid: Uuid = sqlx::query_scalar("SELECT user_id FROM threads WHERE id = $1")
-        .bind(thread_id.as_uuid())
-        .fetch_optional(store.pool())
-        .await
-        .map_err(ochi_store::error::StoreError::from)?
-        .ok_or_else(|| EngineError::domain(ErrorCode::NotFound, "thread not found"))?;
-    Ok(UserId::from_uuid(uid))
+    store.thread_owner(thread_id).await.map_err(Into::into)
 }
 
 async fn find_pending_group_waiter(
     store: &Store,
     group_thread_id: ThreadId,
 ) -> EngineResult<Option<AssistantId>> {
-    let aid: Option<Uuid> = sqlx::query_scalar(
-        "SELECT assistant_id FROM runs
-         WHERE thread_id = $1 AND status = 'waiting_user'::run_status
-           AND assistant_id IS NOT NULL
-         ORDER BY updated_at DESC, id DESC
-         LIMIT 1",
-    )
-    .bind(group_thread_id.as_uuid())
-    .fetch_optional(store.pool())
-    .await
-    .map_err(ochi_store::error::StoreError::from)?
-    .flatten();
-    Ok(aid.map(AssistantId::from_uuid))
+    store
+        .pending_group_waiter(group_thread_id)
+        .await
+        .map_err(Into::into)
 }
 
 fn format_handoff_prompt(
