@@ -1490,6 +1490,17 @@ fn speech_chunking_dictation_files_csv_markdown_export_mentions_and_schedules() 
     assert!(!joined.contains("skip me"));
     assert!(!joined.contains("https://example.com"));
     assert!(chunks.iter().all(|c| c.chars().count() <= 60));
+
+    // Literal math/tilde markers survive, and indented code blocks stay silent.
+    let literal = chunk_speech_markdown(
+        "Multiply 2 * 3 and wait ~5 minutes.\n\n    let hidden = true;\n\nVisible text.",
+        200,
+    )
+    .join(" ");
+    assert!(literal.contains("2 * 3"));
+    assert!(literal.contains("~5 minutes"));
+    assert!(!literal.contains("hidden"));
+    assert!(literal.contains("Visible text."));
     assert_eq!(append_dictation("Hello", "world"), "Hello\nworld");
 
     // 2. Dictation mode resolver.

@@ -615,6 +615,13 @@ pub fn prepare_spoken_markdown(markdown: &str) -> String {
             continue;
         }
 
+        // Indented four-space / tab code blocks are not spoken; nested list
+        // items, quotes, headings and tables that happen to be indented are.
+        if is_indented_code_block(raw_line) {
+            flush_paragraph(&mut paragraph_lines, &mut blocks);
+            continue;
+        }
+
         if trimmed.is_empty() || is_horizontal_rule(trimmed) {
             flush_paragraph(&mut paragraph_lines, &mut blocks);
             continue;
@@ -668,6 +675,29 @@ pub fn prepare_spoken_markdown(markdown: &str) -> String {
 
     flush_paragraph(&mut paragraph_lines, &mut blocks);
     blocks.join("\n\n")
+}
+
+fn is_indented_code_block(line: &str) -> bool {
+    if !(line.starts_with('\t') || line.len() - line.trim_start().len() >= 4) {
+        return false;
+    }
+    let content = line.trim_start();
+    !content.is_empty()
+        && !(content.starts_with("- ")
+            || content.starts_with("* ")
+            || content.starts_with("+ ")
+            || content.starts_with('>')
+            || content.starts_with('#')
+            || content.starts_with('|')
+            || is_ordered_list_item(content))
+}
+
+fn is_ordered_list_item(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0
+        && line
+            .get(digits..)
+            .is_some_and(|rest| rest.starts_with(". ") || rest.starts_with(") "))
 }
 
 fn is_horizontal_rule(line: &str) -> bool {
@@ -766,8 +796,17 @@ fn clean_inline_markdown(input: &str) -> String {
                 }
                 remainder
             }
-            // Emphasis / strikethrough delimiters `**`, `~~`, `*`
-            '*' | '~' => tail,
+            // Emphasis / strikethrough delimiters `**`, `~~`, `*`, `~`.
+            // Unpaired markers stay prose (`2 * 3`, `~5 minutes`).
+            '*' | '~' => {
+                if let Some((inner, remainder)) = paired_emphasis(rest, ch) {
+                    out.push_str(&clean_inline_markdown(inner));
+                    remainder
+                } else {
+                    out.push(ch);
+                    tail
+                }
+            }
             // `_` survives only inside a word (`snake_case`).
             '_' => {
                 let before = input[..input.len() - rest.len()].chars().next_back();
@@ -818,6 +857,32 @@ fn clean_inline_markdown(input: &str) -> String {
         .join(" ")
         .trim()
         .to_owned()
+}
+
+/// Splits a leading paired emphasis/strikethrough span into its inner text and
+/// the remainder. `text` starts with one or more `marker` characters; a closing
+/// run of the same length with non-space content around it is required.
+fn paired_emphasis(text: &str, marker: char) -> Option<(&str, &str)> {
+    let open = text.chars().take_while(|&c| c == marker).count();
+    let inner = &text[open * marker.len_utf8()..];
+    let mut search = inner;
+    while let Some(offset) = search.find(marker) {
+        let close = search[offset..]
+            .chars()
+            .take_while(|&c| c == marker)
+            .count();
+        let content = &inner[..offset];
+        let remainder = &search[offset + close * marker.len_utf8()..];
+        if close == open
+            && !content.is_empty()
+            && !content.starts_with(char::is_whitespace)
+            && !content.ends_with(char::is_whitespace)
+        {
+            return Some((content, remainder));
+        }
+        search = remainder;
+    }
+    None
 }
 
 /// Whether the text between `<` and `>` is an HTML tag or autolink rather than prose.
