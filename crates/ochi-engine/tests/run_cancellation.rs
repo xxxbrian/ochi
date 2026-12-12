@@ -11,10 +11,9 @@ use pg::{TestDb, TestResult, create_user};
 use serde_json::json;
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn cancellation_waiting_on_a_claim_stops_the_claimed_attempt() -> TestResult {
-    let Some(db) = TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire().await?;
     let user = create_user(db.store(), "runner").await?;
     let artifacts = tempfile::tempdir()?;
     let engine = OchiEngine::start(

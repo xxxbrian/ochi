@@ -1,18 +1,19 @@
 //! `ochi-engine` end to end against real PostgreSQL (`OCHI_PROCESS_TEST_DATABASE_URL`) and a
 //! scripted loopback OpenAI-compatible provider.
 //!
-//! * Database tests share the isolated-schema harness of the store suite (`ochi_process_qa`
-//!   only, one `qa_test_<uuid>` schema per test, dropped with `CASCADE`).
+//! * Database tests carry `#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]`. They share the
+//!   isolated-schema harness of the store suite (`ochi_process_qa` only, one `qa_test_<uuid>`
+//!   schema per test, dropped with `CASCADE`); running one without the variable fails loudly.
 //! * The provider mock lives in `tests/support` and never leaves the loopback interface.
 //! * The Docker socket is never touched: the one test that needs a `WorkspaceManager` points it
 //!   at a socket path that cannot exist.
 //! * Timing is made deterministic with gates (held provider responses) and polling for
 //!   conditions; nothing asserts on how long something took.
 //!
-//! The resource-arbiter tests need no database and always run.
+//! The account-gate and resource-arbiter tests need no database and always run.
 //!
-//! Tests named `bug_*` are `#[ignore]`d regression pins for defects in `src/`; they state the
-//! intended behaviour and currently fail.
+//! Tests named `bug_*` are regression pins for reported defects; they state the intended
+//! behaviour.
 
 #![allow(clippy::assert_is_empty)]
 
@@ -83,19 +84,16 @@ struct Harness {
 }
 
 impl Harness {
-    /// `None` when the database suite is not opted in.
-    async fn demo() -> TestResult<Option<Self>> {
+    async fn demo() -> TestResult<Self> {
         Self::boot(RunnerMode::Demo, None).await
     }
 
-    async fn live(script: Vec<Reply>) -> TestResult<Option<Self>> {
+    async fn live(script: Vec<Reply>) -> TestResult<Self> {
         Self::boot(RunnerMode::Live, Some(MockLlm::start(script).await?)).await
     }
 
-    async fn boot(mode: RunnerMode, mock: Option<MockLlm>) -> TestResult<Option<Self>> {
-        let Some(db) = TestDb::acquire().await? else {
-            return Ok(None);
-        };
+    async fn boot(mode: RunnerMode, mock: Option<MockLlm>) -> TestResult<Self> {
+        let db = TestDb::acquire().await?;
         let base_url = mock
             .as_ref()
             .map_or_else(|| "http://127.0.0.1:9".to_owned(), MockLlm::base_url);
@@ -120,14 +118,14 @@ impl Harness {
             },
         )
         .await?;
-        Ok(Some(Self {
+        Ok(Self {
             db,
             engine,
             user,
             default_model,
             mock,
             artifacts,
-        }))
+        })
     }
 
     fn store(&self) -> &Store {
@@ -260,10 +258,7 @@ impl Harness {
 
 macro_rules! harness {
     ($ctor:expr) => {
-        match $ctor.await? {
-            Some(harness) => harness,
-            None => return Ok(()),
-        }
+        $ctor.await?
     };
 }
 
@@ -285,6 +280,7 @@ fn turn(message: &str) -> CreateRunRequest {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn stop_and_send_admits_before_cancel_and_runs_before_the_queue() -> TestResult {
     let release = Gate::closed();
     let h = harness!(Harness::live(vec![
@@ -337,6 +333,7 @@ async fn stop_and_send_admits_before_cancel_and_runs_before_the_queue() -> TestR
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn selected_reasoning_is_validated_persisted_and_sent_on_the_wire() -> TestResult {
     let h = harness!(Harness::live(vec![Reply::text("Understood."); 3]));
     let thread = h.thread(false).await?;
@@ -400,6 +397,7 @@ async fn selected_reasoning_is_validated_persisted_and_sent_on_the_wire() -> Tes
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn a_retried_provider_failure_is_recorded_as_a_run_diagnostic() -> TestResult {
     let h = harness!(Harness::live(vec![
         Reply::Status(503),
@@ -417,6 +415,7 @@ async fn a_retried_provider_failure_is_recorded_as_a_run_diagnostic() -> TestRes
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn editing_and_removing_queued_input_updates_the_transcript() -> TestResult {
     let release = Gate::closed();
     let h = harness!(Harness::live(vec![
@@ -495,6 +494,7 @@ async fn editing_and_removing_queued_input_updates_the_transcript() -> TestResul
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn user_images_reach_chat_and_survive_retry_and_history_reload() -> TestResult {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF1sAAAAASUVORK5CYII=";
     const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -681,6 +681,7 @@ fn streamed_text(frames: &[ServerFrame]) -> String {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn demo_run_streams_live_then_persists_visible_and_canonical_history() -> TestResult {
     let h = harness!(Harness::demo());
     let store = h.store();
@@ -815,6 +816,7 @@ async fn demo_run_streams_live_then_persists_visible_and_canonical_history() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn demo_turns_on_one_thread_run_strictly_in_order() -> TestResult {
     let h = harness!(Harness::demo());
     let thread = h.thread(true).await?;
@@ -848,6 +850,7 @@ async fn demo_turns_on_one_thread_run_strictly_in_order() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_refused_turn_leaves_a_dangling_user_message() -> TestResult {
     let h = harness!(Harness::live(vec![]));
     let thread = h.thread(true).await?;
@@ -945,11 +948,10 @@ async fn gate_admits_operations_and_grants_exclusive_maintenance() -> TestResult
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn maintenance_refuses_accounts_with_unfinished_runs_instead_of_cancelling_them() -> TestResult
 {
-    let Some(db) = TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire().await?;
     let store = db.store();
     let gate = AccountGate::new();
     let docker = DeadDocker::start()?;
@@ -1048,6 +1050,7 @@ async fn maintenance_refuses_accounts_with_unfinished_runs_instead_of_cancelling
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn a_live_run_blocks_account_deletion_and_finishes_normally() -> TestResult {
     let release = Gate::closed();
     let h = harness!(Harness::live(vec![Reply::gated(
@@ -1097,6 +1100,7 @@ async fn a_live_run_blocks_account_deletion_and_finishes_normally() -> TestResul
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn maintenance_pauses_new_work_and_queue_claims_without_failing_runs() -> TestResult {
     let h = harness!(Harness::demo());
     let thread = h.thread(true).await?;
@@ -1471,6 +1475,7 @@ async fn queue_up_cancellable(
 // ═══ Live provider: tools, steering ═════════════════════════════════════════
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn live_resource_queue_samples_follow_fifo_and_stop_with_the_run() -> TestResult {
     let h = harness!(Harness::live(vec![
         Reply::Tools(vec![call(
@@ -1575,6 +1580,7 @@ fn after_last_assistant(request: &Value) -> Vec<Value> {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn multi_round_run_batches_read_only_tools_around_barriers_and_applies_steering() -> TestResult
 {
     let first_round = Gate::closed();
@@ -1785,6 +1791,7 @@ async fn multi_round_run_batches_read_only_tools_around_barriers_and_applies_ste
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn an_unknown_or_malformed_tool_call_fails_visibly_without_stopping_the_run() -> TestResult {
     let h = harness!(Harness::live(vec![
         Reply::Tools(vec![
@@ -1850,10 +1857,8 @@ impl BotRig {
     }
 }
 
-async fn bot_rig(script: Vec<Reply>) -> TestResult<Option<BotRig>> {
-    let Some(h) = Harness::live(script).await? else {
-        return Ok(None);
-    };
+async fn bot_rig(script: Vec<Reply>) -> TestResult<BotRig> {
+    let h = Harness::live(script).await?;
     let provider = h.store().list_providers().await?.pop().ok_or("provider")?;
     let bot_model = seed_model(
         h.store(),
@@ -1881,11 +1886,11 @@ async fn bot_rig(script: Vec<Reply>) -> TestResult<Option<BotRig>> {
         )
         .await?;
     let thread = bot.direct_thread_id.ok_or("bot thread")?;
-    Ok(Some(BotRig {
+    Ok(BotRig {
         h,
         thread,
         bot_model: bot_model.id,
-    }))
+    })
 }
 
 fn ask_colour() -> Reply {
@@ -1897,10 +1902,9 @@ fn ask_colour() -> Reply {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_threads_reject_client_model_overrides_and_use_the_administrator_model() -> TestResult {
-    let Some(rig) = bot_rig(vec![Reply::text("Hello from the bot.")]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![Reply::text("Hello from the bot.")]).await?;
     let h = &rig.h;
     let store = h.store();
 
@@ -1980,10 +1984,9 @@ async fn park_one_question(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_run_parks_durably_and_the_answer_requeues_the_same_run() -> TestResult {
-    let Some(rig) = bot_rig(vec![ask_colour(), Reply::text("You chose blue.")]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![ask_colour(), Reply::text("You chose blue.")]).await?;
     let h = &rig.h;
     let store = h.store();
     let (run, prompt) = park_one_question(&rig, "pick a colour").await?;
@@ -2118,10 +2121,9 @@ async fn bot_run_parks_durably_and_the_answer_requeues_the_same_run() -> TestRes
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_resumed_bot_run_delivers_the_humans_answer_as_the_tool_result() -> TestResult {
-    let Some(rig) = bot_rig(vec![ask_colour(), Reply::text("You chose blue.")]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![ask_colour(), Reply::text("You chose blue.")]).await?;
     let h = &rig.h;
     let (run, prompt) = park_one_question(&rig, "pick a colour").await?;
     let answer = RespondToRunRequest::Question {
@@ -2150,11 +2152,10 @@ async fn bug_resumed_bot_run_delivers_the_humans_answer_as_the_tool_result() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn unanswered_bot_wait_expires_with_a_receipt_and_cannot_be_answered_afterwards() -> TestResult
 {
-    let Some(rig) = bot_rig(vec![ask_colour()]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![ask_colour()]).await?;
     let h = &rig.h;
     let store = h.store();
     let (run, prompt) = park_one_question(&rig, "pick a colour").await?;
@@ -2216,10 +2217,9 @@ async fn unanswered_bot_wait_expires_with_a_receipt_and_cannot_be_answered_after
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn a_parked_bot_wait_can_be_cancelled_by_the_user() -> TestResult {
-    let Some(rig) = bot_rig(vec![ask_colour()]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![ask_colour()]).await?;
     let h = &rig.h;
     let (run, _) = park_one_question(&rig, "pick a colour").await?;
 
@@ -2292,6 +2292,7 @@ async fn extract_jobs(h: &Harness, run: RunId) -> TestResult<i64> {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn a_memory_off_thread_blocks_recall_tools_and_extraction_even_if_the_account_allows_memory()
 -> TestResult {
     let h = harness!(Harness::live(vec![
@@ -2363,6 +2364,7 @@ async fn a_memory_off_thread_blocks_recall_tools_and_extraction_even_if_the_acco
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn memory_tools_a_model_invents_on_a_memory_off_thread_are_never_dispatched() -> TestResult {
     let h = harness!(Harness::live(vec![
         Reply::Tools(vec![
@@ -2407,6 +2409,7 @@ async fn memory_tools_a_model_invents_on_a_memory_off_thread_are_never_dispatche
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn memory_save_on_a_memory_on_thread_goes_through_semantic_admission() -> TestResult {
     let h = harness!(Harness::live(vec![
         Reply::Tools(vec![call(
@@ -2459,6 +2462,7 @@ async fn memory_save_on_a_memory_on_thread_goes_through_semantic_admission() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn account_memory_preference_is_a_live_upper_bound_enforced_at_dispatch() -> TestResult {
     let release = Gate::closed();
     let h = harness!(Harness::live(vec![
@@ -2537,6 +2541,7 @@ async fn account_memory_preference_is_a_live_upper_bound_enforced_at_dispatch() 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn background_extraction_rechecks_the_gates_when_the_job_finally_runs() -> TestResult {
     let h = harness!(Harness::live(Vec::new()));
     let off = h.thread(false).await?;
@@ -2580,16 +2585,14 @@ async fn background_extraction_rechecks_the_gates_when_the_job_finally_runs() ->
 // ═══ Regression pins for defects found in `src/` (ignored until fixed) ══════
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_answered_bot_wait_is_live_and_its_receipt_survives_completion() -> TestResult {
     let release = Gate::closed();
-    let Some(rig) = bot_rig(vec![
+    let rig = bot_rig(vec![
         ask_colour(),
         Reply::gated(&release, Reply::text("You chose blue.")),
     ])
-    .await?
-    else {
-        return Ok(());
-    };
+    .await?;
     let h = &rig.h;
     let (run, prompt) = park_one_question(&rig, "pick a colour").await?;
     let answer = RespondToRunRequest::Question {
@@ -2632,10 +2635,9 @@ async fn bug_answered_bot_wait_is_live_and_its_receipt_survives_completion() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_expired_bot_wait_reaches_live_subscribers() -> TestResult {
-    let Some(rig) = bot_rig(vec![ask_colour()]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![ask_colour()]).await?;
     let h = &rig.h;
     let (run, _) = park_one_question(&rig, "pick a colour").await?;
     sqlx::query("UPDATE runs SET checkpoint = jsonb_set(checkpoint, '{expires_at}', to_jsonb('2000-01-01T00:00:00Z'::text)) WHERE id = $1")
@@ -2667,10 +2669,9 @@ async fn bug_expired_bot_wait_reaches_live_subscribers() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_parked_bot_wait_survives_restart_recovery() -> TestResult {
-    let Some(rig) = bot_rig(vec![ask_colour()]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![ask_colour()]).await?;
     let h = &rig.h;
     let (run, prompt) = park_one_question(&rig, "pick a colour").await?;
 
@@ -2689,6 +2690,7 @@ async fn bug_parked_bot_wait_survives_restart_recovery() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_admitted_run_input_is_consumed_with_the_canonical_user_turn() -> TestResult {
     let release = Gate::closed();
     let h = harness!(Harness::live(vec![Reply::gated(
@@ -2728,6 +2730,7 @@ async fn bug_admitted_run_input_is_consumed_with_the_canonical_user_turn() -> Te
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_automatic_extraction_saves_admitted_facts_from_completed_turns() -> TestResult {
     let h = harness!(Harness::live(vec![Reply::text("Noted.")]));
     let mock = h.mock()?;
@@ -2780,10 +2783,9 @@ async fn bug_automatic_extraction_saves_admitted_facts_from_completed_turns() ->
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_deleting_an_unknown_account_reports_user_not_found() -> TestResult {
-    let Some(db) = TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire().await?;
     let gate = AccountGate::new();
     expect_domain(
         delete_user_account(&gate, db.store(), None, UserId::new_v7(), None).await,
@@ -2793,6 +2795,7 @@ async fn bug_deleting_an_unknown_account_reports_user_not_found() -> TestResult 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_no_extraction_job_is_enqueued_after_the_account_turns_memory_off_mid_run() -> TestResult
 {
     let release = Gate::closed();

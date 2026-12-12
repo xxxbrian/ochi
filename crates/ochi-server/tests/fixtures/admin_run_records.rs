@@ -85,10 +85,9 @@ async fn seed_artifact(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_run_records_share_model_projection_and_keep_previews_owner_scoped() -> TestResult {
-    let Some(db) = TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire().await?;
     let fixture = Fixture::start(db, None).await?;
     let admin = response_json(
         fixture

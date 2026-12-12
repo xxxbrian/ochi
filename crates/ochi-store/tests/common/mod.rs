@@ -2,8 +2,9 @@
 //!
 //! Safety model (mirrors `server/AGENTS.md`):
 //!
-//! * Tests are opt-in via `OCHI_PROCESS_TEST_DATABASE_URL`; without it every test is a
-//!   no-op that says so on stderr.
+//! * Every test that needs the database carries
+//!   `#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]`, so a plain `cargo test` runs
+//!   only the hermetic tests. Running an ignored one without the variable is a hard failure.
 //! * The URL must name the disposable `ochi_process_qa` database *exactly* and must not smuggle
 //!   its own `options`/`search_path`. Anything else is a hard failure, never a skip.
 //! * Every test owns one `qa_test_<uuid>` schema, reached through a `search_path` startup
@@ -50,13 +51,13 @@ pub struct TestDb {
 }
 
 impl TestDb {
-    /// Bootstraps a fresh schema through [`Store::connect`] (schema install + startup recovery).
+    /// Bootstraps a fresh schema through [`Store::connect`] (schema install only; a fresh
+    /// schema carries no in-flight work to recover).
     ///
-    /// Returns `Ok(None)` (after saying so) when the opt-in variable is unset.
-    pub async fn acquire() -> TestResult<Option<Self>> {
-        let Some((admin_url, schema)) = Self::prepare_schema().await? else {
-            return Ok(None);
-        };
+    /// Fails loudly when the variable is unset: an explicitly included ignored test
+    /// (`--include-ignored`) must never pass without a database.
+    pub async fn acquire() -> TestResult<Self> {
+        let (admin_url, schema) = Self::prepare_schema().await?;
         let scoped_url = scoped_url(&admin_url, &schema);
         let store = match Store::connect(&scoped_url, 8).await {
             Ok(store) => store,
@@ -65,21 +66,19 @@ impl TestDb {
                 return Err(err.into());
             }
         };
-        Ok(Some(Self {
+        Ok(Self {
             schema,
             admin_url,
             scoped_url,
             store,
             finished: false,
-        }))
+        })
     }
 
     /// Creates an *empty* schema (no tables) and a store over it that has neither been
     /// bootstrapped nor recovered, so bootstrap behaviour itself can be observed.
-    pub async fn acquire_empty() -> TestResult<Option<Self>> {
-        let Some((admin_url, schema)) = Self::prepare_schema().await? else {
-            return Ok(None);
-        };
+    pub async fn acquire_empty() -> TestResult<Self> {
+        let (admin_url, schema) = Self::prepare_schema().await?;
         let scoped_url = scoped_url(&admin_url, &schema);
         let options = PgConnectOptions::from_str(&scoped_url)?;
         let pool = match PgPoolOptions::new()
@@ -93,19 +92,22 @@ impl TestDb {
                 return Err(err.into());
             }
         };
-        Ok(Some(Self {
+        Ok(Self {
             schema,
             admin_url,
             scoped_url,
             store: Store::from_pool(pool),
             finished: false,
-        }))
+        })
     }
 
-    async fn prepare_schema() -> TestResult<Option<(String, String)>> {
+    async fn prepare_schema() -> TestResult<(String, String)> {
         let Ok(admin_url) = std::env::var(DATABASE_ENV) else {
-            eprintln!("skipped: set {DATABASE_ENV} to the disposable {REQUIRED_DATABASE} database");
-            return Ok(None);
+            return Err(format!(
+                "{DATABASE_ENV} is not set: this test needs the disposable `{REQUIRED_DATABASE}` \
+                 database"
+            )
+            .into());
         };
         let options = PgConnectOptions::from_str(&admin_url)
             .map_err(|_| format!("{DATABASE_ENV} is not a valid PostgreSQL URL"))?;
@@ -152,7 +154,7 @@ impl TestDb {
             .execute(&mut conn)
             .await?;
         conn.close().await?;
-        Ok(Some((admin_url, schema)))
+        Ok((admin_url, schema))
     }
 
     pub const fn store(&self) -> &Store {

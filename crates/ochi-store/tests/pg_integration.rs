@@ -1,6 +1,8 @@
 //! `ochi-store` against real PostgreSQL (`OCHI_PROCESS_TEST_DATABASE_URL`).
 //!
-//! Every test owns an isolated `qa_test_<uuid>` schema inside the disposable
+//! Every test carries `#[ignore = \"requires OCHI_PROCESS_TEST_DATABASE_URL\"]`, so a plain
+//! `cargo test` skips the suite instead of silently passing it; running one without the variable
+//! fails. Each test owns an isolated `qa_test_<uuid>` schema inside the disposable
 //! `ochi_process_qa` database (see `tests/common`) and drops it with `CASCADE` when finished.
 //! Time-dependent rules (memory undo window, trace retention) are exercised by back-dating rows
 //! with SQL, never by sleeping, so the suite stays deterministic.
@@ -37,13 +39,10 @@ use serde_json::{Value, json};
 
 // ── Local fixtures ──────────────────────────────────────────────────────────
 
-/// Opens an isolated database or ends the test early when the suite is not opted in.
+/// Opens an isolated database for the surrounding test.
 macro_rules! db {
     () => {
-        match TestDb::acquire().await? {
-            Some(db) => db,
-            None => return Ok(()),
-        }
+        TestDb::acquire().await?
     };
 }
 
@@ -182,10 +181,9 @@ fn assert_none<T: std::fmt::Debug>(items: &[T]) {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bootstrap_installs_the_schema_once_inside_the_scoped_schema() -> TestResult {
-    let Some(db) = TestDb::acquire_empty().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire_empty().await?;
     let tables = |db: &TestDb| {
         let schema = db.schema().to_owned();
         let pool = db.pool().clone();
@@ -240,6 +238,7 @@ async fn bootstrap_installs_the_schema_once_inside_the_scoped_schema() -> TestRe
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn connect_scopes_to_its_schema_and_runs_recovery() -> TestResult {
     let db = db!();
     let current: String = sqlx::query_scalar("SELECT current_schema()")
@@ -265,6 +264,7 @@ async fn connect_scopes_to_its_schema_and_runs_recovery() -> TestResult {
 // ═══ Startup crash recovery ═════════════════════════════════════════════════
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn recovery_requeues_unadmitted_inputs_and_interrupts_admitted_runs() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -354,6 +354,7 @@ async fn recovery_requeues_unadmitted_inputs_and_interrupts_admitted_runs() -> T
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn recovery_interrupts_every_ordinary_started_state_and_clears_waits() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -404,6 +405,7 @@ async fn recovery_interrupts_every_ordinary_started_state_and_clears_waits() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn recovery_preserves_durable_bot_waits_and_finalizes_durable_cancellations() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -494,6 +496,7 @@ async fn recovery_preserves_durable_bot_waits_and_finalizes_durable_cancellation
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn recovery_returns_leased_background_jobs_to_the_queue() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -562,6 +565,7 @@ async fn recovery_returns_leased_background_jobs_to_the_queue() -> TestResult {
 // ═══ Assistants & Threads ═══════════════════════════════════════════════════
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn new_accounts_get_one_main_assistant_and_default_preferences() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -604,6 +608,7 @@ async fn new_accounts_get_one_main_assistant_and_default_preferences() -> TestRe
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_updates_use_an_optimistic_version_guard() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -680,6 +685,7 @@ async fn bot_updates_use_an_optimistic_version_guard() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn every_bot_owns_exactly_one_direct_thread() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -731,6 +737,7 @@ async fn every_bot_owns_exactly_one_direct_thread() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn patching_threads_protects_bot_model_governance() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -823,6 +830,7 @@ async fn patching_threads_protects_bot_model_governance() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_groups_require_two_to_ten_active_owned_bots() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -873,6 +881,7 @@ async fn bot_groups_require_two_to_ten_active_owned_bots() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn thread_head_is_one_consistent_snapshot_of_run_and_queue_state() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -931,6 +940,7 @@ async fn thread_head_is_one_consistent_snapshot_of_run_and_queue_state() -> Test
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_thread_heads_surface_parked_and_background_runs() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -972,6 +982,7 @@ async fn bot_thread_heads_surface_parked_and_background_runs() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn concurrent_thread_heads_never_observe_torn_state() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1019,6 +1030,7 @@ async fn md5_of_empty(db: &TestDb) -> TestResult<String> {
 // ═══ Runs, canonical history and visible projections ════════════════════════
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn enqueue_is_atomic_and_scoped_to_the_thread_owner() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1063,6 +1075,7 @@ async fn enqueue_is_atomic_and_scoped_to_the_thread_owner() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn claims_are_fifo_attempt_fenced_and_hold_a_single_thread_slot() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1176,6 +1189,7 @@ async fn complete_again_is_refused(store: &Store, run: RunId) -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn background_runs_claim_independently_of_the_chat_slot() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1210,6 +1224,7 @@ async fn background_runs_claim_independently_of_the_chat_slot() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn concurrent_claimers_never_double_book_a_thread() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1252,6 +1267,7 @@ async fn concurrent_claimers_never_double_book_a_thread() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn completion_publishes_one_visible_message_and_consumes_the_input() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1360,6 +1376,7 @@ fn tool_item(round: &str, name: &str) -> ochi_protocol::domain::RunItem {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn checkpoints_round_trip_every_run_projection_field() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1483,6 +1500,7 @@ async fn checkpoints_round_trip_every_run_projection_field() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn cancellation_and_completion_respect_the_first_committed_transition() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1569,6 +1587,7 @@ fn canonical(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn canonical_provider_history_is_separate_from_visible_messages() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1640,6 +1659,7 @@ async fn canonical_provider_history_is_separate_from_visible_messages() -> TestR
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn staged_segments_of_private_runs_publish_atomically_in_commit_order() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1732,6 +1752,7 @@ async fn staged_segments_of_private_runs_publish_atomically_in_commit_order() ->
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn turns_appended_after_publication_stay_after_the_whole_segment() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1804,6 +1825,7 @@ async fn default_chat_ids(store: &Store) -> TestResult<Vec<ochi_protocol::ids::M
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn global_model_order_put_is_exact_atomic_and_keeps_unpublished_models_out() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1884,6 +1906,7 @@ async fn global_model_order_put_is_exact_atomic_and_keeps_unpublished_models_out
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn saving_a_default_chat_model_demotes_the_previous_default_atomically() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -1928,6 +1951,7 @@ async fn saving_a_default_chat_model_demotes_the_previous_default_atomically() -
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn chat_model_resolution_prefers_selection_then_default_then_global_order() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2002,6 +2026,7 @@ async fn chat_model_resolution_prefers_selection_then_default_then_global_order(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_model_follows_the_administrator_choice_and_never_falls_back() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2045,6 +2070,7 @@ async fn bot_model_follows_the_administrator_choice_and_never_falls_back() -> Te
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn embedding_revision_only_advances_when_the_embedding_target_changes() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2090,6 +2116,7 @@ static NO_HEADERS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| json
 static BAD_HEADERS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| json!({ "x": 1 }));
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn provider_secrets_stay_server_side_and_deletion_cascades() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2161,6 +2188,7 @@ async fn provider_secrets_stay_server_side_and_deletion_cascades() -> TestResult
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn deployment_provider_bootstrap_never_overrides_administrator_edits() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2193,14 +2221,13 @@ async fn deployment_provider_bootstrap_never_overrides_administrator_edits() -> 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn unknown_context_window_uses_positive_storage_with_original_check_and_sanitizes_last_test()
 -> TestResult {
     use ochi_protocol::domain::{ProviderProtocol, ReasoningControlKind};
     use ochi_store::providers::{SaveModelInput, SaveProviderInput};
 
-    let Some(db) = TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire().await?;
     let store = db.store();
 
     let provider = store
@@ -2453,6 +2480,7 @@ async fn memory_revision(db: &TestDb, user: UserId) -> TestResult<i64> {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn user_memories_are_curated_deduplicated_and_validated() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2518,6 +2546,7 @@ async fn user_memories_are_curated_deduplicated_and_validated() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn automatic_memories_need_admission_provenance_and_both_memory_gates() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2668,6 +2697,7 @@ async fn automatic_memories_need_admission_provenance_and_both_memory_gates() ->
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_memory_is_private_to_its_assistant_scope() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2748,6 +2778,7 @@ async fn bot_memory_is_private_to_its_assistant_scope() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn dual_scope_visibility_separates_account_project_and_assistant_memories() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2855,6 +2886,7 @@ async fn dual_scope_visibility_separates_account_project_and_assistant_memories(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admission_gates_profiles_and_recall() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -2954,6 +2986,7 @@ async fn admission_gates_profiles_and_recall() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn lexical_recall_matches_whole_words_ranks_by_overlap_and_skips_noise() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -3008,6 +3041,7 @@ fn vector(values: &[f32]) -> Vec<f32> {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn hybrid_recall_adds_pgvector_hits_only_for_the_live_embedding_target() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -3136,6 +3170,7 @@ async fn hybrid_recall_adds_pgvector_hits_only_for_the_live_embedding_target() -
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn embeddings_are_only_stored_for_unchanged_active_memories() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -3213,6 +3248,7 @@ async fn embeddings_are_only_stored_for_unchanged_active_memories() -> TestResul
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn soft_delete_can_be_undone_within_six_seconds_then_expires_and_scrubs() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -3331,6 +3367,7 @@ async fn soft_delete_can_be_undone_within_six_seconds_then_expires_and_scrubs() 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn edits_keep_selected_admission_and_supersession_keeps_an_audit_trail() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -3500,6 +3537,7 @@ async fn publish(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_file_grants_are_rechecked_on_every_access_and_revocable() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -3654,6 +3692,7 @@ async fn bot_file_grants_are_rechecked_on_every_access_and_revocable() -> TestRe
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn run_file_grants_are_all_or_nothing_owner_checked_and_revocable() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -3772,6 +3811,7 @@ fn names(items: &[String]) -> Vec<&str> {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn plugin_grants_refuse_to_disable_mandatory_defaults_and_apply_at_dispatch() -> TestResult {
     use ochi_protocol::ids::PluginId;
     let db = db!();
@@ -4017,6 +4057,7 @@ async fn running_sender(store: &Store, user: UserId, name: &str) -> TestResult<S
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_deliveries_are_idempotent_per_sender_run_and_occurrence() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4106,6 +4147,7 @@ async fn send(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_message_admission_rejects_invalid_stale_and_foreign_senders() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4168,6 +4210,7 @@ async fn bot_message_admission_rejects_invalid_stale_and_foreign_senders() -> Te
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn concurrent_retries_of_one_occurrence_create_a_single_delivery() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4207,6 +4250,7 @@ async fn concurrent_retries_of_one_occurrence_create_a_single_delivery() -> Test
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn finished_deliveries_queue_exactly_one_correlated_reply() -> TestResult {
     use ochi_store::bots_collab::DeliveryReplyAdmission;
     let db = db!();
@@ -4341,6 +4385,7 @@ fn in_one_hour()
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn routine_triggers_advance_the_schedule_and_reuse_outstanding_runs() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4454,6 +4499,7 @@ async fn routine_triggers_advance_the_schedule_and_reuse_outstanding_runs() -> T
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn independent_scheduled_tasks_start_each_run_in_a_fresh_conversation() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4523,6 +4569,7 @@ async fn independent_scheduled_tasks_start_each_run_in_a_fresh_conversation() ->
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn racing_scheduler_workers_trigger_a_due_routine_once() -> TestResult {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let db = db!();
@@ -4579,6 +4626,7 @@ async fn racing_scheduler_workers_trigger_a_due_routine_once() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn routine_schedule_edge_cases_roll_back_or_retire_cleanly() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4714,6 +4762,7 @@ async fn routine_schedule_edge_cases_roll_back_or_retire_cleanly() -> TestResult
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_routines_run_alongside_in_the_bots_own_chat_with_their_timezone() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4766,6 +4815,7 @@ async fn bot_routines_run_alongside_in_the_bots_own_chat_with_their_timezone() -
 // ═══ Background jobs ════════════════════════════════════════════════════════
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn background_jobs_dedupe_lease_requeue_retry_and_release() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -4995,6 +5045,7 @@ async fn bulk_traces(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn provider_traces_are_capped_per_run_and_in_total() -> TestResult {
     let db = db!();
     let store = db.store();
@@ -5053,6 +5104,7 @@ async fn provider_traces_are_capped_per_run_and_in_total() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn provider_trace_detail_size_retention_and_listing_rules() -> TestResult {
     let db = db!();
     let store = db.store();

@@ -185,10 +185,9 @@ async fn response(request: reqwest::RequestBuilder, expected: StatusCode) -> pg:
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_catalog_routes_persist_selection_overrides_and_sync() -> pg::TestResult {
-    let Some(db) = pg::TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = pg::TestDb::acquire().await?;
     let store = db.store().clone();
     let artifacts = tempfile::tempdir()?;
     let engine = OchiEngine::start(

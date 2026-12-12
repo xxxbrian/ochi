@@ -129,10 +129,9 @@ async fn add_reference(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn generate_image_delivers_and_edits_with_the_selected_models() -> TestResult {
-    let Some(h) = Harness::live(vec![]).await? else {
-        return Ok(());
-    };
+    let h = Harness::live(vec![]).await?;
     let thread = h.thread(false).await?;
     let explicit = add_model(&h, "explicit-image", true, 3).await?;
     let fallback = add_model(&h, "fallback-image", true, 2).await?;
@@ -238,11 +237,10 @@ async fn generate_image_delivers_and_edits_with_the_selected_models() -> TestRes
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn generate_image_refuses_invalid_configuration_and_references_before_provider_dispatch()
 -> TestResult {
-    let Some(h) = Harness::live(vec![]).await? else {
-        return Ok(());
-    };
+    let h = Harness::live(vec![]).await?;
     let thread = h.thread(false).await?;
     let valid = add_model(&h, "eligible-image", true, 1).await?;
     set_model(&h, valid).await?;
@@ -338,10 +336,9 @@ async fn generate_image_refuses_invalid_configuration_and_references_before_prov
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn image_catalog_uses_live_eligibility_and_dispatch_rechecks_it() -> TestResult {
-    let Some(h) = Harness::live(vec![]).await? else {
-        return Ok(());
-    };
+    let h = Harness::live(vec![]).await?;
     let thread = h.thread(false).await?;
     let args = json!({"prompt": "Make an image"});
     let no_model = invoke(&h, thread.id, args.clone()).await?;
@@ -404,8 +401,9 @@ async fn approve_image(h: &Harness, run: RunId, prompt: &WaitingPrompt) -> TestR
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_image_waits_for_approval_and_reuses_confirmed_delivery_on_resume() -> TestResult {
-    let Some(rig) = bot_rig(vec![
+    let rig = bot_rig(vec![
         Reply::Tools(vec![
             call(
                 "image-tool",
@@ -420,10 +418,7 @@ async fn bot_image_waits_for_approval_and_reuses_confirmed_delivery_on_resume() 
         ]),
         Reply::text("Done."),
     ])
-    .await?
-    else {
-        return Ok(());
-    };
+    .await?;
     let h = &rig.h;
     let model = add_model(h, "image-model", true, 1).await?;
     set_model(h, model).await?;
@@ -470,10 +465,9 @@ async fn bot_image_waits_for_approval_and_reuses_confirmed_delivery_on_resume() 
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_image_validation_precedes_effect_and_provider_rejection_is_confirmed() -> TestResult {
-    let Some(rig) = bot_rig(vec![]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![]).await?;
     let h = &rig.h;
     add_model(h, "gpt-image-2", true, 1).await?;
     for (args, reason) in [
@@ -535,10 +529,9 @@ async fn bot_image_validation_precedes_effect_and_provider_rejection_is_confirme
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bot_parks_and_blocks_repeated_image_requests_when_billing_is_uncertain() -> TestResult {
-    let Some(rig) = bot_rig(vec![]).await? else {
-        return Ok(());
-    };
+    let rig = bot_rig(vec![]).await?;
     let h = &rig.h;
     add_model(h, "image-model", true, 1).await?;
     let args = json!({"prompt": "A private clay bowl", "quality": "low"});
@@ -612,16 +605,14 @@ async fn bot_parks_and_blocks_repeated_image_requests_when_billing_is_uncertain(
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn stopping_a_bot_image_post_keeps_the_in_flight_effect_uncertain() -> TestResult {
-    let Some(rig) = bot_rig(vec![Reply::Tools(vec![call(
+    let rig = bot_rig(vec![Reply::Tools(vec![call(
         "image-tool",
         "generate_image",
         &json!({"prompt": "A clay bowl"}),
     )])])
-    .await?
-    else {
-        return Ok(());
-    };
+    .await?;
     let h = &rig.h;
     add_model(h, "image-model", true, 1).await?;
     let gate = Gate::closed();

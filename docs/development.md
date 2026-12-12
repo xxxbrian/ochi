@@ -24,8 +24,11 @@ nsh check
 nsh test app/tests/
 ```
 
-To exercise PostgreSQL integration, set `OCHI_PROCESS_TEST_DATABASE_URL` to
-the disposable database described under Checks. To validate client migration,
+The default Rust test run reports PostgreSQL tests as ignored. Set
+`OCHI_PROCESS_TEST_DATABASE_URL` to the disposable database described under
+Checks and run `cargo test --locked --workspace -- --include-ignored --test-threads=5`.
+An explicitly selected integration test fails if the database is unavailable.
+To validate client migration,
 compare the built clients against the Vite and Expo reference on the same
 fixture and follow the visual and interaction checks in [Design](design.md).
 

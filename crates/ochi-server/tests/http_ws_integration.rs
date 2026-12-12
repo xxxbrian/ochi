@@ -132,16 +132,14 @@ struct Server {
 
 impl Server {
     /// `None` when the database suite is not opted in.
-    async fn start() -> TestResult<Option<Self>> {
+    async fn start() -> TestResult<Self> {
         Self::start_with_workspace(None).await
     }
 
     async fn start_with_workspace(
         workspace: Option<ochi_workspace::WorkspaceManager>,
-    ) -> TestResult<Option<Self>> {
-        let Some(db) = TestDb::acquire().await? else {
-            return Ok(None);
-        };
+    ) -> TestResult<Self> {
+        let db = TestDb::acquire().await?;
         let store = db.store().clone();
         let artifacts = tempfile::tempdir()?;
         let engine = OchiEngine::start(
@@ -200,7 +198,7 @@ impl Server {
             artifacts,
         };
         server.admin = server.account("root", UserRole::Admin).await?;
-        Ok(Some(server))
+        Ok(server)
     }
 
     async fn teardown(self) -> TestResult {
@@ -417,6 +415,7 @@ impl Server {
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn computer_cancel_wait_removes_only_the_authenticated_takeover_ticket() -> TestResult {
     use ochi_engine::arbiter::{
         ResourceAdmission, ResourceOwner, ResourceRequest, desktop_resource_key,
@@ -432,9 +431,7 @@ async fn computer_cancel_wait_removes_only_the_authenticated_takeover_ticket() -
         socket: socket.to_string_lossy().into_owned(),
         ..Default::default()
     })?;
-    let Some(server) = Server::start_with_workspace(Some(workspace)).await? else {
-        return Ok(());
-    };
+    let server = Server::start_with_workspace(Some(workspace)).await?;
     let user_id: UserId = server.admin.id.parse()?;
     let computer = server
         .db
@@ -662,10 +659,9 @@ fn terminal_status(frame: &ServerFrame) -> Option<RunStatus> {
 // ── Auth & preferences ──────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn auth_sessions_admin_gate_and_localized_errors() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
 
     let health = server
         .call(Method::GET, "/healthz", None, None)
@@ -858,10 +854,9 @@ async fn auth_sessions_admin_gate_and_localized_errors() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn preferences_round_trip_including_dictation_mode() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let who = server.account("pref", UserRole::User).await?;
 
     let initial = server.get_ok(&who, "/api/v1/preferences").await?;
@@ -927,10 +922,9 @@ async fn preferences_round_trip_including_dictation_mode() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn auth_bootstrap_reads_existing_rows_without_waiting_for_writers() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let who = server
         .account("read-only-bootstrap", UserRole::User)
         .await?;
@@ -957,10 +951,9 @@ async fn auth_bootstrap_reads_existing_rows_without_waiting_for_writers() -> Tes
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn auth_bootstrap_provisions_missing_defaults_across_concurrent_clients() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let who = server.account("unprovisioned", UserRole::User).await?;
     let user_id = Uuid::parse_str(&who.id)?;
     let pool = server.db.pool();
@@ -1042,10 +1035,9 @@ async fn auth_bootstrap_provisions_missing_defaults_across_concurrent_clients() 
 // ── Threads, runs, WebSocket & SSE ──────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn run_streams_over_websocket_and_history_paginates() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     server.seed_chat_model().await?;
     let who = server.account("chatter", UserRole::User).await?;
     let outsider = server.account("outsider", UserRole::User).await?;
@@ -1245,10 +1237,9 @@ async fn run_streams_over_websocket_and_history_paginates() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn run_events_are_valid_server_sent_events() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     server.seed_chat_model().await?;
     let who = server.account("sse", UserRole::User).await?;
     let thread = server.new_thread(&who).await?;
@@ -1345,10 +1336,9 @@ fn parse_sse(body: &str) -> TestResult<Vec<(Option<i64>, ServerFrame)>> {
 // ── Files ───────────────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn files_stream_round_trip_and_stay_private() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let owner = server.account("owner", UserRole::User).await?;
     let outsider = server.account("outsider", UserRole::User).await?;
 
@@ -1421,10 +1411,9 @@ async fn files_stream_round_trip_and_stay_private() -> TestResult {
 // ── Bots, groups & projects ─────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn sidebar_history_keyset_and_owner_scoped_search() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let who = server.account("history-owner", UserRole::User).await?;
     let outsider = server.account("history-outsider", UserRole::User).await?;
     let db = server.db.pool();
@@ -1600,10 +1589,9 @@ async fn sidebar_history_keyset_and_owner_scoped_search() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn sidebar_bot_activity_stays_with_its_conversation() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let who = server.account("bot-activity-owner", UserRole::User).await?;
     let outsider = server
         .account("bot-activity-outsider", UserRole::User)
@@ -1702,10 +1690,9 @@ async fn sidebar_bot_activity_stays_with_its_conversation() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bots_groups_and_project_file_grants() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     server.seed_chat_model().await?;
     let who = server.account("keeper", UserRole::User).await?;
     let outsider = server.account("outsider", UserRole::User).await?;
@@ -1918,10 +1905,9 @@ async fn bots_groups_and_project_file_grants() -> TestResult {
 
 /// A directed group reply credits its Bot both during the run and after reloading the transcript.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn bug_group_replies_are_credited_to_the_responding_bot() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     server.seed_chat_model().await?;
     let who = server.account("crew", UserRole::User).await?;
     let mut bots = Vec::new();
@@ -1978,10 +1964,9 @@ async fn bug_group_replies_are_credited_to_the_responding_bot() -> TestResult {
 // ── Routines & memories ─────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn routines_run_now_and_report_history() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     server.seed_chat_model().await?;
     let who = server.account("planner", UserRole::User).await?;
     let outsider = server.account("outsider", UserRole::User).await?;
@@ -2072,10 +2057,9 @@ async fn routines_run_now_and_report_history() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn memory_writes_keep_the_requested_admission_with_user_provenance() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let owner = server.account("memory-owner", UserRole::User).await?;
     let outsider = server.account("memory-outsider", UserRole::User).await?;
 
@@ -2150,10 +2134,9 @@ async fn memory_writes_keep_the_requested_admission_with_user_provenance() -> Te
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn memories_delete_and_restore_within_the_undo_window() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let who = server.account("rememberer", UserRole::User).await?;
     let outsider = server.account("outsider", UserRole::User).await?;
 
@@ -2217,10 +2200,9 @@ async fn memories_delete_and_restore_within_the_undo_window() -> TestResult {
 // ── Administration ──────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_integration_errors_include_provider_status_and_input_limits() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let (provider_id, _) = server.seed_chat_model().await?;
     let test_speech = "/api/v1/admin/speech/test-synthesis";
     let speech =
@@ -2275,10 +2257,9 @@ async fn admin_integration_errors_include_provider_status_and_input_limits() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_providers_models_and_global_order() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let (provider_id, first_model) = server.seed_chat_model().await?;
     let admin = server.admin.clone();
 
@@ -2474,10 +2455,9 @@ async fn admin_providers_models_and_global_order() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_provider_test_persistence_and_unknown_sync_capabilities() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     let (provider_id, existing_model_id) = server.seed_chat_model().await?;
     let admin = server.admin.clone();
 
@@ -2645,10 +2625,9 @@ async fn admin_provider_test_persistence_and_unknown_sync_capabilities() -> Test
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_users_safe_deletion_settings_and_health() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     server.seed_chat_model().await?;
     let admin = server.admin.clone();
 
@@ -2801,10 +2780,9 @@ async fn admin_users_safe_deletion_settings_and_health() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn attachment_only_user_message_persists_across_reload() -> TestResult {
-    let Some(server) = Server::start().await? else {
-        return Ok(());
-    };
+    let server = Server::start().await?;
     server.seed_chat_model().await?;
     let who = server.account("chatter", UserRole::User).await?;
     let thread = server.new_thread(&who).await?;

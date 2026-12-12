@@ -166,10 +166,9 @@ fn assert_header_names(provider: &Value, names: &[&str], inputs: &[&str]) {
 }
 
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_provider_header_edits_merge_and_clear_atomically() -> TestResult {
-    let Some(db) = TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire().await?;
     let fixture = Fixture::start(db, None).await?;
     let original = Uuid::new_v4().to_string();
     let replacement = Uuid::new_v4().to_string();
@@ -274,14 +273,13 @@ async fn admin_provider_header_edits_merge_and_clear_atomically() -> TestResult 
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
 async fn admin_workspace_reset_accepts_only_main_keys() -> TestResult {
     use axum::{Json, routing::get};
     use ochi_workspace::{ADMIN_USER_ID, WorkspaceConfig};
     use tokio::{net::UnixListener, sync::oneshot};
 
-    let Some(db) = TestDb::acquire().await? else {
-        return Ok(());
-    };
+    let db = TestDb::acquire().await?;
     // A private in-process Docker fixture serves inspection only.
     let socket_dir = tempfile::tempdir_in("/tmp")?;
     let socket = socket_dir.path().join("docker.sock");
