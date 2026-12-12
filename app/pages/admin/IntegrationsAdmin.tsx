@@ -12,7 +12,7 @@ import {
   SkeletonRow,
   SwitchControl,
 } from "../../ui";
-import { authedFetch, transport } from "../settings/api";
+import { transport } from "../../lib/state";
 import {
   AsyncView,
   Banner,
@@ -546,7 +546,7 @@ export function SpeechAdmin(props: AdminLayout) {
       form.append("provider_id", value.dictation_provider_id!);
       form.append("model", value.dictation_model);
       form.append("file", file, file.name);
-      const reply = await authedFetch("POST", `${ADMIN_PREFIX}/speech/test-transcription`, { body: form, signal });
+      const reply = await transport.authedFetch("POST", `${ADMIN_PREFIX}/speech/test-transcription`, { body: form, signal });
       const parsed = (await reply.json()) as { text?: string };
       if (!signal.aborted) transcript.set(parsed.text ?? "");
     });
@@ -556,7 +556,7 @@ export function SpeechAdmin(props: AdminLayout) {
     if (!value || !readReady() || !text().trim() || tooLong() || action()) return;
     clearPreview();
     void run("read_aloud", async (signal) => {
-      const reply = await authedFetch("POST", `${ADMIN_PREFIX}/speech/test-synthesis`, {
+      const reply = await transport.authedFetch("POST", `${ADMIN_PREFIX}/speech/test-synthesis`, {
         body: JSON.stringify({
           provider_id: value.read_aloud_provider_id,
           model: value.read_aloud_model,

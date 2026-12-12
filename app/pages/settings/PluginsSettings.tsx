@@ -1,12 +1,12 @@
 import { Text, View, cleanup, signal, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Haptics } from "nsh/mobile";
-import { activeLook } from "../../lib/state";
-import { OchiApiError } from "../../lib/transport";
+import { activeLook, transport } from "../../lib/state";
+import { OchiApiError, enc } from "../../lib/transport";
 import { nativeHairline } from "../../shell/NativeSidebarChrome";
 import { legacyPalette } from "../../theme/looks";
 import { Badge, Button, EmptyState, Icon, IconButton } from "../../ui";
-import { enc, getList, transport, type PluginDto } from "./api";
+import type { PluginDto } from "./api";
 import { AsyncView, Banner, Section, SettingsPresentation, SettingsSwitch, createLoader, errorText, nativeSettings, nativeSettingsText, sectionDividerClass } from "./kit";
 
 const skillCount = (count: number) =>
@@ -18,7 +18,7 @@ const isLocked = (plugin: PluginDto) => Boolean(plugin.locked || plugin.default_
 export function PluginsSettings() {
   const presentation = SettingsPresentation();
   const loader = createLoader((signal) =>
-    getList<PluginDto>("/api/v1/plugins", signal),
+    transport.getList<PluginDto>("/api/v1/plugins", signal),
   );
   const pending = signal<ReadonlySet<string>>(new Set());
   const error = signal<string | null>(null);

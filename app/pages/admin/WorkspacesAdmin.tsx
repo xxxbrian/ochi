@@ -1,7 +1,9 @@
 import { Text, View, signal, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Badge, Button, ConfirmDialog, EmptyState, Icon, InputField, StatusPill } from "../../ui";
-import { enc, transport, type UserAccountDto } from "../settings/api";
+import { transport } from "../../lib/state";
+import { enc } from "../../lib/transport";
+import type { UserAccountDto } from "../settings/api";
 import { AsyncView, Banner, FormDialog, Hint, attempt, notify, poll } from "../settings/kit";
 import type { WorkspaceDto } from "./api";
 import { ADMIN_PREFIX, StatGrid, StatTile, adminList, confirmMatches, type AdminLayout } from "./common";

@@ -2,10 +2,10 @@ import { lstat, mkdir, readdir, unlink, writeFile } from "fs/promises";
 import { AudioPlayer, platform, signal } from "nsh";
 import { t } from "nsh/i18n";
 import { OchiInfo } from "ochi/core";
-import { authedFetch, type SpeechCapabilitiesDto } from "../pages/settings/api";
+import type { SpeechCapabilitiesDto } from "../pages/settings/api";
 import { logFailure } from "./log";
 import { pruneStagedLooseFiles, STAGING_DIR, STAGING_DIRNAME } from "./staging";
-import { sessionUser, serverOrigin } from "./state";
+import { sessionUser, serverOrigin, transport } from "./state";
 
 const SPEECH_TEMP_PREFIX = "speech-";
 const activeSpeechTempFiles = new Set<string>();
@@ -125,7 +125,7 @@ async function defaultSynthesize(
   text: string,
   abortSignal: AbortSignal,
 ): Promise<{ bytes: Uint8Array; contentType: string | null }> {
-  const res = await authedFetch("POST", "/api/v1/speech/synthesize", {
+  const res = await transport.authedFetch("POST", "/api/v1/speech/synthesize", {
     headers: { "Content-Type": "application/json" },
     accept: "audio/mpeg, audio/wav, audio/*",
     body: JSON.stringify({ text, format: "mp3" }),
@@ -139,7 +139,7 @@ async function defaultSynthesize(
 }
 
 async function defaultFetchCapabilities(abortSignal: AbortSignal): Promise<SpeechCapabilities> {
-  const res = await authedFetch("GET", "/api/v1/speech/capabilities", { signal: abortSignal });
+  const res = await transport.authedFetch("GET", "/api/v1/speech/capabilities", { signal: abortSignal });
   return (await res.json()) as SpeechCapabilities;
 }
 

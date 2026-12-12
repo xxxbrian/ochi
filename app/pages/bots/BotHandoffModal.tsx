@@ -2,7 +2,7 @@ import { Scroll, Text, View, effect, signal, untracked, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { BotAvatar, Button, CheckboxControl, OchiSheet, SkeletonRow } from "../../ui";
 import type { BotHandoffDraft } from "../routeTypes";
-import { getList, enc, errorText } from "./api";
+import { enc, errorText, transport } from "./api";
 import { ErrorLine, FormDialog, isCompactWidth } from "./kit";
 
 export interface HandoffMessage {
@@ -91,7 +91,7 @@ export function BotHandoffModal(props: BotHandoffModalProps) {
         return;
       }
       loading.set(true);
-      void getList<HandoffMessage>(
+      void transport.getList<HandoffMessage>(
         `/api/v1/threads/${enc(threadId)}/messages?limit=${RECENT_LIMIT * 2}`,
         controller.signal,
       )

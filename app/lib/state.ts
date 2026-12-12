@@ -114,6 +114,7 @@ export const transport = new OchiTransport({
   getOrigin: () => serverOriginSig(),
   // Requests made inside an effect subscribe to this, so it must stay a memo.
   getLocale: activeLocale,
+  getSession: () => sessionGeneration,
   onUnauthorized: () => {
     clearSession();
     void transport.disconnectRealtime();
@@ -255,6 +256,7 @@ function setPreferenceAccount(id: string | null) {
     const request = new OchiTransport({
       getOrigin: () => origin,
       getLocale: activeLocale,
+      getSession: () => sessionGeneration,
       onUnauthorized: () => {
         if (preferenceAccount?.request !== request) return;
         clearSession();

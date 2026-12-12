@@ -1,6 +1,6 @@
 import { Picker, Text, View, signal, type Signal } from "nsh";
 import { t } from "nsh/i18n";
-import { sessionUser } from "../../lib/state";
+import { sessionUser, transport } from "../../lib/state";
 import {
   Button,
   ConfirmDialog,
@@ -12,7 +12,8 @@ import {
   SelectControl,
   SwitchControl,
 } from "../../ui";
-import { enc, transport, type ArtifactDto, type UserAccountDto } from "../settings/api";
+import { enc } from "../../lib/transport";
+import type { ArtifactDto, UserAccountDto } from "../settings/api";
 import { AsyncView, Banner, FormDialog, Hint, Section, attempt } from "../settings/kit";
 import { ADMIN_PREFIX, AdminItem, adminComponents, adminList } from "./common";
 

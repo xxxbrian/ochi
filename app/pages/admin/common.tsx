@@ -2,7 +2,7 @@ import { Text, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Icon, type IconName } from "../../ui";
-import { getList, transport } from "../settings/api";
+import { transport } from "../../lib/state";
 import { Banner, createLoader, sectionDividerClass, type Loader } from "../settings/kit";
 import type { AdminModelDto, AdminSettingsDto, ProviderDto } from "./api";
 
@@ -24,7 +24,7 @@ export function intFrom(text: string, fallback: number): number {
 }
 
 export function adminList<T>(path: string): Loader<T[]> {
-  return createLoader((signal) => getList<T>(`${ADMIN_PREFIX}${path}`, signal));
+  return createLoader((signal) => transport.getList<T>(`${ADMIN_PREFIX}${path}`, signal));
 }
 
 /** Skills and MCP servers are proxied from the control workspace, which lists them as a bare array. */

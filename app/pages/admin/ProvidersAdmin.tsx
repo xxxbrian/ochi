@@ -13,7 +13,8 @@ import {
   SelectControl,
   SwitchControl,
 } from "../../ui";
-import { enc, transport } from "../settings/api";
+import { transport } from "../../lib/state";
+import { enc } from "../../lib/transport";
 import { AsyncView, Banner, FormDialog, attempt, errorText, notify, settingsMotionReduced } from "../settings/kit";
 import type { ProviderDto, ProviderProtocol, ProviderSyncResult, ProviderTestResult } from "./api";
 import { ADMIN_PREFIX, adminProviders, intFrom, type AdminLayout } from "./common";

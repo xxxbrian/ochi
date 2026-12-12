@@ -24,13 +24,11 @@ import {
   errorText,
   isAbort,
   listRoutineRuns,
-  getList,
   listProjects,
   patchRoutine,
   runRoutineNow,
   saveRoutine,
   toLocalInput,
-  type Page,
   type ProjectRef,
   type RoutineDeliveryMode,
   type RoutineDraft,
@@ -40,6 +38,7 @@ import {
   type RoutineSchedule,
 } from "./api";
 import type { ModelDto, ThreadDto } from "../settings/api";
+import type { Page } from "../../lib/transport";
 import {
   ErrorLine,
   FormDialog,
@@ -242,7 +241,7 @@ export function RoutineEditorDialog(props: RoutineEditorProps) {
       if (!open) return;
       const [projectResult, modelResult] = await Promise.allSettled([
         listProjects(abort),
-        getList<ModelDto>("/api/v1/models", abort),
+        transport.getList<ModelDto>("/api/v1/models", abort),
       ]);
       if (abort.aborted) return;
       if (projectResult.status === "fulfilled") projects.set(projectResult.value);
@@ -268,7 +267,7 @@ export function RoutineEditorDialog(props: RoutineEditorProps) {
       const query = new URLSearchParams({ kind: "direct", limit: "200" });
       if (project) query.set("project_id", project);
       try {
-        const items = await getList<ThreadDto>(`/api/v1/threads?${query}`, abort);
+        const items = await transport.getList<ThreadDto>(`/api/v1/threads?${query}`, abort);
         if (!abort.aborted) threads.set(items);
       } catch (reason) {
         if (!abort.aborted) optionsError.set(errorText(reason));

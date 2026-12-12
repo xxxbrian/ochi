@@ -1,7 +1,7 @@
 import { Scroll, Text, View, cleanup, platform, safeArea, signal, type JSX } from "nsh";
 import { Button as BaseButton, MenuButton, NavPage, NavStack, createNavStack } from "nsh/base";
 import { t } from "nsh/i18n";
-import { activeLocale, activeLook, mainAssistantId, preferences, updateAccountPreferences } from "../lib/state";
+import { activeLocale, activeLook, mainAssistantId, preferences, transport, updateAccountPreferences } from "../lib/state";
 import { logFailure } from "../lib/log";
 import { NativeIconButton, nativeHairline } from "../shell/NativeSidebarChrome";
 import { legacyPalette } from "../theme/looks";
@@ -21,16 +21,13 @@ import {
 import type { AppRoute, PageComponentProps } from "./routeTypes";
 import { NativeSettingsHeader } from "./settings/NativeSettings";
 import {
-  enc,
-  getList,
-  transport,
   type LearnedSkillDto,
   type MemoryDto,
   type MemoryJobDto,
   type MemoryScope,
-  type Page,
   type ProjectDto,
 } from "./settings/api";
+import { enc, type Page } from "../lib/transport";
 import {
   AsyncView,
   Banner,
@@ -134,17 +131,17 @@ export function MemoryPage(
   const memories = createLoader((abort) => {
     const needle = native ? search().trim() : "";
     const url = needle ? `/api/v1/memories?q=${enc(needle)}` : "/api/v1/memories";
-    return getList<MemoryDto>(url, abort);
+    return transport.getList<MemoryDto>(url, abort);
   });
   const refreshSearch = debounced(() => void memories.reload(), 230);
   const changeSearch = (query: string) => {
     search.set(query);
     if (native) refreshSearch();
   };
-  const skills = createLoader((signal) => getList<LearnedSkillDto>("/api/v1/skills/learned", signal));
-  const projects = createLoader((signal) => getList<ProjectDto>("/api/v1/projects", signal));
+  const skills = createLoader((signal) => transport.getList<LearnedSkillDto>("/api/v1/skills/learned", signal));
+  const projects = createLoader((signal) => transport.getList<ProjectDto>("/api/v1/projects", signal));
   const bots = createLoader(async (signal) => {
-    const all = await getList<{ id: string; name: string; kind?: string; archived_at?: string | null }>(
+    const all = await transport.getList<{ id: string; name: string; kind?: string; archived_at?: string | null }>(
       "/api/v1/bots",
       signal,
     );
@@ -201,7 +198,7 @@ export function MemoryPage(
   let hadActiveJobs = false;
   const refreshJobs = async () => {
     try {
-      const next = await getList<MemoryJobDto>("/api/v1/memories/jobs");
+      const next = await transport.getList<MemoryJobDto>("/api/v1/memories/jobs");
       jobs.set(next);
       const active = next.some((job) => job.status === "queued" || job.status === "leased");
       if (hadActiveJobs && !active) void memories.reload();

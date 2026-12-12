@@ -135,10 +135,9 @@ function openSettings(platform: "web" | "ios" | "android", switchesServer = fals
       },
     },
     modules: {
-      websocket: { connect: () => Promise.reject(new Error("offline")) },
       "ochi/core": {
-        "SecureAuth.usesCookies": () => true,
-        "SecureAuth.getToken": () => null,
+        "SecureAuth.usesCookies": true,
+        "SecureAuth.getToken": null,
         "AndroidUpdater.installed": JSON.stringify({ versionName: "1.0.0", versionCode: 10 }),
         "AndroidUpdater.select": true,
       },

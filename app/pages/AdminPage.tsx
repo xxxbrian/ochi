@@ -2,7 +2,7 @@ import { Image, Scroll, Text, View, safeArea, signal, windowSize, type JSX } fro
 import { Button as BaseButton, Tab, Tabs } from "nsh/base";
 import { t } from "nsh/i18n";
 import mark from "../../web/public/favicon-48.png";
-import { sessionUser } from "../lib/state";
+import { sessionUser, transport } from "../lib/state";
 import { Badge, EmptyState, Icon, IconButton, OchiMenu, type IconName } from "../ui";
 import type { UpdateStateDto } from "./admin/api";
 import { ADMIN_PREFIX, type AdminLayout } from "./admin/common";
@@ -13,7 +13,6 @@ import { RunsAdmin, TracesAdmin } from "./admin/TelemetryAdmin";
 import { SystemAdmin } from "./admin/SystemAdmin";
 import { UsersAdmin } from "./admin/UsersAdmin";
 import { WorkspacesAdmin } from "./admin/WorkspacesAdmin";
-import { transport } from "./settings/api";
 import { createLoader, nativeSettings, settingsDensity, settingsMotionReduced } from "./settings/kit";
 import type { AppRoute, PageComponentProps } from "./routeTypes";
 

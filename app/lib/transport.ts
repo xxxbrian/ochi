@@ -36,7 +36,46 @@ export interface StreamActionResult {
 export interface TransportConfig {
   getOrigin: () => string;
   getLocale: () => string;
+  /** Bumped whenever the signed-in account or server origin changes. */
+  getSession?: () => number;
   onUnauthorized?: () => void;
+}
+
+/** The body and headers of one authenticated HTTP request. */
+export interface AuthedRequest {
+  body?: BodyInit | null;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  accept?: string;
+  duplex?: "half";
+}
+
+/** An `/api/v1` list endpoint's cursor page. */
+export interface Page<T> {
+  items: T[];
+  next_cursor?: string | null;
+}
+
+/** The path segment, encoded once. */
+export const enc = encodeURIComponent;
+
+/** Builds a `GET` query string from defined values only. */
+export function query(params: Record<string, string | number | boolean | null | undefined>): string {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+
+function isAbsoluteUrl(value: string): boolean {
+  return value.startsWith("http://") || value.startsWith("https://") || value.startsWith("//");
+}
+
+interface AuthSnapshot {
+  session: number;
+  token: string | null;
 }
 
 function normalizeOrigin(origin: string): string {
@@ -136,7 +175,79 @@ export class OchiTransport {
     return headers;
   }
 
-  /** Performs a JSON HTTP request returning the raw text body (for direct Rust engine ingestion) and parsed value. */
+  /** The credentials a request was built with, so its late 401 belongs to the session that sent it. */
+  private authSnapshot(): AuthSnapshot {
+    return {
+      session: this.cfg.getSession?.() ?? 0,
+      token: SecureAuth.usesCookies() ? null : SecureAuth.getToken(this.origin) || null,
+    };
+  }
+
+  private sessionEnded(snapshot: AuthSnapshot): boolean {
+    if ((this.cfg.getSession?.() ?? 0) !== snapshot.session) return true;
+    return !SecureAuth.usesCookies() && (SecureAuth.getToken(this.origin) || null) !== snapshot.token;
+  }
+
+  /** Resolves a request path, and whether it may carry this account's credentials at all. */
+  private target(pathOrUrl: string): { url: string; sameOrigin: boolean } {
+    if (!isAbsoluteUrl(pathOrUrl)) return { url: this.url(pathOrUrl), sameOrigin: true };
+    const base = this.effectiveOrigin;
+    return {
+      url: pathOrUrl,
+      sameOrigin: base !== "" && OchiInfo.isSameOrigin(pathOrUrl, base),
+    };
+  }
+
+  private async responseError(res: Response): Promise<OchiApiError> {
+    const text = await res.text();
+    let code = "internal_error";
+    let message = res.statusText || `HTTP ${res.status}`;
+    let raw: unknown;
+    try {
+      const parsed = JSON.parse(text) as { code?: string; message?: string; error?: string };
+      raw = parsed;
+      if (parsed.code) code = parsed.code;
+      message =
+        parsed.message ??
+        parsed.error ??
+        OchiInfo.translateError(code, this.cfg.getLocale());
+    } catch {
+      if (text.trim().length > 0 && text.length < 240) {
+        message = text.trim();
+      }
+    }
+    return new OchiApiError({ status: res.status, code, message, raw });
+  }
+
+  /**
+   * One authenticated HTTP request for JSON, uploads/downloads, speech and streamed responses.
+   * Only same-origin requests carry credentials, and only their 401 ends the session that sent
+   * the request: a third-party response or one from a session since replaced is just an error.
+   */
+  async authedFetch(method: string, path: string, init: AuthedRequest = {}): Promise<Response> {
+    const { url, sameOrigin } = this.target(path);
+    const snapshot = sameOrigin ? this.authSnapshot() : null;
+    const res = await fetch(url, {
+      method,
+      headers: sameOrigin
+        ? this.authHeaders({ Accept: init.accept ?? "application/json", ...init.headers })
+        : init.headers,
+      body: init.body ?? undefined,
+      duplex: init.duplex,
+      signal: init.signal,
+      credentials: sameOrigin && SecureAuth.usesCookies() ? "include" : "omit",
+    });
+    if (!res.ok) {
+      const error = await this.responseError(res);
+      if (res.status === 401 && snapshot && !this.sessionEnded(snapshot)) {
+        this.cfg.onUnauthorized?.();
+      }
+      throw error;
+    }
+    return res;
+  }
+
+  /** Performs a JSON HTTP request returning the raw text body (for direct Rust engine ingestion). */
   async requestRaw(
     method: string,
     path: string,
@@ -146,7 +257,7 @@ export class OchiTransport {
       headers?: Record<string, string>;
     },
   ): Promise<{ status: number; text: string }> {
-    const headers = this.authHeaders(options?.headers);
+    const headers: Record<string, string> = { ...options?.headers };
     let bodyInit: BodyInit | undefined;
     if (options?.body !== undefined) {
       if (options.body instanceof FormData || options.body instanceof Uint8Array || typeof options.body === "string") {
@@ -157,39 +268,8 @@ export class OchiTransport {
       }
     }
 
-    const res = await fetch(this.url(path), {
-      method,
-      headers,
-      body: bodyInit,
-      signal: options?.signal,
-      credentials: SecureAuth.usesCookies() ? "include" : "omit",
-    });
-
-    const text = await res.text();
-    if (!res.ok) {
-      if (res.status === 401) {
-        this.cfg.onUnauthorized?.();
-      }
-      let code = "internal_error";
-      let message = res.statusText || `HTTP ${res.status}`;
-      let raw: unknown;
-      try {
-        const parsed = JSON.parse(text) as { code?: string; message?: string; error?: string };
-        raw = parsed;
-        if (parsed.code) code = parsed.code;
-        message =
-          parsed.message ??
-          parsed.error ??
-          OchiInfo.translateError(code, this.cfg.getLocale());
-      } catch {
-        if (text.trim().length > 0 && text.length < 240) {
-          message = text.trim();
-        }
-      }
-      throw new OchiApiError({ status: res.status, code, message, raw });
-    }
-
-    return { status: res.status, text };
+    const res = await this.authedFetch(method, path, { body: bodyInit, headers, signal: options?.signal });
+    return { status: res.status, text: await res.text() };
   }
 
   /** A request whose successful response is a JSON body. */
@@ -213,6 +293,11 @@ export class OchiTransport {
 
   get<T>(path: string, signal?: AbortSignal): Promise<T> {
     return this.requestJson<T>("GET", path, { signal });
+  }
+
+  /** The items of an `/api/v1` list endpoint, which answers with a cursor page. */
+  async getList<T>(path: string, signal?: AbortSignal): Promise<T[]> {
+    return (await this.get<Page<T>>(path, signal)).items;
   }
 
   post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -245,27 +330,9 @@ export class OchiTransport {
     return this.requestJson<T>("POST", path, { body: form, signal });
   }
 
-  /** Downloads a binary artifact payload safely (respecting same-origin auth). */
+  /** Downloads a binary payload with this account's credentials only when it is same-origin. */
   async downloadBytes(pathOrUrl: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; contentType: string }> {
-    const target = pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
-      ? pathOrUrl
-      : this.url(pathOrUrl);
-    const sameOrigin = this.effectiveOrigin
-      ? OchiInfo.isSameOrigin(target, this.effectiveOrigin)
-      : target.startsWith("/") && !target.startsWith("//");
-    const res = await fetch(target, {
-      method: "GET",
-      headers: sameOrigin ? this.authHeaders({ Accept: "*/*" }) : undefined,
-      credentials: sameOrigin && SecureAuth.usesCookies() ? "include" : "omit",
-      signal,
-    });
-    if (!res.ok) {
-      throw new OchiApiError({
-        status: res.status,
-        code: "download_failed",
-        message: `Download failed (${res.status})`,
-      });
-    }
+    const res = await this.authedFetch("GET", pathOrUrl, { accept: "*/*", signal });
     const buf = await res.arrayBuffer();
     return {
       bytes: new Uint8Array(buf),

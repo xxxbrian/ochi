@@ -12,7 +12,8 @@ import {
   SelectControl,
   SwitchControl,
 } from "../../ui";
-import { enc, transport } from "../settings/api";
+import { transport } from "../../lib/state";
+import { enc } from "../../lib/transport";
 import { AsyncView, Banner, FormDialog, Hint, Pad, Section, attempt, errorText } from "../settings/kit";
 import { ADMIN_PREFIX, AdminItem, adminComponents } from "./common";
 

@@ -4,9 +4,9 @@ import { Haptics } from "nsh/mobile";
 import { OchiInfo } from "ochi/core";
 import { setCanvasMode } from "../../lib/displayPreferences";
 import { exportMemoryFile } from "../../lib/exports";
-import { updateUiPreferences, type ClientUiPreferencesDto } from "../../lib/state";
+import { updateUiPreferences, type ClientUiPreferencesDto, transport } from "../../lib/state";
 import { Badge, Button } from "../../ui";
-import { getList, transport, type MemoryDto } from "./api";
+import type { MemoryDto } from "./api";
 import { Banner, Row, Section, SettingsPresentation, attempt, createSavedFeedback, nativeSettings, notify } from "./kit";
 
 export function DataSettings() {
@@ -28,7 +28,7 @@ export function DataSettings() {
   const exportMemories = async () => {
     if (exporting()) return;
     const done = await attempt({ busy: exporting, error: exportError }, () => exportMemoryFile(async () => {
-      const memories = await getList<MemoryDto>("/api/v1/memories?limit=200");
+      const memories = await transport.getList<MemoryDto>("/api/v1/memories?limit=200");
       return JSON.stringify(memories, null, 2);
     }));
     if (!mounted) return;

@@ -5,15 +5,14 @@ import { mainAssistantId, preferences, transport } from "../lib/state";
 import { Button, ConfirmDialog, Icon, IconButton, SkeletonRow, StatusPill, SwitchControl } from "../ui";
 import {
   getRoutineRun,
-  getList,
   listRoutines,
   routineRunExpired,
-  type Page,
   type RoutineDto,
   type RoutineRunDto,
   type RoutineRunSnapshot,
 } from "./bots/api";
 import type { ModelDto } from "./settings/api";
+import type { Page } from "../lib/transport";
 import {
   ErrorLine,
   createLoader,
@@ -43,7 +42,7 @@ export function RoutinesPage(props: PageComponentProps<RoutinesRoute>) {
     return owner ? listRoutines(abort, owner) : [];
   });
   const models = createLoader(async (abort) => {
-    const items = await getList<ModelDto>("/api/v1/models", abort);
+    const items = await transport.getList<ModelDto>("/api/v1/models", abort);
     return items.filter((model) => model.kind === "chat" || !model.kind);
   });
   let owner = mainAssistantId();

@@ -11,7 +11,8 @@ import {
   OchiMenu,
   SwitchControl,
 } from "../../ui";
-import { enc, transport } from "../settings/api";
+import { transport } from "../../lib/state";
+import { enc } from "../../lib/transport";
 import {
   AsyncView,
   Banner,

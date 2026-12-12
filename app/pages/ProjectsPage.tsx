@@ -29,23 +29,21 @@ import {
   type DocumentArtifact,
 } from "../ui";
 import { fileInfo } from "../ui/MediaViewers";
-import { lookMetrics } from "../lib/state";
+import { lookMetrics, transport } from "../lib/state";
 import { artifactDownloadUrl, downloadSameOriginUrl } from "../lib/transfer";
-import { errorText, isCompactWidth, watchRequest } from "./bots/kit";
+import { errorText } from "../lib/async";
+import { isCompactWidth, watchRequest } from "./bots/kit";
 import { ChatPage } from "./ChatPage";
 import { ProjectChats } from "./ProjectChats";
 import type { AppRoute, PageComponentProps } from "./routeTypes";
 import {
-  enc,
-  getList,
-  transport,
   type ArtifactDto,
   type BotAccessDto,
   type BotSummaryDto,
-  type Page,
   type ProjectDetailDto,
   type ProjectDto,
 } from "./settings/api";
+import { enc, type Page } from "../lib/transport";
 import {
   AsyncView,
   Banner,
@@ -239,7 +237,7 @@ function GrantsDialog(props: { target: GrantTarget | null; onClose: () => void }
       loading.set(Boolean(target));
       if (!target) return;
       try {
-        const list = (await getList<BotSummaryDto>("/api/v1/bots", abort)).filter((bot) => !bot.archived_at);
+        const list = (await transport.getList<BotSummaryDto>("/api/v1/bots", abort)).filter((bot) => !bot.archived_at);
         const access = await Promise.all(
           list.map(
             async (bot) =>
@@ -335,7 +333,7 @@ function ProjectDetail(props: { projectId: string } & Navigation) {
     transport.get<ProjectDetailDto>(`/api/v1/projects/${enc(props.projectId)}`, signal),
   );
   const files = createLoader((signal) =>
-    getList<ArtifactDto>(`/api/v1/projects/${enc(props.projectId)}/files`, signal),
+    transport.getList<ArtifactDto>(`/api/v1/projects/${enc(props.projectId)}/files`, signal),
   );
 
   const editing = signal(false);
@@ -820,7 +818,7 @@ function ProjectDetail(props: { projectId: string } & Navigation) {
 // ── Project list ─────────────────────────────────────────────────────────────
 
 function ProjectList(props: Navigation) {
-  const projects = createLoader((signal) => getList<ProjectDto>("/api/v1/projects", signal));
+  const projects = createLoader((signal) => transport.getList<ProjectDto>("/api/v1/projects", signal));
   const creating = signal(false);
 
   return (

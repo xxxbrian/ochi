@@ -3,15 +3,15 @@ import { Button as BaseButton, Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Haptics } from "nsh/mobile";
 import { OchiInfo } from "ochi/core";
-import { activeLook, preferences } from "../../lib/state";
+import { activeLook, preferences, transport } from "../../lib/state";
 import { nativeHairline } from "../../shell/NativeSidebarChrome";
 import { legacyPalette } from "../../theme/looks";
 import { Badge, Button, EmptyState, Icon } from "../../ui";
-import { getList, type ModelDto } from "./api";
+import type { ModelDto } from "./api";
 import { AsyncView, PreferencesError, Section, createLoader, createSavedFeedback, nativeSettings, nativeSettingsText, sectionDividerClass, settingsFontSize, settingsMotionReduced, usePreferenceSave } from "./kit";
 
 export async function availableChatModels(signal: AbortSignal): Promise<ModelDto[]> {
-  return (await getList<ModelDto>("/api/v1/models", signal))
+  return (await transport.getList<ModelDto>("/api/v1/models", signal))
     .filter((model) => (model.kind ?? "chat") === "chat" && model.enabled !== false && model.available !== false);
 }
 

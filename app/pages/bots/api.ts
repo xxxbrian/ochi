@@ -1,20 +1,12 @@
 import { t } from "nsh/i18n";
 import { OchiInfo } from "ochi/core";
+import { errorText, isAbort } from "../../lib/async";
 import { transport } from "../../lib/state";
+import { enc, type Page } from "../../lib/transport";
 
-export { transport };
-import { getList } from "../settings/api";
-
-export { errorText, type Page } from "../settings/api";
-export { getList };
+export { enc, errorText, isAbort, transport, type Page };
 
 /** Contract surface for Bots, Bot groups and routines. Mirrors `crates/ochi-protocol` (`/api/v1`). */
-
-export const enc = encodeURIComponent;
-
-export function isAbort(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || error.message === "Aborted");
-}
 
 // ── Bots & groups ────────────────────────────────────────────────────────────
 
@@ -118,7 +110,7 @@ export function groupMemberIds(group: BotGroupDto): string[] {
 
 /** All Bots of the account (active + archived); archived ones carry `archived_at`. */
 export function listBots(signal?: AbortSignal): Promise<BotDto[]> {
-  return getList<BotDto>("/api/v1/bots?include_archived=1", signal);
+  return transport.getList<BotDto>("/api/v1/bots?include_archived=1", signal);
 }
 
 export function getBot(id: string, signal?: AbortSignal): Promise<BotDto> {
@@ -126,7 +118,7 @@ export function getBot(id: string, signal?: AbortSignal): Promise<BotDto> {
 }
 
 export function listGroups(signal?: AbortSignal): Promise<BotGroupDto[]> {
-  return getList<BotGroupDto>("/api/v1/bot-groups", signal);
+  return transport.getList<BotGroupDto>("/api/v1/bot-groups", signal);
 }
 
 export function getGroup(id: string, signal?: AbortSignal): Promise<BotGroupDto> {
@@ -174,13 +166,13 @@ export function deleteGroup(id: string): Promise<void> {
 
 /** The persisted direct thread that holds a Bot's main chat. */
 export async function findBotThreadId(botId: string, signal?: AbortSignal): Promise<string | null> {
-  const threads = await getList<ThreadRef>("/api/v1/threads?kind=bot_direct&limit=200", signal);
+  const threads = await transport.getList<ThreadRef>("/api/v1/threads?kind=bot_direct&limit=200", signal);
   return threads.find((thread) => thread.assistant_id === botId)?.id ?? null;
 }
 
 /** The persisted group thread that holds a group conversation. */
 export async function findGroupThreadId(groupId: string, signal?: AbortSignal): Promise<string | null> {
-  const threads = await getList<ThreadRef>("/api/v1/threads?kind=bot_group&limit=200", signal);
+  const threads = await transport.getList<ThreadRef>("/api/v1/threads?kind=bot_group&limit=200", signal);
   return threads.find((thread) => thread.id === groupId)?.id ?? null;
 }
 
@@ -208,20 +200,20 @@ export function setBotProjectFile(
 }
 
 export function listPlugins(signal?: AbortSignal): Promise<PluginDto[]> {
-  return getList<PluginDto>("/api/v1/plugins", signal);
+  return transport.getList<PluginDto>("/api/v1/plugins", signal);
 }
 
 export function listProjects(signal?: AbortSignal): Promise<ProjectRef[]> {
-  return getList<ProjectRef>("/api/v1/projects", signal);
+  return transport.getList<ProjectRef>("/api/v1/projects", signal);
 }
 
 export function listProjectFiles(projectId: string, signal?: AbortSignal): Promise<ProjectFileDto[]> {
-  return getList<ProjectFileDto>(`/api/v1/projects/${enc(projectId)}/files`, signal);
+  return transport.getList<ProjectFileDto>(`/api/v1/projects/${enc(projectId)}/files`, signal);
 }
 
 /** A Bot's private memories (`scope === "assistant"`). */
 export async function listBotMemories(botId: string, signal?: AbortSignal): Promise<MemoryDto[]> {
-  const all = await getList<MemoryDto>("/api/v1/memories", signal);
+  const all = await transport.getList<MemoryDto>("/api/v1/memories", signal);
   return all.filter((memory) => memory.scope === "assistant" && memory.assistant_id === botId);
 }
 
@@ -316,7 +308,7 @@ export interface RoutineRunDto {
 
 export function listRoutines(signal?: AbortSignal, assistantId?: string): Promise<RoutineDto[]> {
   const path = assistantId ? `/api/v1/routines?assistant_id=${enc(assistantId)}` : "/api/v1/routines";
-  return getList<RoutineDto>(path, signal);
+  return transport.getList<RoutineDto>(path, signal);
 }
 
 export function saveRoutine(
@@ -401,7 +393,7 @@ export function getRoutineRun(id: string, signal?: AbortSignal): Promise<Routine
 }
 
 export function listRoutineRuns(id: string, signal?: AbortSignal): Promise<RoutineRunDto[]> {
-  return getList<RoutineRunDto>(`/api/v1/routines/${enc(id)}/runs`, signal);
+  return transport.getList<RoutineRunDto>(`/api/v1/routines/${enc(id)}/runs`, signal);
 }
 
 // ── Time zones ───────────────────────────────────────────────────────────────

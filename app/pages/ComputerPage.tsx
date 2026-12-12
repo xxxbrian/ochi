@@ -7,13 +7,13 @@ import { currentWindow, isAvailable as desktopAvailable, type WindowMode } from 
 import { Dialog } from "nsh/base";
 import { t } from "nsh/i18n";
 import { SecureAuth } from "ochi/core";
-import { activeLocale, mainAssistantId } from "../lib/state";
+import { activeLocale, mainAssistantId, transport } from "../lib/state";
 import { logFailure } from "../lib/log";
-import { OchiApiError } from "../lib/transport";
+import { OchiApiError, enc, query } from "../lib/transport";
 import { Button, EmptyState, Icon, IconButton, StatusPill, type BadgeTone } from "../ui";
 import { ResourceQueueCard } from "../ui/ProcessView";
 import type { AppRoute, PageComponentProps } from "./routeTypes";
-import { enc, query, transport, type ComputerStateDto } from "./settings/api";
+import type { ComputerStateDto } from "./settings/api";
 import { errorText, poll } from "./settings/kit";
 import {
   BrowserComputerFrame, computerFrameBridge, configureComputerView, focusComputerKeyboard,

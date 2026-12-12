@@ -2,7 +2,9 @@ import { Text, View, cleanup, effect, signal, untracked } from "nsh";
 import { t } from "nsh/i18n";
 import { OchiInfo } from "ochi/core";
 import { Badge, Button, ConfirmDialog, InputField, SelectControl, StatusPill, SwitchControl } from "../../ui";
-import { errorText, isAbort, transport, type AndroidReleaseDto, type ClientReleasesDto } from "../settings/api";
+import { errorText, isAbort } from "../../lib/async";
+import { transport, activeLocale } from "../../lib/state";
+import type { AndroidReleaseDto, ClientReleasesDto } from "../settings/api";
 import {
   androidReleaseDownloadUrl,
   currentAndroidReleaseScope,
@@ -30,7 +32,6 @@ import {
 import type { AdminSettingsDto, UpdateBuildDto, UpdateStateDto } from "./api";
 import { ADMIN_PREFIX, adminModels, adminProviders, adminSettings, type AdminLayout } from "./common";
 import { OchiApiError } from "../../lib/transport";
-import { activeLocale } from "../../lib/state";
 
 // ── Server health & build ────────────────────────────────────────────────────
 

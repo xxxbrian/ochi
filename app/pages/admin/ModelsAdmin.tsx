@@ -14,7 +14,9 @@ import {
   SwitchControl,
 } from "../../ui";
 import { MediaImage } from "../../ui/MediaSource";
-import { enc, transport, type ArtifactDto, type ModelDto } from "../settings/api";
+import { transport } from "../../lib/state";
+import { enc } from "../../lib/transport";
+import type { ArtifactDto, ModelDto } from "../settings/api";
 import {
   Banner,
   type Loader,

@@ -2,16 +2,13 @@ import {
   Scroll,
   Text,
   View,
-  cleanup,
   effect,
   platform,
   safeArea,
-  signal,
   token,
   untracked,
   windowSize,
   type JSX,
-  type Signal,
   type Tokens,
 } from "nsh";
 import { AlertDialog, Button as BaseButton } from "nsh/base";
@@ -19,10 +16,28 @@ import { t } from "nsh/i18n";
 import { Haptics } from "nsh/mobile";
 import { activeLocale } from "../../lib/state";
 import { NativeIconButton, nativeTextStyle } from "../../shell/NativeSidebarChrome";
-import { Button, Card, Icon, OchiDialog, OchiSheet, sectionDividerClass, toast, type BadgeTone, type IconName } from "../../ui";
-import { errorText, isAbort } from "./api";
+import { Button, Card, Icon, OchiDialog, OchiSheet, sectionDividerClass, type BadgeTone, type IconName } from "../../ui";
+import {
+  attempt,
+  createLoader,
+  errorText,
+  isAbort,
+  notify,
+  notifyError,
+  type BusyState,
+  type Loader,
+} from "../../lib/async";
 
-export { errorText, isAbort };
+export {
+  attempt,
+  createLoader,
+  errorText,
+  isAbort,
+  notify,
+  notifyError,
+  type BusyState,
+  type Loader,
+};
 
 const nativePlatform = platform.os === "ios" || platform.os === "android";
 
@@ -169,55 +184,6 @@ export function botEyeColor(color: string): string {
 
 // ── Async state ──────────────────────────────────────────────────────────────
 
-export interface Loader<T> {
-  data: () => T | null;
-  loading: () => boolean;
-  error: () => string | null;
-  reload: () => Promise<void>;
-  set: (value: T | null) => void;
-}
-
-/**
- * A reloadable resource owned by the calling component. The latest request wins, older ones are
- * aborted, and everything is cancelled when the component goes away.
- */
-export function createLoader<T>(fetcher: (signal: AbortSignal) => Promise<T>): Loader<T> {
-  const data = signal<T | null>(null);
-  const loading = signal(true);
-  const error = signal<string | null>(null);
-  let sequence = 0;
-  let controller: AbortController | null = null;
-
-  const reload = async (): Promise<void> => {
-    const mine = ++sequence;
-    controller?.abort();
-    controller = new AbortController();
-    loading.set(true);
-    error.set(null);
-    try {
-      const value = await fetcher(controller.signal);
-      if (mine === sequence) data.set(value);
-    } catch (reason) {
-      if (mine === sequence && !isAbort(reason)) error.set(errorText(reason));
-    } finally {
-      if (mine === sequence) loading.set(false);
-    }
-  };
-
-  cleanup(() => {
-    sequence += 1;
-    controller?.abort();
-  });
-  void reload();
-  return {
-    data: () => data(),
-    loading: () => loading(),
-    error: () => error(),
-    reload,
-    set: (value) => data.set(value),
-  };
-}
-
 /**
  * Runs `task` whenever `source()` changes, aborting the previous run first. The task starts untracked:
  * the transport reads the server origin and language while building a request, and an effect that
@@ -235,33 +201,6 @@ export function watchRequest<T>(
     });
     return () => controller.abort();
   });
-}
-
-export interface BusyState {
-  busy?: Signal<boolean>;
-  error?: Signal<string | null>;
-}
-
-/** Wraps a mutation: toggles `busy`, records a localized `error`, resolves `undefined` on failure. */
-export async function attempt<T>(state: BusyState, fn: () => Promise<T>): Promise<T | undefined> {
-  state.busy?.set(true);
-  state.error?.set(null);
-  try {
-    return await fn();
-  } catch (reason) {
-    if (!isAbort(reason)) state.error?.set(errorText(reason));
-    return undefined;
-  } finally {
-    state.busy?.set(false);
-  }
-}
-
-export function notify(title: string, tone: "default" | "success" | "warning" | "danger" = "success"): void {
-  toast({ title, tone });
-}
-
-export function notifyError(reason: unknown): void {
-  toast({ title: errorText(reason), tone: "danger", durationMs: 5200 });
 }
 
 // ── Building blocks ──────────────────────────────────────────────────────────

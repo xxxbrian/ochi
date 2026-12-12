@@ -1,6 +1,6 @@
 import { Text, View, signal, windowSize } from "nsh";
 import { t } from "nsh/i18n";
-import { activeLocale, sessionUser } from "../../lib/state";
+import { activeLocale, sessionUser, transport } from "../../lib/state";
 import {
   Badge,
   Button,
@@ -14,7 +14,8 @@ import {
   StatusPill,
   SwitchControl,
 } from "../../ui";
-import { enc, transport, type UserAccountDto } from "../settings/api";
+import { enc } from "../../lib/transport";
+import type { UserAccountDto } from "../settings/api";
 import { AsyncView, Banner, FormDialog, Hint, attempt, notify } from "../settings/kit";
 import { ADMIN_PREFIX, adminList, confirmMatches, type AdminLayout } from "./common";
 

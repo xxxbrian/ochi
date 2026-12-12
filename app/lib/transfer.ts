@@ -4,7 +4,6 @@ import { OchiInfo } from "ochi/core";
 import { logFailure } from "./log";
 import { activeLocale, serverOrigin, sessionUser, transport } from "./state";
 import { OchiApiError } from "./transport";
-import { authedFetch } from "../pages/settings/api";
 
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const ARTIFACT_CONTENT_PATH_RE = /^\/api(?:\/v1)?\/artifacts\/[A-Za-z0-9._-]+\/content$/;
@@ -304,7 +303,7 @@ export async function pickAndroidReleaseFile(): Promise<AndroidReleaseSelection 
  * Uploads an Android APK release with genuine byte progress and abort support.
  * On Web, delegates to the page host (`ochi.apkRelease` `upload`) which uses browser
  * `XMLHttpRequest` + `FormData` against the hardcoded same-origin publish path with cookies.
- * On native runtimes, streams slices via `authedFetch`.
+ * On native runtimes, streams slices via `OchiTransport.authedFetch`.
  */
 export async function uploadAndroidReleaseFile<T>(
   selection: AndroidReleaseSelection,
@@ -386,7 +385,7 @@ export async function uploadAndroidReleaseFile<T>(
   }
 
   const { body, contentType } = multipartStream(selection.file, selection.name, notes, onProgress, signal);
-  const res = await authedFetch("POST", ANDROID_RELEASE_PUBLISH_PATH, {
+  const res = await transport.authedFetch("POST", ANDROID_RELEASE_PUBLISH_PATH, {
     body,
     headers: { "Content-Type": contentType },
     signal,

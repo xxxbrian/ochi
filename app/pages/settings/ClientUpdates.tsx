@@ -3,7 +3,8 @@ import { Progress } from "nsh/base";
 import { t } from "nsh/i18n";
 import { OchiInfo } from "ochi/core";
 import { Button } from "../../ui";
-import { transport, type ClientReleasesDto } from "./api";
+import { transport } from "../../lib/state";
+import type { ClientReleasesDto } from "./api";
 import {
   androidUpdateCatalog, androidUpdateInProgress, androidUpdateStatus, availableAndroidUpdate,
   cancelAndroidUpdate, checkAndroidClientUpdates, clearAndroidUpdate, downloadAndroidUpdate,

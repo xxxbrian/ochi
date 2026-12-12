@@ -1,6 +1,7 @@
 import { effect, lifecycle, platform, signal, untracked } from "nsh";
 import { AndroidUpdater } from "ochi/core";
-import { transport, type AndroidReleaseDto } from "./api";
+import { transport } from "../../lib/state";
+import type { AndroidReleaseDto } from "./api";
 
 export type AndroidUpdateError = "check" | "download" | "integrity" | "package" | "permission" | "install";
 type Installed = { versionName: string; versionCode: number };

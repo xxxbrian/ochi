@@ -1,10 +1,11 @@
 import { Text, View, cleanup, signal } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { t } from "nsh/i18n";
-import { activeLocale } from "../lib/state";
+import { activeLocale, transport } from "../lib/state";
 import { Button, Icon, LoadingDots, SkeletonRow } from "../ui";
 import { ErrorLine, runStatusLabel, watchRequest } from "./bots/kit";
-import { transport, type Page, type ThreadDto } from "./settings/api";
+import type { Page } from "../lib/transport";
+import type { ThreadDto } from "./settings/api";
 
 const liveStatuses = new Set(["queued", "running", "waiting_user", "waiting_resource", "cancelling"]);
 const PAGE_SIZE = 25;

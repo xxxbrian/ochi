@@ -1,7 +1,7 @@
 import { Clipboard, Scroll, Text, View, cleanup, computed, effect, safeArea, signal, token, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Button as BaseButton, Collapsible, Sheet as BaseSheet } from "nsh/base";
-import { activeLocale, sessionUser } from "../../lib/state";
+import { activeLocale, sessionUser, transport } from "../../lib/state";
 import { runStatusLabel, runStatusTone } from "../bots/kit";
 import { OchiInfo } from "ochi/core";
 import {
@@ -21,7 +21,8 @@ import {
   SelectControl,
   type DocumentArtifact,
 } from "../../ui";
-import { enc, query, transport, type ModelDto, type UserAccountDto } from "../settings/api";
+import { enc, query } from "../../lib/transport";
+import type { ModelDto, UserAccountDto } from "../settings/api";
 import {
   AsyncView,
   Banner,
