@@ -10,9 +10,10 @@ use ochi_protocol::api::{CreateRunRequest, RespondToRunRequest, RunSnapshotDto};
 use ochi_protocol::domain::{
     CancelActor, ComputerPermissionAnswer, DecisionOutcome, MessageRole, ModelKind,
     ReasoningControlKind, RunOrigin, RunPhase, RunStatus, TerminalOutcome, ThreadKind, WaitKind,
+    WaitingPrompt,
 };
 use ochi_protocol::i18n::{ErrorCode, Locale};
-use ochi_protocol::ids::{AssistantId, RoundId, RunId, ThreadId, UserId};
+use ochi_protocol::ids::{AssistantId, CheckpointId, RoundId, RunId, ThreadId, UserId};
 use ochi_runtime::handle::{RunHandle, WaitResolution, computer_permission_decision};
 use ochi_runtime::hub::RunHub;
 use ochi_store::Store;
@@ -469,82 +470,8 @@ impl Orchestrator {
             ));
         };
 
-        let (checkpoint_id, answer_str, computer_granted, decision_outcome) = match req {
-            RespondToRunRequest::Question {
-                checkpoint_id,
-                answer,
-            } => (
-                *checkpoint_id,
-                answer.clone(),
-                None,
-                DecisionOutcome::Answered,
-            ),
-            RespondToRunRequest::ComputerPermission {
-                checkpoint_id,
-                choice,
-            } => {
-                let (ans, granted, outcome) = match choice {
-                    ComputerPermissionAnswer::AllowOnce => {
-                        ("allow_once", Some(true), DecisionOutcome::AllowedOnce)
-                    }
-                    ComputerPermissionAnswer::AllowThread => {
-                        ("allow_thread", Some(true), DecisionOutcome::AllowedChat)
-                    }
-                    ComputerPermissionAnswer::Deny => {
-                        ("deny", Some(false), DecisionOutcome::Denied)
-                    }
-                };
-                (*checkpoint_id, ans.to_owned(), granted, outcome)
-            }
-            RespondToRunRequest::Approval {
-                checkpoint_id,
-                approved,
-                ..
-            } => {
-                if *approved {
-                    (
-                        *checkpoint_id,
-                        "approve".to_owned(),
-                        None,
-                        DecisionOutcome::Approved,
-                    )
-                } else {
-                    (
-                        *checkpoint_id,
-                        "deny".to_owned(),
-                        None,
-                        DecisionOutcome::Denied,
-                    )
-                }
-            }
-            RespondToRunRequest::UncertainAck {
-                checkpoint_id,
-                continue_run,
-            } => {
-                if *continue_run {
-                    (
-                        *checkpoint_id,
-                        "verified".to_owned(),
-                        None,
-                        DecisionOutcome::Continued,
-                    )
-                } else {
-                    (
-                        *checkpoint_id,
-                        "stop".to_owned(),
-                        None,
-                        DecisionOutcome::Stopped,
-                    )
-                }
-            }
-        };
-
-        if prompt.checkpoint_id != checkpoint_id {
-            return Err(EngineError::domain(
-                ErrorCode::RunNotWaiting,
-                "checkpoint id does not match active wait",
-            ));
-        }
+        let (checkpoint_id, answer_str, computer_granted, decision_outcome) =
+            settle_wait_response(prompt, req)?;
 
         // Durable parked Bot run (`holds_thread == false`): settle in DB & re-queue.
         if !snapshot.holds_thread {
@@ -585,6 +512,7 @@ impl Orchestrator {
                 answer: Some(answer_str.clone()),
                 outcome: decision_outcome,
                 at: chrono::Utc::now(),
+                action: prompt.action.clone(),
             }
         };
 
@@ -1205,6 +1133,79 @@ fn error_to_terminal(err: &EngineError) -> TerminalOutcome {
     }
 }
 
+fn settle_wait_response(
+    prompt: &WaitingPrompt,
+    req: &RespondToRunRequest,
+) -> EngineResult<(CheckpointId, String, Option<bool>, DecisionOutcome)> {
+    let checkpoint_id = match req {
+        RespondToRunRequest::Question { checkpoint_id, .. }
+        | RespondToRunRequest::ComputerPermission { checkpoint_id, .. }
+        | RespondToRunRequest::Approval { checkpoint_id, .. }
+        | RespondToRunRequest::UncertainAck { checkpoint_id, .. } => *checkpoint_id,
+    };
+    if prompt.checkpoint_id != checkpoint_id {
+        return Err(EngineError::domain(
+            ErrorCode::RunNotWaiting,
+            "checkpoint id does not match active wait",
+        ));
+    }
+
+    let (answer, computer_granted, outcome) = match (prompt.kind, req) {
+        (WaitKind::Question, RespondToRunRequest::Question { answer, .. }) => {
+            (answer.clone(), None, DecisionOutcome::Answered)
+        }
+        (WaitKind::Approval, RespondToRunRequest::Approval { approved, .. }) => {
+            if *approved {
+                ("approve".to_owned(), None, DecisionOutcome::Approved)
+            } else {
+                ("deny".to_owned(), None, DecisionOutcome::Denied)
+            }
+        }
+        (WaitKind::Uncertain, RespondToRunRequest::UncertainAck { continue_run, .. }) => {
+            if *continue_run {
+                ("verified".to_owned(), None, DecisionOutcome::Continued)
+            } else {
+                ("stop".to_owned(), None, DecisionOutcome::Stopped)
+            }
+        }
+        (WaitKind::ComputerPermission, RespondToRunRequest::ComputerPermission { choice, .. }) => {
+            match choice {
+                ComputerPermissionAnswer::AllowOnce => (
+                    "allow_once".to_owned(),
+                    Some(true),
+                    DecisionOutcome::AllowedOnce,
+                ),
+                ComputerPermissionAnswer::AllowThread => (
+                    "allow_thread".to_owned(),
+                    Some(true),
+                    DecisionOutcome::AllowedChat,
+                ),
+                ComputerPermissionAnswer::Deny => {
+                    ("deny".to_owned(), Some(false), DecisionOutcome::Denied)
+                }
+            }
+        }
+        _ => {
+            return Err(EngineError::domain(
+                ErrorCode::InvalidBotDecision,
+                "response does not match the active wait kind",
+            ));
+        }
+    };
+
+    if prompt.kind != WaitKind::Question
+        && !prompt.options.is_empty()
+        && !prompt.options.iter().any(|option| option == &answer)
+    {
+        return Err(EngineError::domain(
+            ErrorCode::InvalidBotDecision,
+            "answer is not one of the offered options",
+        ));
+    }
+
+    Ok((checkpoint_id, answer, computer_granted, outcome))
+}
+
 fn dummy_demo_provider_config() -> ochi_llm::config::ProviderConfig {
     ochi_llm::config::ProviderConfig {
         base_url: "http://127.0.0.1:0".to_owned(),
@@ -1230,5 +1231,74 @@ fn dummy_demo_provider_config() -> ochi_llm::config::ProviderConfig {
         supports_vision: false,
         observe_diagnostic: None,
         trace_sink: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ochi_protocol::domain::{WaitAction, WaitKind, WaitingPrompt};
+    use serde_json::json;
+
+    fn prompt(kind: WaitKind, options: &[&str]) -> WaitingPrompt {
+        WaitingPrompt {
+            checkpoint_id: CheckpointId::new_v7(),
+            kind,
+            question: "Settle this wait".to_owned(),
+            options: options.iter().map(|option| (*option).to_owned()).collect(),
+            renewed: false,
+            expires_at: None,
+            action: Some(WaitAction {
+                tool: "exec".to_owned(),
+                arguments: json!({"command": "ls"}),
+            }),
+        }
+    }
+
+    #[test]
+    fn response_kind_must_match_the_active_wait() -> EngineResult<()> {
+        let approval = prompt(WaitKind::Approval, &["approve", "deny"]);
+        let question = RespondToRunRequest::Question {
+            checkpoint_id: approval.checkpoint_id,
+            answer: "yes".to_owned(),
+        };
+        assert!(settle_wait_response(&approval, &question).is_err());
+
+        let approved = RespondToRunRequest::Approval {
+            checkpoint_id: approval.checkpoint_id,
+            approved: true,
+            note: None,
+        };
+        let settled = settle_wait_response(&approval, &approved)?;
+        assert_eq!(settled.1, "approve");
+        assert_eq!(settled.3, DecisionOutcome::Approved);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_checkpoint_is_rejected() {
+        let uncertain = prompt(WaitKind::Uncertain, &["verified", "stop"]);
+        let stale = RespondToRunRequest::UncertainAck {
+            checkpoint_id: CheckpointId::new_v7(),
+            continue_run: true,
+        };
+        assert!(settle_wait_response(&uncertain, &stale).is_err());
+    }
+
+    #[test]
+    fn computer_permission_choice_maps_to_its_answer() -> EngineResult<()> {
+        let permission = prompt(
+            WaitKind::ComputerPermission,
+            &["allow_once", "allow_thread", "deny"],
+        );
+        let allow = RespondToRunRequest::ComputerPermission {
+            checkpoint_id: permission.checkpoint_id,
+            choice: ComputerPermissionAnswer::AllowThread,
+        };
+        let settled = settle_wait_response(&permission, &allow)?;
+        assert_eq!(settled.1, "allow_thread");
+        assert_eq!(settled.2, Some(true));
+        assert_eq!(settled.3, DecisionOutcome::AllowedChat);
+        Ok(())
     }
 }

@@ -16,13 +16,13 @@ use ochi_client_core::controller::{
     ConversationController, HISTORY_PAGE_SIZE, InstructionReceiptStatus, OwnerKey, PendingRunDto,
 };
 use ochi_client_core::domain_helpers::{
-    AppearanceMode, ClientUiPreferencesPatch, DensityMode, FileKind, LookStyle, MentionCandidate,
-    PlatformSpeechCapabilities, PreferencesQueue, ResolvedDictationSource, append_dictation,
-    apply_mention, bucket_threads, build_reply_target, chronological_group_entries,
-    chunk_speech_markdown, classify_file, context_label, decision_outcome,
-    export_transcript_markdown, file_language, file_type_label, filter_mentions, format_bytes,
-    format_decision_receipt, is_same_origin, mention_query, mention_spans, move_model,
-    needs_date_separator, opens_in_dock, parse_and_localize_approval, parse_csv, parse_peer_reply,
+    AppearanceMode, ApprovalFieldKind, ClientUiPreferencesPatch, DensityMode, FileKind, LookStyle,
+    MentionCandidate, PlatformSpeechCapabilities, PreferencesQueue, ResolvedDictationSource,
+    append_dictation, apply_mention, bucket_threads, build_reply_target,
+    chronological_group_entries, chunk_speech_markdown, classify_file, context_label,
+    decision_outcome, export_transcript_markdown, file_language, file_type_label, filter_mentions,
+    format_bytes, format_decision_receipt, is_same_origin, localize_approval, mention_query,
+    mention_spans, move_model, needs_date_separator, opens_in_dock, parse_csv, parse_peer_reply,
     resolve_chat_model, resolve_dictation_source, run_ended_by_expiry, split_handoff,
     supports_client_model_picker, waiting_action,
 };
@@ -51,7 +51,7 @@ use ochi_protocol::domain::{
     ArtifactDto, DecisionOutcome, DictationMode, ItemBody, ItemState, MessageRole, ModelKind,
     ReasoningControlKind, ReasoningKind, RunDecision, RunItem, RunOrigin, RunPhase, RunStatus,
     SpeechSettings, TerminalOutcome, TextPhase, ThreadKind, TitleSource, TokenUsage,
-    ToolStepOutcome, ToolStepStatus, UserPreferences, WaitKind, WaitingPrompt,
+    ToolStepOutcome, ToolStepStatus, UserPreferences, WaitAction, WaitKind, WaitingPrompt,
 };
 use ochi_protocol::i18n::{ErrorCode, LanguagePreference, Locale};
 use ochi_protocol::ids::{
@@ -1161,10 +1161,14 @@ fn counted_steps_tool_subject_headers_search_sources_and_bot_process_visibility(
             prompt: WaitingPrompt {
                 checkpoint_id: CheckpointId::from_uuid(uuid_n(50)),
                 kind: WaitKind::Approval,
-                question: "bot_manage_routine\n{\"enabled\":true}".to_owned(),
+                question: "Generate image requires your approval before it runs.".to_owned(),
                 options: vec!["approve".to_owned(), "deny".to_owned()],
                 renewed: false,
                 expires_at: None,
+                action: Some(WaitAction {
+                    tool: "generate_image".to_owned(),
+                    arguments: json!({"prompt": "a cat"}),
+                }),
             },
         },
     );
@@ -1653,14 +1657,47 @@ fn speech_chunking_dictation_files_csv_markdown_export_and_mentions() {
     assert!(peer.is_some());
     assert_eq!(peer.as_ref().map(|p| p.status.as_str()), Some("completed"));
 
-    let approval = parse_and_localize_approval(
-        "bot_manage_routine\n{\"recurrence\":\"weekly\",\"weekdays\":[1,5],\"enabled\":true}",
+    let approval = localize_approval(
+        &WaitAction {
+            tool: "memory_save".to_owned(),
+            arguments: json!({"content":"Use Rust","source_excerpt":"Use Rust"}),
+        },
+        Locale::ZhCn,
+    );
+    assert_eq!(approval.fields.len(), 2);
+    assert!(approval.fields.iter().any(|field| field.label == "摘录"));
+
+    let command = "x".repeat(600);
+    let exec = localize_approval(
+        &WaitAction {
+            tool: "exec".to_owned(),
+            arguments: json!({"command": command, "stdout": null, "env": {"A": "B"}}),
+        },
         Locale::En,
     );
-    assert_eq!(approval.fields.len(), 3);
-    assert!(approval.fields.iter().any(|f| f.value == "Mon, Fri"));
+    let field = |key: &str| {
+        exec.fields
+            .iter()
+            .find(|field| field.key == key)
+            .expect("field")
+    };
+    assert_eq!(
+        field("command").value.len(),
+        600,
+        "long arguments stay complete"
+    );
+    assert!(field("command").long);
+    assert_eq!(field("stdout").kind, ApprovalFieldKind::Empty);
+    assert_eq!(field("env").kind, ApprovalFieldKind::Json);
 
-    let action = waiting_action(WaitKind::Approval, "mcp_gmail_send_message\n{}", Locale::En);
+    let action = waiting_action(
+        WaitKind::Approval,
+        Some(&WaitAction {
+            tool: "mcp_gmail_send_message".to_owned(),
+            arguments: json!({}),
+        }),
+        Locale::En,
+    );
     assert_eq!(action.label, "Gmail · Send message");
     assert_eq!(
         decision_outcome(WaitKind::Approval, "approve"),
@@ -1674,6 +1711,10 @@ fn speech_chunking_dictation_files_csv_markdown_export_and_mentions() {
         answer: Some("approve".to_owned()),
         outcome: DecisionOutcome::Approved,
         at: ts(2026, 11, 10, 10, 0, 5),
+        action: Some(WaitAction {
+            tool: "generate_image".to_owned(),
+            arguments: json!({}),
+        }),
     };
     assert_eq!(
         format_decision_receipt(&decision, Locale::En),

@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::Utc;
 use ochi_protocol::domain::{
     CancelActor, DecisionOutcome, EffectState, RunDecision, RunOrigin, RunPhase, TerminalOutcome,
-    WaitKind, WaitingPrompt,
+    WaitAction, WaitKind, WaitingPrompt,
 };
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::{ArtifactId, AssistantId, CheckpointId, RoundId, ThreadId};
@@ -65,7 +65,7 @@ pub const fn bot_wait_expiry(origin: &RunOrigin, background: bool) -> Duration {
 /// dispatch (external side effects or irreversible actions, excluding internal
 /// `bot_message` peer sends).
 pub fn bot_action_requires_approval(tool_name: &str, policy: Option<&ToolExecutionPolicy>) -> bool {
-    if tool_name == "bot_message" || tool_name == "bot_message_send" {
+    if tool_name == "bot_message" {
         return false;
     }
     policy.is_some_and(|p| p.external_send || p.irreversible)
@@ -99,24 +99,34 @@ pub struct BotPrompt {
     pub options: Vec<String>,
     /// Consent asked again because the Bot or the history changed.
     pub renewed: bool,
+    /// Structured action shown by approval and unknown-outcome cards.
+    pub action: Option<WaitAction>,
 }
 
 /// Asks the user to verify an action whose outcome is unknown.
 pub fn uncertain_prompt(tool_name: &str, args: &Value) -> BotPrompt {
+    let mut action = wait_action(tool_name, args);
+    if tool_name == "generate_image"
+        && let Some(fields) = action.arguments.as_object_mut()
+    {
+        fields.retain(|key, value| matches!(key.as_str(), "size" | "quality") && value.is_string());
+    }
     BotPrompt {
         kind: WaitKind::Uncertain,
-        question: format_uncertain_question(tool_name, args),
+        question: format_uncertain_question(tool_name),
         options: vec!["verified".to_owned(), "stop".to_owned()],
         renewed: false,
+        action: Some(action),
     }
 }
 
 fn approval_prompt(call: ToolCall<'_>, renewed: bool) -> BotPrompt {
     BotPrompt {
         kind: WaitKind::Approval,
-        question: format_approval_question(call.name, call.args),
+        question: format_approval_question(call.name),
         options: vec!["approve".to_owned(), "deny".to_owned()],
         renewed,
+        action: Some(wait_action(call.name, call.args)),
     }
 }
 
@@ -133,6 +143,7 @@ pub async fn park_bot_run(
         question,
         options,
         renewed,
+        action,
     }: BotPrompt,
 ) -> EngineResult<()> {
     let store = &ctx.store;
@@ -153,6 +164,7 @@ pub async fn park_bot_run(
         options,
         renewed,
         expires_at: Some(expires_at),
+        action,
     };
     let cp_state = BotCheckpointState {
         checkpoint_id,
@@ -234,7 +246,7 @@ pub async fn prepare_bot_tool_effect(
         resume,
     } = call;
     let store = &ctx.store;
-    if tool_name == "bot_message" || tool_name == "bot_message_send" {
+    if tool_name == "bot_message" {
         return Ok(BotEffectOutcome::ExecuteDirect { retry_safe: false });
     }
     if is_read_only_bot_tool(tool_name, args, policy) {
@@ -429,6 +441,7 @@ pub async fn expire_parked_bot_waits(
                 answer: None,
                 outcome: DecisionOutcome::Expired,
                 at: Utc::now(),
+                action: prompt.action,
             });
         }
 
@@ -645,31 +658,24 @@ pub async fn run_bot_recovery_loop(
     }
 }
 
-fn format_approval_question(tool_name: &str, args: &Value) -> String {
-    let clipped: String = args.to_string().chars().take(512).collect();
-    format!("{tool_name}\n{clipped}")
+fn format_approval_question(tool_name: &str) -> String {
+    format!("{tool_name} requires your approval before it runs.")
 }
 
-fn format_uncertain_question(tool_name: &str, args: &Value) -> String {
-    let image_details;
-    let args = if tool_name == "generate_image" {
-        image_details = Value::Object(
-            ["size", "quality"]
-                .into_iter()
-                .filter_map(|key| {
-                    let value = args.get(key)?.as_str()?.trim();
-                    (!value.is_empty()).then(|| (key.to_owned(), json!(value)))
-                })
-                .collect(),
-        );
-        &image_details
-    } else {
-        args
-    };
-    let clipped: String = args.to_string().chars().take(256).collect();
+fn format_uncertain_question(tool_name: &str) -> String {
     format!(
-        "The previous {tool_name} action was dispatched, but its outcome could not be confirmed:\n{clipped}\nVerify whether it completed, then continue or stop."
+        "The previous {tool_name} action was dispatched, but its outcome could not be confirmed. Verify whether it completed, then continue or stop."
     )
+}
+
+/// Builds the structured, redacted action shown by an approval or
+/// unknown-outcome card. Arguments stay complete so the user can inspect every
+/// value; credential-bearing keys and tokens are replaced before shipping.
+fn wait_action(tool_name: &str, args: &Value) -> WaitAction {
+    WaitAction {
+        tool: tool_name.to_owned(),
+        arguments: ochi_llm::trace::redact_tool_arguments(args),
+    }
 }
 
 fn uncertain_ack_message() -> String {
@@ -732,5 +738,52 @@ mod tests {
             route_bot_group_targets("Status update everyone?", &members, None, None),
             vec![a1, a2, a3]
         );
+    }
+
+    #[test]
+    fn approval_prompt_exposes_complete_redacted_arguments() {
+        let round_id = RoundId::from_raw("round-1");
+        let args = json!({
+            "path": "/tmp/report.csv",
+            "nested": { "api_key": "secret-value", "keep": true },
+            "items": [{ "password": "hunter2" }],
+            "command": "curl -H 'Authorization: Bearer abcdef123456'",
+            "description": "task-1234567890 Bearer ",
+            "content": "a".repeat(1024),
+        });
+        let call = ToolCall {
+            round_id: &round_id,
+            call_id: "call-1",
+            name: "exec",
+            args: &args,
+            policy: None,
+            resume: None,
+        };
+        let prompt = approval_prompt(call, false);
+        let Some(action) = prompt.action else {
+            panic!("approval requires an action")
+        };
+        assert_eq!(action.tool, "exec");
+        assert_eq!(action.arguments["path"], "/tmp/report.csv");
+        assert_eq!(action.arguments["nested"]["api_key"], "[REDACTED]");
+        assert_eq!(action.arguments["nested"]["keep"], true);
+        assert_eq!(action.arguments["items"][0]["password"], "[REDACTED]");
+        assert_eq!(action.arguments["description"], args["description"]);
+        assert_eq!(action.arguments["content"], args["content"]);
+        assert_eq!(
+            action.arguments["command"],
+            "curl -H 'Authorization: Bearer [REDACTED]'"
+        );
+    }
+
+    #[test]
+    fn uncertain_prompt_names_its_tool() {
+        let prompt = uncertain_prompt("web_fetch", &json!({"url": "https://example.com"}));
+        assert_eq!(prompt.kind, WaitKind::Uncertain);
+        assert_eq!(
+            prompt.action.as_ref().map(|action| action.tool.as_str()),
+            Some("web_fetch")
+        );
+        assert!(!prompt.question.contains("https://example.com"));
     }
 }

@@ -380,11 +380,29 @@ describe("bot chat", () => {
   });
 
   test("a parked approval stays answerable and posts the decision to its run", async () => {
-    const prompt = { checkpoint_id: CHECKPOINT, kind: "approval", question: "Send the reminder email?", options: [], renewed: false };
+    const prompt = {
+      checkpoint_id: CHECKPOINT, kind: "approval", question: "Approve this action?",
+      action: { tool: "mcp_gmail_send_message", arguments: { subject: "Reminder email" } },
+      options: ["approve", "deny"], renewed: false,
+    };
     const app = await openPage("chat", { processVisible: false, live: liveRun({ phase: "waiting_user", prompt }) });
-    await app.waitFor("Send the reminder email?");
+    await app.waitFor("Gmail · Send message");
+    await app.waitFor("Reminder email");
     await app.press("Approve");
     await app.waitUntil(() => app.requests().some((r) => r.method === "POST" && r.url.endsWith(`/api/v1/runs/${RUN}/respond`)));
+  });
+
+  test("a free-form question sends the typed reply to its checkpoint", async () => {
+    const prompt = { checkpoint_id: CHECKPOINT, kind: "question", question: "Which colour?" };
+    const app = await openPage("chat", { live: liveRun({ phase: "waiting_user", prompt }) });
+    await app.waitFor("Which colour?");
+    await app.type("label:Enter a reply", "Blue");
+    await app.press("label:Reply");
+    const path = `/api/v1/runs/${RUN}/respond`;
+    await app.waitUntil(() => posted(app, "POST", path).length === 1);
+    expect(JSON.parse(posted(app, "POST", path)[0].body ?? "{}")).toEqual({
+      kind: "question", checkpoint_id: CHECKPOINT, answer: "Blue",
+    });
   });
 
   test("peer and routine origins render as receipts, not as the user's bubbles", async () => {

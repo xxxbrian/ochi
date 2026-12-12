@@ -690,6 +690,7 @@ fn sensitive_trace_key(key: &str) -> bool {
     normalized.contains("authorization")
         || normalized.contains("apikey")
         || normalized.contains("accesskey")
+        || normalized.contains("privatekey")
         || normalized.contains("password")
         || normalized.contains("passwd")
         || normalized.contains("cookie")
@@ -716,6 +717,7 @@ fn binary_json_key(key: &str) -> bool {
 struct TracePatterns {
     credential: Regex,
     bearer: Regex,
+    api_token: Regex,
     data_uri: Regex,
     binary_json: Regex,
     url: Regex,
@@ -725,9 +727,10 @@ fn patterns() -> &'static TracePatterns {
     static PATTERNS: OnceLock<TracePatterns> = OnceLock::new();
     PATTERNS.get_or_init(|| TracePatterns {
         credential: compile_regex(
-            r#"(?i)(\b(?:authorization|proxy-authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|cookie|set-cookie)\b["']?\s*[=:]\s*)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\[REDACTED\]|[^\s,;}\]&"']+)"#,
+            r#"(?i)(\b(?:authorization|proxy-authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|cookie|set-cookie)\b["']?\s*[=:]\s*(?:(?:Bearer|Basic)\s+)?)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\[REDACTED\]|[^\s,;}\]&"']+)"#,
         ),
         bearer: compile_regex(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9_./+~=-]+"),
+        api_token: compile_regex(r"\b(?:sk-|ghp_|github_pat_|xox[bp]-)[A-Za-z0-9_-]{8,}"),
         data_uri: compile_regex(r#"data:[A-Za-z0-9.+/-]+(?:;[^,\s"]*)?;base64,[A-Za-z0-9+/=_-]+"#),
         binary_json: compile_regex(
             r#"(?is)("(?:b64_json|image_base64|image_data|encrypted_content|embedding|image_url)"\s*:\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|\[[^\]]*(?:\]|$))"#,
@@ -743,6 +746,16 @@ fn compile_regex(pattern: &str) -> Regex {
     }
 }
 
+pub fn redact_tool_arguments(args: &serde_json::Value) -> serde_json::Value {
+    let mut clean = args.clone();
+    let mut redactor = TraceRedactor::default();
+    redactor.learn_json_secrets(args);
+    redactor.sort_secrets();
+    redactor.redact_json_value(&mut clean);
+    clean
+}
+
+#[derive(Default)]
 struct TraceRedactor {
     secrets: Vec<String>,
     changed: bool,
@@ -892,6 +905,10 @@ impl TraceRedactor {
         value = pats
             .bearer
             .replace_all(&value, "${1} [REDACTED]")
+            .into_owned();
+        value = pats
+            .api_token
+            .replace_all(&value, "[REDACTED]")
             .into_owned();
         value = pats
             .data_uri

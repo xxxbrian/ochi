@@ -7,7 +7,7 @@
 //! decision receipts, attachments vs. live artifacts, and preferences.
 
 use chrono::{DateTime, Utc};
-use ochi_protocol::api::{BotRunHeadDto, MessageDto, ThreadDto};
+use ochi_protocol::api::{MessageDto, ThreadDto};
 use ochi_protocol::domain::{
     ArtifactDto, DecisionOutcome, MessageRole, RunDecision, RunOrigin, RunStatus, ThreadKind,
     ToolStepOutcome, WaitKind, WaitingPrompt,
@@ -20,7 +20,7 @@ use crate::controller::{ConversationController, InstructionStoreState, PendingRu
 use crate::domain_helpers::{
     ApprovalRequest, ClientUiPreferences, FileKind, SessionBucket, SessionBucketKey,
     bucket_threads, classify_file, file_type_label, format_bytes, format_decision_receipt,
-    opens_in_dock, parse_and_localize_approval, supports_client_model_picker,
+    localize_approval, opens_in_dock, supports_client_model_picker,
 };
 use crate::presentation::{
     BlockRole, ComputerQueueProgress, HeaderModel, ProcessEntry, ProcessEntryBody, ProcessRow,
@@ -80,8 +80,14 @@ pub struct WaitingCardView {
 
 impl WaitingCardView {
     pub fn from_prompt(prompt: &WaitingPrompt, locale: Locale) -> Self {
-        let approval = matches!(prompt.kind, WaitKind::Approval | WaitKind::Uncertain)
-            .then(|| parse_and_localize_approval(&prompt.question, locale));
+        let approval = if matches!(prompt.kind, WaitKind::Approval | WaitKind::Uncertain) {
+            prompt
+                .action
+                .as_ref()
+                .map(|action| localize_approval(action, locale))
+        } else {
+            None
+        };
         Self {
             checkpoint_id: prompt.checkpoint_id.to_string(),
             kind: prompt.kind,
@@ -327,6 +333,12 @@ pub struct MessageView {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BotWaitView {
+    pub run_id: RunId,
+    pub card: WaitingCardView,
+}
+
 /// Complete serializable snapshot of one conversation for the TSX shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConversationViewModel {
@@ -354,7 +366,7 @@ pub struct ConversationViewModel {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_runs: Vec<PendingRunDto>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub bot_runs: Vec<BotRunHeadDto>,
+    pub bot_waits: Vec<BotWaitView>,
     pub instructions: InstructionStoreState,
 }
 
@@ -378,11 +390,29 @@ pub fn export_conversation_view(
         locale,
     };
 
-    let messages = visible
+    let messages: Vec<_> = visible
         .iter()
         .map(|msg| {
             let is_assistant = msg.role == MessageRole::Assistant;
             build_message_view(msg, if is_assistant { live_run } else { None }, view)
+        })
+        .collect();
+
+    let bot_waits = controller
+        .bot_runs()
+        .iter()
+        .filter_map(|run| {
+            let prompt = run.waiting_prompt.as_ref()?;
+            if messages
+                .iter()
+                .any(|message| message.run_id == Some(run.run_id) && message.waiting_card.is_some())
+            {
+                return None;
+            }
+            Some(BotWaitView {
+                run_id: run.run_id,
+                card: WaitingCardView::from_prompt(prompt, locale),
+            })
         })
         .collect();
 
@@ -405,7 +435,7 @@ pub fn export_conversation_view(
         error: controller.error().map(str::to_owned),
         messages,
         pending_runs: controller.pending_runs().to_vec(),
-        bot_runs: controller.bot_runs().to_vec(),
+        bot_waits,
         instructions: controller.instructions().state().clone(),
     }
 }

@@ -238,6 +238,14 @@ pub enum WaitKind {
     Uncertain,
 }
 
+/// Structured tool action an approval or unknown-outcome wait concerns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitAction {
+    pub tool: String,
+    /// Complete arguments with credential-bearing values already redacted.
+    pub arguments: Value,
+}
+
 /// Interactive prompt displayed when a run is parked waiting for human input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingPrompt {
@@ -250,6 +258,8 @@ pub struct WaitingPrompt {
     pub renewed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<WaitAction>,
 }
 
 /// How a settled Bot wait ended, as recorded authoritatively by the server.
@@ -278,6 +288,8 @@ pub struct RunDecision {
     pub answer: Option<String>,
     pub outcome: DecisionOutcome,
     pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<WaitAction>,
 }
 
 /// Terminal outcome of a finished run.

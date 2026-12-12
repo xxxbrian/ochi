@@ -721,6 +721,7 @@ impl Store {
             answer: Some(answer.to_owned()),
             outcome,
             at: Utc::now(),
+            action: prompt.action,
         });
 
         if outcome == DecisionOutcome::Stopped {

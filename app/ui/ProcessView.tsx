@@ -22,7 +22,7 @@ import { isNativeMobile } from "../lib/displayPreferences";
 import { lookMetrics } from "../lib/state";
 import { toolTileTokens } from "../theme/looks";
 import { Icon, type IconName } from "./Icon";
-import { Badge, Button, Card, SkeletonRow } from "./primitives";
+import { Badge, Button, Card, InputField, SkeletonRow } from "./primitives";
 
 // ── Shared View-Model Types (mirroring crates/ochi-client-core/src/view_model.rs) ──
 
@@ -79,7 +79,7 @@ export type ProcessItemView =
       screenshot_artifact_id?: string;
       arguments?: unknown;
       output?: string;
-      outcome?: "success" | "failure" | "not_executed";
+      outcome?: "success" | "failure" | "needs_user" | "not_executed";
     };
 
 export type ProcessRowView =
@@ -101,13 +101,12 @@ export interface ApprovalFieldView {
   key: string;
   label: string;
   value: string;
-  kind: "text" | "code" | "bool" | "list";
+  kind: "text" | "json" | "empty";
   long: boolean;
 }
 
 export interface ApprovalRequestView {
   tool: string;
-  service?: string;
   action: string;
   fields: ApprovalFieldView[];
   raw: string;
@@ -1312,13 +1311,75 @@ export interface WaitingCardProps {
   class?: string;
 }
 
+function waitingOptionLabel(option: string): string {
+  switch (option) {
+    case "approve":
+      return t("bots.approve");
+    case "deny":
+      return t("bots.deny");
+    case "verified":
+      return t("bots.checkedContinue");
+    case "stop":
+      return t("common.stop");
+    case "allow_once":
+      return t("bots.allowOnce");
+    case "allow_thread":
+      return t("bots.alwaysAllowChat");
+    default:
+      return option;
+  }
+}
+
+function ApprovalFieldRow(props: { field: ApprovalFieldView }) {
+  const expanded = signal(false);
+  return (
+    <View class="gap-0.5">
+      <If when={props.field.label.length > 0}>
+        <Text class="text-[11px] font-medium text-muted-foreground">{props.field.label}</Text>
+      </If>
+      <Text
+        class={`text-xs text-foreground ${props.field.kind === "json" ? "font-mono" : ""}`}
+        style={{ numberOfLines: props.field.long && !expanded() ? 3 : undefined }}
+      >
+        {props.field.kind === "empty" ? "—" : props.field.value}
+      </Text>
+      <If when={props.field.long}>
+        <BaseButton
+          onPress={() => expanded.update((value) => !value)}
+          class="flex-row items-center gap-1 self-start"
+        >
+          <Icon name={expanded() ? "chevron-up" : "chevron-down"} size={12} tone="muted" />
+          <Text class="text-[11px] text-muted-foreground">
+            {t(expanded() ? "bots.showLess" : "bots.showAll")}
+          </Text>
+        </BaseButton>
+      </If>
+    </View>
+  );
+}
+
 /**
  * Humanized WaitingCard for approval / question / uncertain-outcome / computer permission.
  * Keeps raw JSON arguments behind a disclosure.
  */
 export function WaitingCard(props: WaitingCardProps) {
   const showRaw = signal(false);
+  const reply = signal("");
+  effect(() => {
+    const checkpoint = props.card.checkpoint_id;
+    if (!checkpoint) return;
+    reply.set("");
+    showRaw.set(false);
+  });
   const approval = () => props.card.approval;
+  const badge = () => {
+    switch (props.card.kind) {
+      case "approval": return t("bots.needsApproval");
+      case "uncertain": return t("bots.checkAction");
+      case "computer_permission": return t("bots.needsComputer");
+      case "question": return t("bots.waitingAnswer");
+    }
+  };
 
   return (
     <Card
@@ -1330,27 +1391,20 @@ export function WaitingCard(props: WaitingCardProps) {
         <ToolTile family="ask" state="waiting" size={24} />
         <View class="flex-1 min-w-0">
           <Text class="text-[13px] font-medium text-foreground">
-            {approval()
-              ? approval()?.service
-                ? `${approval()?.service} · ${approval()?.action}`
-                : approval()?.action ?? props.card.question
-              : props.card.question}
+            {approval()?.action ?? props.card.question}
           </Text>
         </View>
-        <Badge label={props.card.kind.replace("_", " ")} tone="warning" />
+        <Badge label={badge()} tone="warning" />
       </View>
+
+      <If when={props.card.kind === "uncertain"}>
+        <Text class="text-xs text-muted-foreground">{t("bots.unknown")}</Text>
+      </If>
 
       <If when={(approval()?.fields?.length ?? 0) > 0}>
         <View class="rounded-(--radius-sm) bg-sunken border border-border p-2.5 gap-1.5">
           {(approval()?.fields ?? []).map((f) => (
-            <View class="gap-0.5">
-              <If when={f.label.length > 0}>
-                <Text class="text-[11px] font-medium text-muted-foreground">{f.label}</Text>
-              </If>
-              <Text class={`text-xs text-foreground ${f.kind === "code" ? "font-mono" : ""}`}>
-                {f.value}
-              </Text>
-            </View>
+            <ApprovalFieldRow field={f} />
           ))}
         </View>
       </If>
@@ -1369,62 +1423,40 @@ export function WaitingCard(props: WaitingCardProps) {
             class="flex-row items-center gap-1 self-start"
           >
             <Icon name={showRaw() ? "chevron-up" : "chevron-down"} size={12} tone="muted" />
-            <Text class="text-[11px] text-muted-foreground">{t("admin.details")}</Text>
+            <Text class="text-[11px] text-muted-foreground">{t("bots.showRaw")}</Text>
           </BaseButton>
         </Collapsible>
       </If>
 
       <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
-        <If
-          when={(props.card.options?.length ?? 0) > 0}
-          else={
-            props.card.kind === "uncertain" ? (
-              <>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  label={t("bots.checkedContinue")}
-                  loading={props.submitting}
-                  onPress={() => props.onRespond("continue")}
-                />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  label={t("common.stop")}
-                  disabled={props.submitting}
-                  onPress={() => props.onRespond("stop")}
-                />
-              </>
-            ) : (
-              <>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  label={t("bots.approve")}
-                  loading={props.submitting}
-                  onPress={() => props.onRespond("approve")}
-                />
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  label={t("bots.deny")}
-                  disabled={props.submitting}
-                  onPress={() => props.onRespond("deny")}
-                />
-              </>
-            )
-          }
-        >
-          {(props.card.options ?? []).map((opt, idx) => (
+        {(props.card.options ?? []).map((opt, idx) => (
+          <Button
+            size="sm"
+            variant={idx === 0 ? "primary" : "secondary"}
+            label={props.card.kind === "question" ? opt : waitingOptionLabel(opt)}
+            loading={props.submitting && idx === 0}
+            disabled={props.submitting}
+            onPress={() => props.onRespond(opt)}
+          />
+        ))}
+        <If when={props.card.kind === "question" && !props.card.options?.length}>
+          <View class="flex-row items-center flex-1 gap-2">
+            <InputField
+              class="flex-1"
+              accessibilityLabel={t("chat.waiting.placeholder")}
+              placeholder={t("chat.waiting.placeholder")}
+              value={reply()}
+              onChange={({ value }) => reply.set(value)}
+            />
             <Button
               size="sm"
-              variant={idx === 0 ? "primary" : "secondary"}
-              label={opt}
-              loading={props.submitting && idx === 0}
-              disabled={props.submitting}
-              onPress={() => props.onRespond(opt)}
+              variant="primary"
+              label={t("chat.waiting.reply")}
+              loading={props.submitting}
+              disabled={!reply().trim() || props.submitting}
+              onPress={() => props.onRespond(reply().trim())}
             />
-          ))}
+          </View>
         </If>
       </View>
     </Card>

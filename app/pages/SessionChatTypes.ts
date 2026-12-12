@@ -65,19 +65,6 @@ export interface PendingRunDto {
   created_at: string;
 }
 
-export interface BotRunHeadDto {
-  run_id: string;
-  status: string;
-  waiting_prompt?: {
-    checkpoint_id: string;
-    kind: WaitingCardView["kind"];
-    question: string;
-    options?: string[];
-    renewed?: boolean;
-    expires_at?: string;
-  } | null;
-}
-
 export interface ConversationViewModelDto {
   owner_key: string;
   thread_id?: string | null;
@@ -97,7 +84,7 @@ export interface ConversationViewModelDto {
   error?: string | null;
   messages: MessageViewDto[];
   pending_runs?: PendingRunDto[];
-  bot_runs?: BotRunHeadDto[];
+  bot_waits?: { run_id: string; card: WaitingCardView }[];
   instructions: {
     items: {
       dto: {

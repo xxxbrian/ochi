@@ -209,8 +209,6 @@ pub enum ClientCopyKey {
     ReasoningLevelMax,
 
     // Bot actions, decisions & approval field labels
-    BotActionManageRoutine,
-    BotActionProfile,
     BotActionMessageBot,
     BotActionSaveMemory,
     BotActionService,
@@ -225,26 +223,10 @@ pub enum ClientCopyKey {
     BotAnswered,
     BotExpired,
     BotRoutineHeader,
-    CommonName,
-    BotInstruction,
-    BotInstructions,
-    BotDescription,
-    BotActive,
-    BotRoutineMode,
-    BotRoutineAlongside,
-    BotRoutineQueued,
-    BotFieldBot,
-    BotFieldId,
-    BotFieldVersion,
-    BotFieldWeekdays,
-    BotFieldOnceAt,
-    BotFieldArchived,
     BotFieldMessage,
     BotFieldAttachments,
     BotFieldNote,
     BotFieldQuote,
-    BotYes,
-    BotNo,
 }
 
 const fn pick(
@@ -705,8 +687,6 @@ pub fn copy_template(locale: Locale, key: ClientCopyKey) -> &'static str {
         K::ReasoningLevelXhigh => pick(locale, "Extra high", "极高", "極高"),
         K::ReasoningLevelMax => pick(locale, "Maximum", "最高", "最高"),
 
-        K::BotActionManageRoutine => pick(locale, "change a routine", "修改例程", "修改例程"),
-        K::BotActionProfile => pick(locale, "update profile", "更新资料", "更新資料"),
         K::BotActionMessageBot => pick(
             locale,
             "message another Bot",
@@ -757,26 +737,10 @@ pub fn copy_template(locale: Locale, key: ClientCopyKey) -> &'static str {
             "例程 · {name} · {time}",
         ),
 
-        K::CommonName => pick(locale, "Name", "名称", "名稱"),
-        K::BotInstruction => pick(locale, "Instruction", "指令", "指令"),
-        K::BotInstructions => pick(locale, "Instructions", "指令", "指令"),
-        K::BotDescription => pick(locale, "Description", "描述", "描述"),
-        K::BotActive => pick(locale, "Active", "启用", "啟用"),
-        K::BotRoutineMode => pick(locale, "Delivery", "运行方式", "執行方式"),
-        K::BotRoutineAlongside => pick(locale, "Alongside chat", "后台运行", "背景執行"),
-        K::BotRoutineQueued => pick(locale, "In chat queue", "在对话中排队", "在對話中排隊"),
-        K::BotFieldBot => pick(locale, "Bot", "Bot", "Bot"),
-        K::BotFieldId => pick(locale, "ID", "ID", "ID"),
-        K::BotFieldVersion => pick(locale, "Version", "版本", "版本"),
-        K::BotFieldWeekdays => pick(locale, "Weekdays", "星期", "星期"),
-        K::BotFieldOnceAt => pick(locale, "Run at", "运行时间", "執行時間"),
-        K::BotFieldArchived => pick(locale, "Archived", "已归档", "已封存"),
         K::BotFieldMessage => pick(locale, "Message", "消息", "訊息"),
         K::BotFieldAttachments => pick(locale, "Attachments", "附件", "附件"),
         K::BotFieldNote => pick(locale, "Note", "内容", "內容"),
         K::BotFieldQuote => pick(locale, "Excerpt", "摘录", "摘錄"),
-        K::BotYes => pick(locale, "Yes", "是", "是"),
-        K::BotNo => pick(locale, "No", "否", "否"),
     }
 }
 
@@ -847,32 +811,4 @@ pub fn format_process_elapsed(milliseconds: u64, locale: Locale) -> String {
         ClientCopyKey::DurationHoursMinutes,
         &[("hours", &hours), ("minutes", &mins)],
     )
-}
-
-/// Localized short weekday name for ISO weekday `1` (Mon) ..= `7` (Sun).
-pub const fn iso_weekday_short(day: u8, locale: Locale) -> Option<&'static str> {
-    match (locale, day) {
-        (Locale::En, 1) => Some("Mon"),
-        (Locale::En, 2) => Some("Tue"),
-        (Locale::En, 3) => Some("Wed"),
-        (Locale::En, 4) => Some("Thu"),
-        (Locale::En, 5) => Some("Fri"),
-        (Locale::En, 6) => Some("Sat"),
-        (Locale::En, 7) => Some("Sun"),
-        (Locale::ZhCn, 1) => Some("周一"),
-        (Locale::ZhCn, 2) => Some("周二"),
-        (Locale::ZhCn, 3) => Some("周三"),
-        (Locale::ZhCn, 4) => Some("周四"),
-        (Locale::ZhCn, 5) => Some("周五"),
-        (Locale::ZhCn, 6) => Some("周六"),
-        (Locale::ZhCn, 7) => Some("周日"),
-        (Locale::ZhTw, 1) => Some("週一"),
-        (Locale::ZhTw, 2) => Some("週二"),
-        (Locale::ZhTw, 3) => Some("週三"),
-        (Locale::ZhTw, 4) => Some("週四"),
-        (Locale::ZhTw, 5) => Some("週五"),
-        (Locale::ZhTw, 6) => Some("週六"),
-        (Locale::ZhTw, 7) => Some("週日"),
-        _ => None,
-    }
 }

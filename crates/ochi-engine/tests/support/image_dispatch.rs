@@ -426,14 +426,17 @@ async fn bot_image_waits_for_approval_and_reuses_confirmed_delivery_on_resume() 
         .set_image_response(json!({"data": [{"b64_json": PNG}]}));
     let run = h.submit(rig.thread, "Make two bowl images.").await?.run_id;
     let first = bot_wait(h, run, WaitKind::Approval).await?;
-    assert!(first.question.contains("A clay bowl"));
+    let action = first.action.as_ref().ok_or("missing image approval")?;
+    assert_eq!(action.tool, "generate_image");
+    assert_eq!(action.arguments["prompt"], "A clay bowl");
     assert!(h.mock()?.image_requests().is_empty());
     assert!(h.store().list_run_effects(run).await?.is_empty());
     approve_image(h, run, &first).await?;
 
     let second = bot_wait(h, run, WaitKind::Approval).await?;
     assert_ne!(first.checkpoint_id, second.checkpoint_id);
-    assert!(second.question.contains("A glass bowl"));
+    let action = second.action.as_ref().ok_or("missing second approval")?;
+    assert_eq!(action.arguments["prompt"], "A glass bowl");
     let effects = h.store().list_run_effects(run).await?;
     let [effect] = effects.as_slice() else {
         return Err("expected one image effect".into());
@@ -559,8 +562,9 @@ async fn bot_parks_and_blocks_repeated_image_requests_when_billing_is_uncertain(
         approve_image(h, run, &approval).await?;
         let uncertain = bot_wait(h, run, WaitKind::Uncertain).await?;
         assert_eq!(uncertain.options, ["verified", "stop"]);
-        assert!(uncertain.question.contains("generate_image"));
-        assert!(uncertain.question.contains("low"));
+        let action = uncertain.action.as_ref().ok_or("missing image details")?;
+        assert_eq!(action.tool, "generate_image");
+        assert_eq!(action.arguments, json!({"quality": "low"}));
         assert!(!uncertain.question.contains("private clay bowl"));
         assert_eq!(h.mock()?.image_requests().len(), idx + 1);
         let effects = h.store().list_run_effects(run).await?;

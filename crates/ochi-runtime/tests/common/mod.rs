@@ -76,6 +76,7 @@ pub fn prompt(kind: WaitKind) -> WaitingPrompt {
         options: vec!["allow_once".to_owned(), "deny".to_owned()],
         renewed: false,
         expires_at: None,
+        action: None,
     }
 }
 

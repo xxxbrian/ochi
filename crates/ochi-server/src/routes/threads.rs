@@ -53,7 +53,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/runs/{id}", get(get_run))
         .route("/api/v1/runs/{id}/events", get(stream_run_events))
         .route("/api/v1/runs/{id}/cancel", post(cancel_run))
-        .route("/api/v1/runs/{id}/resume", post(resume_run))
         .route("/api/v1/runs/{id}/respond", post(resume_run))
         .route("/api/v1/runs/{id}/instructions", post(create_instruction))
         .route("/api/v1/runs/{id}/diagnostics", get(list_run_diagnostics))

@@ -713,6 +713,7 @@ async fn exec_request_user_input(
             question: question.to_owned(),
             options,
             renewed: false,
+            action: None,
         };
         park_bot_run(ctx, permit, call, prompt).await?;
         return Err(EngineError::RunParked);
@@ -725,6 +726,7 @@ async fn exec_request_user_input(
         options,
         renewed: false,
         expires_at: None,
+        action: None,
     };
 
     let store = ctx.store.clone();
@@ -800,6 +802,7 @@ async fn exec_request_computer_permission(
         ],
         renewed: false,
         expires_at: None,
+        action: None,
     };
 
     let store = ctx.store.clone();

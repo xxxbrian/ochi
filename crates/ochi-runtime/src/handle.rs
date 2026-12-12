@@ -838,5 +838,6 @@ pub fn computer_permission_decision(
         answer: Some(answer.to_owned()),
         outcome,
         at: Utc::now(),
+        action: prompt.action.clone(),
     }
 }

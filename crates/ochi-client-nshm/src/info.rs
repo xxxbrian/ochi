@@ -254,6 +254,17 @@ impl OchiInfo {
         context_label(js_u64(tokens))
     }
 
+    /// Projects a routine's waiting prompt with the same labels and fields as a conversation.
+    pub fn waiting_card(prompt_json: String, locale: Option<String>) -> Result<String, JsError> {
+        let prompt = from_json("waiting prompt", &prompt_json)?;
+        Ok(to_json(
+            &ochi_client_core::view_model::WaitingCardView::from_prompt(
+                &prompt,
+                parse_locale(locale),
+            ),
+        ))
+    }
+
     /// Returns the next firing instant or a schedule validation error code.
     pub fn preview_next_routine_run(schedule_json: String) -> RoutinePreview {
         match serde_json::from_str::<RoutineSchedule>(&schedule_json)

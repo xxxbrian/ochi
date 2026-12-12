@@ -686,7 +686,7 @@ export function ChatPage(props: ChatPageProps) {
 
     waitingSubmittingId.set(card.checkpoint_id);
     await session.command(
-      () => transport.requestRaw("POST", `/api/v1/runs/${runId}/resume`, { body: waitResponseBody(card, answer) }),
+      () => transport.requestRaw("POST", `/api/v1/runs/${runId}/respond`, { body: waitResponseBody(card, answer) }),
       (guard, text) => engine.finishRunCommand(guard, text),
       () => toast({ title: t("error.action"), tone: "danger" }),
     );

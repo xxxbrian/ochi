@@ -148,6 +148,7 @@ fn waiting_prompt(question: &str) -> WaitingPrompt {
         options: vec!["yes".to_owned(), "no".to_owned()],
         renewed: false,
         expires_at: None,
+        action: None,
     }
 }
 

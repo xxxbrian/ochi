@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ochi_protocol::api::{MessageDto, ModelDto, ThreadDto, UpdatePreferencesRequest};
 use ochi_protocol::domain::{
     ArtifactDto, DecisionOutcome, DictationMode, MessageRole, ModelKind, RunDecision, RunStatus,
-    SpeechSettings, ThreadKind, UserPreferences, WaitKind,
+    SpeechSettings, ThreadKind, UserPreferences, WaitAction, WaitKind,
 };
 use ochi_protocol::i18n::{LanguagePreference, Locale};
 use ochi_protocol::ids::{AssistantId, ModelId, UserId};
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::copy::{ClientCopyKey, format_copy, iso_weekday_short};
+use crate::copy::{ClientCopyKey, format_copy};
 use crate::presentation::tool_label_key;
 
 // ── 1. Calendar-Day Session Bucketing ─────────────────────────────────────────
@@ -1524,8 +1524,6 @@ pub struct ApprovalField {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalRequest {
     pub tool: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service: Option<String>,
     pub action: String,
     pub fields: Vec<ApprovalField>,
     pub raw: String,
@@ -1624,70 +1622,42 @@ fn is_long_field(value: &str) -> bool {
     value.chars().count() > 160 || value.lines().count() > 3
 }
 
-/// Parses an approval / uncertain-outcome waiting prompt question into structured fields
-/// and localizes Ochi's own Bot tool argument labels & typed values.
-pub fn parse_and_localize_approval(question: &str, locale: Locale) -> ApprovalRequest {
-    let (tool_line, remainder) = match question.find('\n') {
-        Some(idx) => (
-            question[..idx].trim_end_matches('\r').trim(),
-            question[idx + 1..].trim(),
-        ),
-        None => (question.trim_end_matches('\r').trim(), ""),
+/// Builds the localized approval / unknown-outcome card from the server's
+/// structured action. Argument labels and typed values follow Ochi's own Bot
+/// tools; the raw JSON stays available behind a disclosure.
+pub fn localize_approval(action: &WaitAction, locale: Locale) -> ApprovalRequest {
+    let tool = action.tool.as_str();
+    let has_arguments = !(action.arguments.is_null()
+        || action
+            .arguments
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty));
+    let raw = if has_arguments {
+        serde_json::to_string_pretty(&action.arguments)
+            .unwrap_or_else(|_| action.arguments.to_string())
+    } else {
+        String::new()
     };
-    let (service, action) = humanize_tool_name(tool_line);
-
-    if remainder.is_empty() {
-        return ApprovalRequest {
-            tool: tool_line.to_owned(),
-            service,
-            action,
-            fields: Vec::new(),
-            raw: String::new(),
-        };
-    }
-
-    let Ok(parsed) = serde_json::from_str::<Value>(remainder) else {
-        return ApprovalRequest {
-            tool: tool_line.to_owned(),
-            service,
-            action,
-            fields: vec![ApprovalField {
+    let fields = match action.arguments.as_object() {
+        Some(map) => map
+            .iter()
+            .map(|(key, value)| localize_approval_field(tool, key, value, locale))
+            .collect(),
+        None if action.arguments.is_null() => Vec::new(),
+        None => {
+            let value = action.arguments.to_string();
+            vec![ApprovalField {
                 key: String::new(),
                 label: String::new(),
-                value: remainder.to_owned(),
+                value: value.clone(),
                 kind: ApprovalFieldKind::Text,
-                long: is_long_field(remainder),
-            }],
-            raw: remainder.to_owned(),
-        };
+                long: is_long_field(&value),
+            }]
+        }
     };
-
-    let raw = serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| remainder.to_owned());
-    let Some(map) = parsed.as_object() else {
-        return ApprovalRequest {
-            tool: tool_line.to_owned(),
-            service,
-            action,
-            fields: vec![ApprovalField {
-                key: String::new(),
-                label: String::new(),
-                value: remainder.to_owned(),
-                kind: ApprovalFieldKind::Text,
-                long: is_long_field(remainder),
-            }],
-            raw,
-        };
-    };
-
-    let fields = map
-        .iter()
-        .map(|(key, value)| localize_approval_field(tool_line, key, value, locale))
-        .collect();
-
     ApprovalRequest {
-        tool: tool_line.to_owned(),
-        service,
-        action,
+        tool: tool.to_owned(),
+        action: waiting_action(WaitKind::Approval, Some(action), locale).label,
         fields,
         raw,
     }
@@ -1696,17 +1666,6 @@ pub fn parse_and_localize_approval(question: &str, locale: Locale) -> ApprovalRe
 fn localize_approval_field(tool: &str, key: &str, value: &Value, locale: Locale) -> ApprovalField {
     let spec_label = approval_field_label_key(tool, key)
         .map_or_else(|| sentence_case(key), |k| format_copy(locale, k, &[]));
-
-    // Typed localization for Ochi's own Bot tools.
-    if let Some(typed_val) = localize_typed_bot_field(tool, key, value, locale) {
-        return ApprovalField {
-            key: key.to_owned(),
-            label: spec_label,
-            value: typed_val,
-            kind: ApprovalFieldKind::Text,
-            long: false,
-        };
-    }
 
     match value {
         Value::Null => ApprovalField {
@@ -1761,87 +1720,10 @@ fn localize_approval_field(tool: &str, key: &str, value: &Value, locale: Locale)
 fn approval_field_label_key(tool: &str, key: &str) -> Option<ClientCopyKey> {
     use ClientCopyKey as K;
     match (tool, key) {
-        ("bot_manage_routine" | "bot_manage_profile" | "bot_message_send", "bot_id") => {
-            Some(K::BotFieldBot)
-        }
-        ("bot_manage_routine", "id") => Some(K::BotFieldId),
-        ("bot_manage_routine" | "bot_manage_profile", "version") => Some(K::BotFieldVersion),
-        ("bot_manage_routine" | "bot_manage_profile", "name") => Some(K::CommonName),
-        ("bot_manage_routine", "prompt") => Some(K::BotInstruction),
-        ("bot_manage_routine", "recurrence") => Some(K::ScheduleFrequency),
-        ("bot_manage_routine", "timezone") => Some(K::ScheduleTimezone),
-        ("bot_manage_routine", "time_of_day") => Some(K::ScheduleTime),
-        ("bot_manage_routine", "weekdays") => Some(K::BotFieldWeekdays),
-        ("bot_manage_routine", "once_at") => Some(K::BotFieldOnceAt),
-        ("bot_manage_routine", "interval_minutes") => Some(K::ScheduleIntervalMinutes),
-        ("bot_manage_routine", "in_chat") => Some(K::BotRoutineMode),
-        ("bot_manage_routine", "enabled") => Some(K::BotActive),
-        ("bot_manage_profile", "description") => Some(K::BotDescription),
-        ("bot_manage_profile", "instructions") => Some(K::BotInstructions),
-        ("bot_manage_profile", "archived") => Some(K::BotFieldArchived),
-        ("bot_message_send", "message") => Some(K::BotFieldMessage),
-        ("bot_message_send", "attachment_ids") => Some(K::BotFieldAttachments),
-        ("bot_memory_save", "content") => Some(K::BotFieldNote),
-        ("bot_memory_save", "excerpt") => Some(K::BotFieldQuote),
-        _ => None,
-    }
-}
-
-fn localize_typed_bot_field(
-    tool: &str,
-    key: &str,
-    value: &Value,
-    locale: Locale,
-) -> Option<String> {
-    use ClientCopyKey as K;
-    match (tool, key) {
-        ("bot_manage_routine", "recurrence") => {
-            let copy_key = match value.as_str()? {
-                "once" => K::ScheduleOnce,
-                "daily" => K::ScheduleDaily,
-                "weekly" => K::ScheduleWeekly,
-                "interval" => K::ScheduleInterval,
-                _ => return None,
-            };
-            Some(format_copy(locale, copy_key, &[]))
-        }
-        ("bot_manage_routine", "enabled") | ("bot_manage_profile", "archived") => {
-            let flag = value.as_bool()?;
-            Some(format_copy(
-                locale,
-                if flag { K::BotYes } else { K::BotNo },
-                &[],
-            ))
-        }
-        ("bot_manage_routine", "in_chat") => {
-            let in_chat = value.as_bool()?;
-            Some(format_copy(
-                locale,
-                if in_chat {
-                    K::BotRoutineQueued
-                } else {
-                    K::BotRoutineAlongside
-                },
-                &[],
-            ))
-        }
-        ("bot_manage_routine", "weekdays") => {
-            let arr = value.as_array()?;
-            if arr.is_empty() {
-                return None;
-            }
-            let mut labels = Vec::with_capacity(arr.len());
-            for item in arr {
-                let day = u8::try_from(item.as_u64()?).ok()?;
-                labels.push(iso_weekday_short(day, locale)?);
-            }
-            let sep = if matches!(locale, Locale::ZhCn | Locale::ZhTw) {
-                "、"
-            } else {
-                ", "
-            };
-            Some(labels.join(sep))
-        }
+        ("bot_message", "message") => Some(K::BotFieldMessage),
+        ("bot_message", "file_ids") => Some(K::BotFieldAttachments),
+        ("memory_save", "content") => Some(K::BotFieldNote),
+        ("memory_save", "source_excerpt" | "excerpt") => Some(K::BotFieldQuote),
         _ => None,
     }
 }
@@ -1854,21 +1736,29 @@ pub struct WaitingActionLabel {
 }
 
 /// Resolves the localized action heading and phrase for an approval/uncertain wait.
-pub fn waiting_action(kind: WaitKind, question: &str, locale: Locale) -> WaitingActionLabel {
+pub fn waiting_action(
+    kind: WaitKind,
+    action: Option<&WaitAction>,
+    locale: Locale,
+) -> WaitingActionLabel {
     if !matches!(kind, WaitKind::Approval | WaitKind::Uncertain) {
         return WaitingActionLabel {
             label: String::new(),
             phrase: String::new(),
         };
     }
-    let request = parse_and_localize_approval(question, locale);
+    let Some(action) = action else {
+        return WaitingActionLabel {
+            label: String::new(),
+            phrase: String::new(),
+        };
+    };
+    let (service, action_label) = humanize_tool_name(&action.tool);
     let english = locale == Locale::En;
 
-    let bot_action_key = match request.tool.as_str() {
-        "bot_manage_routine" => Some(ClientCopyKey::BotActionManageRoutine),
-        "bot_manage_profile" => Some(ClientCopyKey::BotActionProfile),
-        "bot_message_send" => Some(ClientCopyKey::BotActionMessageBot),
-        "bot_memory_save" => Some(ClientCopyKey::BotActionSaveMemory),
+    let bot_action_key = match action.tool.as_str() {
+        "bot_message" => Some(ClientCopyKey::BotActionMessageBot),
+        "memory_save" => Some(ClientCopyKey::BotActionSaveMemory),
         _ => None,
     };
     if let Some(key) = bot_action_key {
@@ -1878,7 +1768,7 @@ pub fn waiting_action(kind: WaitKind, question: &str, locale: Locale) -> Waiting
             phrase,
         };
     }
-    if let Some(label_key) = tool_label_key(&request.tool) {
+    if let Some(label_key) = tool_label_key(&action.tool) {
         let label = format_copy(locale, label_key, &[]);
         let phrase = if english {
             lowercase_first(&label)
@@ -1887,22 +1777,22 @@ pub fn waiting_action(kind: WaitKind, question: &str, locale: Locale) -> Waiting
         };
         return WaitingActionLabel { label, phrase };
     }
-    if let Some(service) = request.service {
-        let label = format!("{service} · {}", request.action);
+    if let Some(service) = service {
+        let label = format!("{service} · {action_label}");
         let phrase = format_copy(
             locale,
             ClientCopyKey::BotActionService,
-            &[("service", &service), ("action", &request.action)],
+            &[("service", &service), ("action", &action_label)],
         );
         return WaitingActionLabel { label, phrase };
     }
     let phrase = format_copy(
         locale,
         ClientCopyKey::BotActionTool,
-        &[("action", &request.action)],
+        &[("action", &action_label)],
     );
     WaitingActionLabel {
-        label: request.action,
+        label: action_label,
         phrase,
     }
 }
@@ -1961,7 +1851,7 @@ pub fn decision_outcome(kind: WaitKind, answer: &str) -> DecisionOutcome {
 
 /// Formats a settled [`RunDecision`] into its localized one-line receipt (`shared/botDecisions.ts`).
 pub fn format_decision_receipt(decision: &RunDecision, locale: Locale) -> String {
-    let action = waiting_action(decision.kind, &decision.question, locale).label;
+    let action = waiting_action(decision.kind, decision.action.as_ref(), locale).label;
     let with_action = |text: String| -> String {
         if action.is_empty() {
             text

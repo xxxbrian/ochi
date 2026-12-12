@@ -301,13 +301,7 @@ export function BotConversation(props: BotConversationProps) {
       .map((m) => m.run_id as string),
   );
 
-  const orphanWaiting = computed(() =>
-    (vm().bot_runs ?? []).filter(
-      (run) =>
-        run.waiting_prompt &&
-        !vm().messages.some((m) => m.run_id === run.run_id && m.waiting_card),
-    ),
-  );
+  const orphanWaiting = computed(() => vm().bot_waits ?? []);
 
   const mood = computed<ConversationMood>(() => {
     const model = vm();
@@ -1338,34 +1332,11 @@ export function BotConversation(props: BotConversationProps) {
                       {(run) => (
                         <View class="gap-1">
                           <Text class="text-[11px] font-medium text-muted-foreground">{t("bots.needsAttention")}</Text>
-                          <If when={run().waiting_prompt}>
-                            {(prompt) => (
-                              <WaitingCard
-                                card={{
-                                  checkpoint_id: prompt().checkpoint_id,
-                                  kind: prompt().kind,
-                                  question: prompt().question,
-                                  options: prompt().options,
-                                  renewed: Boolean(prompt().renewed),
-                                  expires_at: prompt().expires_at,
-                                }}
-                                submitting={waitingSubmittingId() === prompt().checkpoint_id}
-                                onRespond={(answer) =>
-                                  void respondToWait(
-                                    run().run_id,
-                                    {
-                                      checkpoint_id: prompt().checkpoint_id,
-                                      kind: prompt().kind,
-                                      question: prompt().question,
-                                      options: prompt().options,
-                                      renewed: Boolean(prompt().renewed),
-                                    },
-                                    answer,
-                                  )
-                                }
-                              />
-                            )}
-                          </If>
+                          <WaitingCard
+                            card={run().card}
+                            submitting={waitingSubmittingId() === run().card.checkpoint_id}
+                            onRespond={(answer) => void respondToWait(run().run_id, run().card, answer)}
+                          />
                         </View>
                       )}
                     </Each>

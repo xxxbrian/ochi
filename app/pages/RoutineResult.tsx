@@ -13,6 +13,7 @@ import {
   type DocumentArtifact,
   type HeaderModel,
   type ProcessRowView,
+  type WaitingCardView,
 } from "../ui";
 import {
   enc,
@@ -190,7 +191,7 @@ export function RoutineResult(props: {
               <If when={snapshot().phase.phase === "waiting_user" ? snapshot().phase.prompt : undefined}>
                 {(prompt) => (
                   <WaitingCard
-                    card={{ ...prompt(), renewed: Boolean(prompt().renewed) }}
+                    card={JSON.parse(OchiInfo.waitingCard(JSON.stringify(prompt()), activeLocale())) as WaitingCardView}
                     submitting={sending()}
                     onRespond={(answer) => void act("respond", waitResponseBody(prompt(), answer))}
                   />

@@ -1,4 +1,3 @@
-import { t } from "nsh/i18n";
 import { OchiInfo } from "ochi/core";
 import { errorText, isAbort } from "../../lib/async";
 import { transport } from "../../lib/state";
@@ -343,27 +342,27 @@ export interface RunWaitPrompt {
   options?: string[];
   renewed?: boolean;
   expires_at?: string;
+  action?: { tool: string; arguments: unknown };
 }
 
 export function waitResponseBody(card: Pick<RunWaitPrompt, "checkpoint_id" | "kind">, answer: string): Record<string, unknown> {
   if (card.kind === "computer_permission") {
-    const choice =
-      answer === "allow_once" || answer === t("computer.permission.allowOnce")
-        ? "allow_once"
-        : answer === "deny" || answer === t("computer.permission.deny")
-          ? "deny"
-          : "allow_thread";
+    const choice = answer === "allow_once" || answer === "allow_thread" ? answer : "deny";
     return { kind: "computer_permission", checkpoint_id: card.checkpoint_id, choice };
   }
   if (card.kind === "approval") {
     return {
       kind: "approval",
       checkpoint_id: card.checkpoint_id,
-      approved: answer !== "deny" && answer !== t("bots.deny"),
+      approved: answer === "approve",
     };
   }
   if (card.kind === "uncertain") {
-    return { kind: "uncertain_ack", checkpoint_id: card.checkpoint_id, continue_run: answer === "continue" };
+    return {
+      kind: "uncertain_ack",
+      checkpoint_id: card.checkpoint_id,
+      continue_run: answer === "verified",
+    };
   }
   return { kind: "question", checkpoint_id: card.checkpoint_id, answer };
 }
