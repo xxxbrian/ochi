@@ -27,15 +27,15 @@ use ochi_client_core::domain_helpers::{
     supports_client_model_picker, waiting_action,
 };
 use ochi_client_core::presentation::{
-    BlockRole, DescribeHeaderInput, EntryClock, HeaderState, PermissionDecision, ProcessEntry,
+    BlockRole, DescribeHeaderInput, HeaderState, PermissionDecision, ProcessEntry,
     ProcessEntryBody, ProcessRow, QueueResource, ReasoningEntry, StepMotion, StepVisualState,
     ToolFamily, ToolStep, TranscriptItem, ViewContext, computer_queue_progress, counted_steps,
     describe_header, describe_work_status, effort_label, format_reasoning_text,
     format_step_duration, group_process_entries, group_search_sources, is_groupable_step,
     parse_search_output, permission_answer_decision, permission_decision, plan_transcript,
-    process_elapsed_milliseconds, process_has_content, project_message, public_web_url,
-    stabilise_transcript, step_families, step_motion, step_state, tool_info, tool_subject,
-    website_info,
+    process_elapsed_milliseconds, process_has_content, project_message, project_search_sources,
+    public_web_url, stabilise_transcript, step_families, step_motion, step_state, tool_info,
+    tool_subject, website_info,
 };
 use ochi_client_core::stream::{
     RunStreamReducer, StreamAction, is_live_run_status, is_streamable_status,
@@ -1266,33 +1266,23 @@ fn counted_steps_tool_subject_headers_search_sources_and_bot_process_visibility(
     assert_eq!(grouped_sources.len(), 1);
     assert_eq!(grouped_sources[0].results.len(), 2);
 
-    // EntryClock & timing
-    let hist = tool_entry(
-        "hist",
-        1,
-        "exec",
-        ToolStepStatus::Completed,
-        None,
-        None,
-        None,
+    // Tool results project into the strip's deduplicated, validated source list.
+    let search_entries = vec![ProcessEntry {
+        id: OccurrenceId::from_raw("ws"),
+        seq: 3,
+        source_id: "ws".to_owned(),
+        round_id: RoundId::from_raw("r1"),
+        body: ProcessEntryBody::Tool { step: search_step },
+    }];
+    let projected_sources = project_search_sources(&search_entries);
+    assert_eq!(projected_sources.len(), 2);
+    assert_eq!(projected_sources[0].host.as_deref(), Some("example.com"));
+    assert!(
+        projected_sources
+            .iter()
+            .all(|source| source.url.starts_with("https://example.com/"))
     );
-    let live_run_entry = tool_entry("live", 2, "exec", ToolStepStatus::Running, None, None, None);
-    let live_done_entry = tool_entry(
-        "live",
-        2,
-        "exec",
-        ToolStepStatus::Completed,
-        None,
-        None,
-        None,
-    );
-    let mut clock = EntryClock::new(std::slice::from_ref(&hist));
-    clock.update(&[hist.clone(), live_run_entry], ts(2026, 11, 10, 10, 0, 1));
-    clock.update(&[hist, live_done_entry.clone()], ts(2026, 11, 10, 10, 0, 3));
-    assert_eq!(
-        clock.block_time_range(&[live_done_entry]),
-        Some((ts(2026, 11, 10, 10, 0, 1), ts(2026, 11, 10, 10, 0, 3)))
-    );
+
     assert_eq!(
         process_elapsed_milliseconds(
             Some(ts(2026, 11, 10, 10, 0, 0)),

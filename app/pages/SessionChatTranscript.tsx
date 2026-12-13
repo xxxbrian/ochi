@@ -71,7 +71,7 @@ export interface SessionChatTranscriptProps {
   resolveArtifactUrl: (url: string) => string;
   toMediaPhotos: (items: readonly ArtifactViewDto[]) => MediaPhoto[];
   toDocArtifacts: (items: readonly ArtifactViewDto[]) => DocumentArtifact[];
-  extractSearchSources: (blocks: MessageViewDto["transcript_blocks"]) => SearchSourceItem[];
+  extractSearchSources: (msg: MessageViewDto) => SearchSourceItem[];
   setListRef: (node: ListRef | null) => void;
   onSelectSuggestion: (text: string) => void;
   onLoadEarlier: () => void;
@@ -335,7 +335,7 @@ export function SessionChatTranscript(props: SessionChatTranscriptProps) {
     const persistedDocs = () => props.toDocArtifacts(msg().attachments ?? []);
     const livePhotos = () => props.toMediaPhotos(msg().live_artifacts ?? []);
     const liveDocs = () => props.toDocArtifacts(msg().live_artifacts ?? []);
-    const searchSources = () => props.extractSearchSources(msg().transcript_blocks);
+    const searchSources = () => props.extractSearchSources(msg());
     const hasUserFiles = () => persistedPhotos().length > 0 || persistedDocs().length > 0;
     const userGalleryWidth = () => {
       const count = persistedPhotos().length;

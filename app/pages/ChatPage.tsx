@@ -38,7 +38,6 @@ import {
   InputField,
   OchiDialog,
   toast,
-  type ProcessRowView,
   type SearchSourceItem,
 } from "../ui";
 import { ChatComposer } from "./ChatComposer";
@@ -59,7 +58,6 @@ import type {
   ModelDto,
   PendingRunDto,
   RawMessageForMeta,
-  TranscriptBlockViewDto,
 } from "./SessionChatTypes";
 import type { AppRoute, PageComponentProps } from "./routeTypes";
 import { logFailure } from "../lib/log";
@@ -84,39 +82,8 @@ function greetingKeyForHour():
   return "chat.hero.evening";
 }
 
-function extractSearchSourcesFromBlocks(
-  blocks: readonly TranscriptBlockViewDto[] | undefined,
-): SearchSourceItem[] {
-  if (!blocks) return [];
-  const seen = new Map<string, SearchSourceItem>();
-  const inspectRow = (row: ProcessRowView) => {
-    const items = row.kind === "tool_group" ? row.items : [row.item];
-    for (const item of items) {
-      if (item.kind !== "tool") continue;
-      if (item.family !== "search" && item.family !== "browser") continue;
-      const safe = OchiInfo.publicWebUrl(item.subject);
-      if (!safe) continue;
-      const prev = seen.get(safe);
-      if (prev) {
-        prev.count = (prev.count ?? 1) + 1;
-      } else {
-        const info = JSON.parse(OchiInfo.websiteInfo(safe)) as { host?: string; monogram?: string };
-        seen.set(safe, {
-          url: safe,
-          host: info.host,
-          title: info.host ?? safe,
-          monogram: info.monogram,
-          count: 1,
-        });
-      }
-    }
-  };
-  for (const blk of blocks) {
-    if (blk.kind === "process") {
-      for (const r of blk.rows) inspectRow(r);
-    }
-  }
-  return Array.from(seen.values());
+function messageSearchSources(msg: MessageViewDto): SearchSourceItem[] {
+  return msg.search_sources ?? [];
 }
 
 // ── Main ChatPage Component ──────────────────────────────────────────────────
@@ -1128,7 +1095,7 @@ export function ChatPage(props: ChatPageProps) {
             resolveArtifactUrl={resolveArtifactUrl}
             toMediaPhotos={toMediaPhotos}
             toDocArtifacts={toDocArtifacts}
-            extractSearchSources={extractSearchSourcesFromBlocks}
+            extractSearchSources={messageSearchSources}
             setListRef={(node) => {
               listRef = node;
             }}

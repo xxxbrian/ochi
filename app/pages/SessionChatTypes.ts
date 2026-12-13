@@ -2,6 +2,7 @@ import type {
   DecisionReceiptView,
   HeaderModel,
   ProcessRowView,
+  SearchSourceItem,
   WaitingCardView,
 } from "../ui";
 
@@ -41,6 +42,7 @@ export interface MessageViewDto {
   show_process: boolean;
   needs_terminal_snapshot: boolean;
   transcript_blocks?: TranscriptBlockViewDto[];
+  search_sources?: SearchSourceItem[];
   process_header?: HeaderModel | null;
   work_status?: { state?: string; label?: string; detail?: string } | null;
   waiting_card?: WaitingCardView | null;

@@ -24,7 +24,7 @@ use crate::domain_helpers::{
 };
 use crate::presentation::{
     BlockRole, ComputerQueueProgress, HeaderModel, ProcessEntry, ProcessEntryBody, ProcessRow,
-    StepMotion, StepVisualState, ToolFamily, TranscriptItem, ViewContext, WorkStatus,
+    SearchSource, StepMotion, StepVisualState, ToolFamily, TranscriptItem, ViewContext, WorkStatus,
     chat_message_key, computer_queue_progress, format_reasoning_text, format_step_duration,
     group_process_entries, project_message, step_state, tool_info, tool_subject,
 };
@@ -303,6 +303,9 @@ pub struct MessageView {
     pub needs_terminal_snapshot: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub transcript_blocks: Vec<TranscriptBlockView>,
+    /// Validated, deduplicated web-search sources for the sources strip.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub search_sources: Vec<SearchSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_header: Option<HeaderModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -491,6 +494,7 @@ fn build_message_view(
         show_process: projected.show_process,
         needs_terminal_snapshot: projected.needs_terminal_snapshot,
         transcript_blocks,
+        search_sources: projected.search_sources,
         process_header: projected.header,
         work_status: projected.work_status,
         waiting_card,

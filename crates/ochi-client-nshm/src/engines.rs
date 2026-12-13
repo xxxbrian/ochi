@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 use ochi_client_core::controller::{ConversationController, OwnerKey, PendingRunDto, RequestGuard};
 use ochi_client_core::domain_helpers::{ClientUiPreferencesPatch, PreferencesQueue};
 use ochi_client_core::presentation::{
-    EntryClock, ProcessEntry, group_process_entries, ordered_process_entries, plan_transcript,
+    ProcessEntry, group_process_entries, ordered_process_entries, plan_transcript,
     should_show_process,
 };
 use ochi_client_core::view_model::{
@@ -29,11 +29,10 @@ struct GuardedOlderRequestJson {
     guard: RequestGuard,
 }
 
-/// Stateful conversation engine wrapping `ConversationController`, `RunStreamReducer`
-/// and `EntryClock`.
+/// Stateful conversation engine wrapping `ConversationController` and `RunStreamReducer`.
 ///
 /// All HTTP JSON payloads (thread heads, messages, queues, run snapshots) and
-/// realtime WS `ServerFrame` JSON strings flow directly into this class; TSX
+/// realtime `ServerFrame` JSON strings flow directly into this class. TSX
 /// renders the compact serialized `ConversationViewModel` JSON returned by `viewModel()`.
 ///
 /// A malformed argument throws. `false` or `null` means the controller turned the
@@ -44,7 +43,6 @@ pub struct ConversationEngine {
     controller: ConversationController,
     locale: Locale,
     bot_process_visible: bool,
-    entry_clock: EntryClock,
 }
 
 #[class]
@@ -62,7 +60,6 @@ impl ConversationEngine {
             controller: ConversationController::new(owner),
             locale: resolved_locale,
             bot_process_visible: false,
-            entry_clock: EntryClock::new(&[]),
         })
     }
 
@@ -183,9 +180,6 @@ impl ConversationEngine {
         let ok = self
             .controller
             .finish_send(guard, &client_id, snapshot, edit_id, retry_id);
-        if ok {
-            self.sync_entry_clock();
-        }
         Ok(ok)
     }
 
@@ -227,9 +221,6 @@ impl ConversationEngine {
         let guard = from_json("request guard", &guard_json)?;
         let snapshot: RunSnapshotDto = from_json("run snapshot", &snapshot_json)?;
         let ok = self.controller.finish_run_command(guard, snapshot);
-        if ok {
-            self.sync_entry_clock();
-        }
         Ok(ok)
     }
 
@@ -282,7 +273,6 @@ impl ConversationEngine {
         let guard = from_json("request guard", &guard_json)?;
         let snapshot: RunSnapshotDto = from_json("run snapshot", &snapshot_json)?;
         let action = self.controller.apply_run_snapshot(guard, snapshot);
-        self.sync_entry_clock();
         Ok(to_json(&action))
     }
 
@@ -320,7 +310,6 @@ impl ConversationEngine {
     pub fn apply_ws_frame(&mut self, frame_json: String) -> Result<String, JsError> {
         let frame: ServerFrame = from_json("server frame", &frame_json)?;
         let action = self.controller.apply_ws_frame(&frame);
-        self.sync_entry_clock();
         Ok(to_json(&action))
     }
 
@@ -460,11 +449,7 @@ impl ConversationEngine {
     }
 
     fn select(&mut self, owner: OwnerKey) -> bool {
-        let changed = self.controller.select(owner);
-        if changed {
-            self.entry_clock = EntryClock::new(&[]);
-        }
-        changed
+        self.controller.select(owner)
     }
 
     fn run_status(&self) -> Option<RunStatus> {
@@ -478,14 +463,6 @@ impl ConversationEngine {
             .iter()
             .map(|row| ProcessRowView::from_row(row, self.locale))
             .collect()
-    }
-
-    fn sync_entry_clock(&mut self) {
-        if let Some(run) = self.controller.run() {
-            let entries: Vec<ProcessEntry> =
-                run.items.iter().map(ProcessEntry::from_run_item).collect();
-            self.entry_clock.update(&entries, now_utc());
-        }
     }
 }
 

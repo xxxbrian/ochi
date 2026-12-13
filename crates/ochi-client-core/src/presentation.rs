@@ -1922,6 +1922,8 @@ pub struct ProjectedMessage {
     pub answer_text: String,
     pub copy_text: String,
     pub transcript_items: Vec<TranscriptItem>,
+    /// Validated web-search sources for the message's sources strip.
+    pub search_sources: Vec<SearchSource>,
     pub header: Option<HeaderModel>,
     pub work_status: Option<WorkStatus>,
     pub waiting_prompt: Option<WaitingPrompt>,
@@ -2170,12 +2172,19 @@ pub fn project_message(
         Vec::new()
     };
 
+    let search_sources = if show_process {
+        project_search_sources(&entries)
+    } else {
+        Vec::new()
+    };
+
     ProjectedMessage {
         needs_terminal_snapshot,
         show_process,
         answer_text,
         copy_text,
         transcript_items,
+        search_sources,
         header,
         work_status,
         waiting_prompt,
@@ -2234,6 +2243,17 @@ pub struct WebsiteInfo {
 pub struct GroupedSearchSource {
     pub site: WebsiteInfo,
     pub results: Vec<SearchResult>,
+}
+
+/// One deduplicated source rendered in a message's search-sources strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSource {
+    pub url: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Number of validated search results pointing at this same URL.
+    pub count: usize,
 }
 
 /// Validates and normalizes an HTTP(S) public web URL, rejecting credentials,
@@ -2448,77 +2468,35 @@ pub fn group_search_sources(results: &[SearchResult]) -> Vec<GroupedSearchSource
         .collect()
 }
 
-// ── Entry Timing Clock, Elapsed Duration & Reasoning Effort Labels ────────────
-
-/// Per-entry local arrival/completion timestamps (for entries that arrived live).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntryTime {
-    pub started_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<DateTime<Utc>>,
-}
-
-/// Tracks local arrival/completion timestamps for entries that appear after mount.
-#[derive(Debug, Clone, Default)]
-pub struct EntryClock {
-    initial: HashSet<OccurrenceId>,
-    times: HashMap<OccurrenceId, EntryTime>,
-}
-
-impl EntryClock {
-    /// Creates a clock where `initial_entries` are marked historical (untimed).
-    pub fn new(initial_entries: &[ProcessEntry]) -> Self {
-        Self {
-            initial: initial_entries.iter().map(|e| e.id.clone()).collect(),
-            times: HashMap::new(),
-        }
-    }
-
-    /// Updates live timestamps for any newly seen or newly completed entries at `now`.
-    pub fn update(&mut self, timeline: &[ProcessEntry], now: DateTime<Utc>) {
-        for entry in timeline {
-            if self.initial.contains(&entry.id) {
-                continue;
-            }
-            let record = self.times.entry(entry.id.clone()).or_insert(EntryTime {
-                started_at: now,
-                finished_at: None,
-            });
-            let done = match &entry.body {
-                ProcessEntryBody::Reasoning { reasoning } => reasoning.done,
-                ProcessEntryBody::Tool { step } => step.status != ToolStepStatus::Running,
-                ProcessEntryBody::Progress { .. } => false,
-            };
-            if done && record.finished_at.is_none() {
-                record.finished_at = Some(now);
+/// Projects validated `web_search` results from process entries into a
+/// first-seen-ordered, URL-deduplicated sources list (counting repeats).
+pub fn project_search_sources(entries: &[ProcessEntry]) -> Vec<SearchSource> {
+    let mut sources: Vec<SearchSource> = Vec::new();
+    for entry in entries {
+        let ProcessEntryBody::Tool { step } = &entry.body else {
+            continue;
+        };
+        let Some(parsed) = parse_search_output(step, 60) else {
+            continue;
+        };
+        for result in parsed.results {
+            if let Some(existing) = sources.iter_mut().find(|s| s.url == result.url) {
+                existing.count = existing.count.saturating_add(1);
+            } else {
+                let host = website_info(&result.url).map(|info| info.host);
+                sources.push(SearchSource {
+                    url: result.url,
+                    title: result.title,
+                    host,
+                    count: 1,
+                });
             }
         }
     }
-
-    /// Returns the `(started_at, updated_at)` time range covering `entries` if all were timed live.
-    pub fn block_time_range(
-        &self,
-        entries: &[ProcessEntry],
-    ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-        if entries.is_empty() {
-            return None;
-        }
-        let mut from: Option<DateTime<Utc>> = None;
-        let mut to: Option<DateTime<Utc>> = None;
-        for entry in entries {
-            let time = self.times.get(&entry.id)?;
-            from = Some(from.map_or(time.started_at, |cur| cur.min(time.started_at)));
-            let end = time.finished_at.unwrap_or(time.started_at);
-            to = Some(to.map_or(end, |cur| cur.max(end)));
-        }
-        from.zip(to)
-    }
-
-    /// Looks up timing for one entry.
-    pub fn get(&self, id: &OccurrenceId) -> Option<EntryTime> {
-        self.times.get(id).copied()
-    }
+    sources
 }
+
+// ── Elapsed Duration & Reasoning Effort Labels ────────────────────────────────
 
 /// Computes elapsed run duration in milliseconds (`shared/conversation/timing.ts`).
 pub fn process_elapsed_milliseconds(
