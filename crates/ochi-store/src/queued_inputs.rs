@@ -115,6 +115,7 @@ impl Store {
             .await?;
         touch_history(&mut tx, thread).await?;
         tx.commit().await?;
+        self.thread_changed(thread);
         Ok(dto)
     }
 
@@ -136,6 +137,7 @@ impl Store {
             .await?;
         touch_history(&mut tx, thread).await?;
         tx.commit().await?;
+        self.thread_changed(thread);
         Ok(())
     }
 }

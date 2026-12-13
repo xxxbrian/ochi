@@ -315,6 +315,25 @@ CREATE INDEX messages_user_run_idx ON messages (run_id)
 COMMIT;
 ```
 
+### Rust Bot Checkpoint Cutover
+
+Older Rust builds stored only the pending question in a Bot checkpoint.
+Resuming a tool group also requires the saved round, remaining budget and
+last staged sequence. Before switching an existing Rust database to this
+format, back it up, pause scheduled triggers and stop accepting new turns.
+Use the previous build to finish outstanding work, resolve pending questions
+or explicitly cancel runs with the owner's agreement. Verify that this query
+returns no rows before stopping the previous service and switching builds.
+
+```sql
+SELECT id, status FROM runs
+WHERE status IN ('queued', 'running', 'waiting_user', 'waiting_resource', 'cancelling');
+```
+
+If work cannot drain, keep the old service and database paired for resolution.
+Use a separate fresh database for the new build until the old work is settled.
+Do not synthesize progress or replay a tool call to clear a pending checkpoint.
+
 ### File Transfer Capacity
 
 `OCHI_MAX_FILE_BYTES` sets the maximum bytes in a single uploaded, downloaded or

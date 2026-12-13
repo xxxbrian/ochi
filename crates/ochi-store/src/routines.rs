@@ -433,6 +433,7 @@ impl Store {
 
         let routine = fetch_routine_tx(&mut tx, routine_id).await?;
         tx.commit().await?;
+        self.thread_changed(thread_id);
         Ok(Some(RoutineClaim {
             routine,
             run,

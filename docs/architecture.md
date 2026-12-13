@@ -196,22 +196,31 @@ to the queue editor. Explicit reasoning budgets and toggles are checked against
 the selected model, saved with the run, and applied to its provider requests.
 Switching conversations leaves the previous run active. On restart, ordinary
 started work is interrupted and unstarted inputs remain queued. Bot waits
-remain answerable after restart. Running Bot work can resume from persisted
-model responses and tool results. Each claim advances an attempt counter,
+remain answerable after restart. A running Bot resumes only when its checkpoint
+matches the last staged record. The checkpoint retains the round number,
+remaining model budget and pending tool group. Without a matching checkpoint,
+recovery interrupts the run, archives the private segment and releases the slot.
+Cancellation wins over recovery. Each claim advances an attempt counter,
 which guards writes from an older execution.
 
 A Bot run sees a fixed committed thread prefix and appends provider messages
 to its own segment. On resume it completes the pending tool group against that
-prefix. Later committed chat messages can enter at the following boundary as
-attributed observations. A terminal direct-chat run publishes its closed
-segment atomically in commit order. Background runs retain a private segment
-and publish only their result. When a run ends mid-call, the terminal
+prefix. Each sequential result is recorded before the next call can park.
+Parallel reads commit in request order. A successful foreground run publishes
+its segment in the transaction that commits the terminal state and visible
+reply. Background runs archive the private segment and publish only their
+result. When a run ends mid-call, the terminal
 projection distinguishes a recorded outcome, an action that was never
 dispatched and an action whose outcome is uncertain.
 
-Bot approvals bind a decision to a persisted call. A changed Bot version or
-new conversation history requires a fresh confirmation before the call
-executes. Validation, permission, routing and other pre-dispatch refusals give
+Bot approvals bind a decision to a persisted call. Approval and unknown-outcome
+cards localize the tool name and structured arguments after the server redacts
+credentials and binary payloads. An unknown image charge shows only size and
+quality. Only the original persisted call supplies execution arguments.
+A changed Bot version or new conversation history requires fresh confirmation
+before execution. A response must match the active wait kind and, when options
+are offered, select one of them.
+Validation, permission, routing and other pre-dispatch refusals give
 the model a tool result it can act on. So do known failures such as a command's
 nonzero exit status and a page's HTTP 404. Read-only tools and `web_fetch` into
 an automatically generated download path bypass mutation tracking. Retry-safe
@@ -306,6 +315,11 @@ The anchor holds hashes and counts, not another copy of the conversation.
 Billable usage across retries remains separate from this individual-request
 measurement. Diagnostics expose both heuristic and calibrated input estimates.
 
+The parent and its research calls share the tool-round budget. Only the parent
+can use the reserved final round. On exhaustion or a detected tool loop, it
+requests an answer without tools. Only an answer from a completed final round
+can become the assistant reply or trigger memory extraction.
+
 Process events preserve thinking, interim replies and tool calls in occurrence
 order. The clients derive compact grouped views without reordering the canonical
 events. Finished message DTOs expose `attachments`; live run snapshots expose
@@ -330,14 +344,8 @@ not injected into later turns. Editing a source turn invalidates derived task
 state in the same transaction. Source attribution is deterministic, while
 recognizing a task switch and interpreting its requirements remain model work.
 
-Task verification observes real artifact bytes, scoped files and recorded
-execution outcomes. A deferred `exec` is joined to later `job` observations by
-job identity within that run. Execution order, not completion order, determines
-the latest check. Running services and cancelled/timed-out jobs do not count as
-successful checks. Both the execution and result occurrence remain identifiable;
-the initial tool result is never rewritten into a fictitious synchronous
-success. Verification is evidence of the declared checks, not a claim that
-semantic or visual quality was automatically proved.
+Acceptance checks are text in the task state. The model evaluates them against
+tool results and reports any checks that remain unverified.
 
 Memory has two independent questions: whether a source is attributable to the
 user, and whether its meaning should persist beyond the current task.

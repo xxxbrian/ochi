@@ -24,8 +24,8 @@ use common::{
 };
 use ochi_protocol::api::{PatchThreadRequest, ThreadDto};
 use ochi_protocol::domain::{
-    BackgroundJobKind, BackgroundJobStatus, CancelActor, ModelKind, RunPhase, RunStatus,
-    TerminalOutcome, ThreadKind, TitleSource, TokenUsage, WaitKind, WaitingPrompt,
+    BackgroundJobKind, BackgroundJobStatus, CancelActor, DecisionOutcome, ModelKind, RunPhase,
+    RunStatus, TerminalOutcome, ThreadKind, TitleSource, TokenUsage, WaitKind, WaitingPrompt,
 };
 use ochi_protocol::domain::{MessageRole, RunOrigin};
 use ochi_protocol::i18n::{ErrorCode, Locale};
@@ -152,11 +152,20 @@ fn waiting_prompt(question: &str) -> WaitingPrompt {
     }
 }
 
+/// Parks a durable Bot run with the checkpoint fields production writes, so recovery and
+/// answering the card both operate on a realistic row.
 async fn park(store: &Store, run: RunId, attempt: i64, prompt: &WaitingPrompt) -> TestResult {
     let phase = RunPhase::WaitingUser {
         prompt: prompt.clone(),
     };
-    let checkpoint = json!({ "checkpoint_id": prompt.checkpoint_id, "round_id": "r1" });
+    let checkpoint = json!({
+        "checkpoint_id": prompt.checkpoint_id,
+        "round_id": "r1",
+        "call_id": "call-1",
+        "assistant_version": 1,
+        "thread_head_seq": 0,
+        "expires_at": Utc::now() + chrono::Duration::hours(24),
+    });
     store
         .checkpoint_run(RunCheckpointUpdate {
             run_id: run,
@@ -240,7 +249,7 @@ async fn bootstrap_installs_the_schema_once_inside_the_scoped_schema() -> TestRe
 
 #[tokio::test]
 #[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
-async fn connect_scopes_to_its_schema_and_runs_recovery() -> TestResult {
+async fn connect_scopes_to_its_schema_and_leaves_recovery_to_the_caller() -> TestResult {
     let db = db!();
     let current: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(db.pool())
@@ -256,7 +265,18 @@ async fn connect_scopes_to_its_schema_and_runs_recovery() -> TestResult {
         .execute(db.pool())
         .await?;
 
+    // Connecting bootstraps the schema only. Recovering in-flight work is one explicit
+    // caller decision, so a second process never repairs or replays work by accident.
     let restarted = Store::connect(db.scoped_url(), 2).await?;
+    assert_eq!(run_status(&restarted, run).await?, RunStatus::Running);
+    assert!(restarted.get_run(run).await?.holds_thread);
+    assert_eq!(
+        restarted.recover_startup().await?,
+        RecoveryReport {
+            interrupted_runs: 1,
+            ..RecoveryReport::default()
+        }
+    );
     assert_eq!(run_status(&restarted, run).await?, RunStatus::Interrupted);
     restarted.close().await;
     db.teardown().await
@@ -295,12 +315,24 @@ async fn recovery_requeues_unadmitted_inputs_and_interrupts_admitted_runs() -> T
         .await?
         .updated_at;
 
+    // A Bot turn claimed before its canonical user turn committed is retried in place too,
+    // including when it had already moved on to waiting for a computer resource.
+    let bot = new_bot(store, user.id, "Unadmitted Bot").await?;
+    let bot_thread = bot.assistant.direct_thread_id.ok_or("bot thread")?;
+    let (bot_run, bot_attempt) = start_run(store, bot_turn(user.id, &bot, "bot retry")?).await?;
+    set_run_sql(
+        &db,
+        bot_run,
+        "status = 'waiting_resource'::run_status, resource = 'desktop:x'",
+    )
+    .await?;
+
     let report = store.recover_startup().await?;
     assert_eq!(
         report,
         RecoveryReport {
             interrupted_runs: 1,
-            requeued_inputs: 1,
+            requeued_inputs: 2,
             finalized_cancelling_runs: 0,
             expired_background_leases: 0,
         }
@@ -323,6 +355,25 @@ async fn recovery_requeues_unadmitted_inputs_and_interrupts_admitted_runs() -> T
     assert_eq!(retry.snapshot.run_id, unadmitted);
     assert_eq!(retry.attempt, first_attempt + 1);
     assert_eq!(retry.pending_message.as_deref(), Some("retry me"));
+
+    // The Bot retry kept its pending turn and its abandoned resource wait was cleared.
+    let bot_requeued = store.get_run(bot_run).await?;
+    assert_eq!(bot_requeued.phase, RunPhase::Queued);
+    assert_eq!(
+        db.count(&format!(
+            "SELECT count(*) FROM runs WHERE id = '{bot_run}' AND resource = '' AND holds_thread"
+        ))
+        .await?,
+        1,
+        "the abandoned resource wait is cleared, the slot kept"
+    );
+    let bot_retry = store
+        .claim_next_run(bot_thread, false)
+        .await?
+        .ok_or("requeued Bot run must be claimable")?;
+    assert_eq!(bot_retry.snapshot.run_id, bot_run);
+    assert_eq!(bot_retry.attempt, bot_attempt + 1);
+    assert_eq!(bot_retry.pending_message.as_deref(), Some("bot retry"));
 
     // Admitted work cannot be replayed: it is interrupted with the localized public reason.
     let interrupted = store.get_run(admitted).await?;
@@ -420,7 +471,8 @@ async fn recovery_preserves_durable_bot_waits_and_finalizes_durable_cancellation
     let prompt = waiting_prompt("Proceed?");
     park(store, parked, attempt, &prompt).await?;
 
-    // A second durable run on the same (now free) thread that was already being cancelled.
+    // A second durable run on the same (now free) thread that was already being cancelled,
+    // carrying an unpublished staged model segment.
     let (cancelling, cancel_attempt) =
         start_run(store, bot_turn(user.id, &bot, "stop me")?).await?;
     set_run_sql(&db, cancelling, "base_seq = 0").await?;
@@ -440,6 +492,14 @@ async fn recovery_preserves_durable_bot_waits_and_finalizes_durable_cancellation
             holds_thread: true,
         })
         .await?;
+    sqlx::query(
+        "INSERT INTO canonical_messages (thread_id, run_id, round_id, payload, staged)
+         VALUES ($1, $2, 'r1', '{\"role\":\"assistant\",\"content\":\"half written\"}'::jsonb, true)",
+    )
+    .bind(bot_thread.as_uuid())
+    .bind(cancelling.as_uuid())
+    .execute(db.pool())
+    .await?;
 
     // Its ordinary counterpart in another thread is merely interrupted.
     let plain_thread = direct_thread(store, user.id).await?;
@@ -463,7 +523,12 @@ async fn recovery_preserves_durable_bot_waits_and_finalizes_durable_cancellation
 
     // Waiting Bot run: still answerable, prompt and checkpoint untouched.
     let kept = store.get_run(parked).await?;
-    assert_eq!(kept.phase, RunPhase::WaitingUser { prompt });
+    assert_eq!(
+        kept.phase,
+        RunPhase::WaitingUser {
+            prompt: prompt.clone()
+        }
+    );
     assert!(!kept.holds_thread);
     let checkpoint: Option<Value> = sqlx::query_scalar("SELECT checkpoint FROM runs WHERE id = $1")
         .bind(parked.as_uuid())
@@ -486,6 +551,16 @@ async fn recovery_preserves_durable_bot_waits_and_finalizes_durable_cancellation
     );
     assert!(!finalized.holds_thread);
     assert_eq!(run_status(store, plain).await?, RunStatus::Interrupted);
+    // The abandoned staged segment is archived with the run, never left dangling.
+    assert_eq!(
+        db.count(&format!(
+            "SELECT count(*) FROM canonical_messages WHERE run_id = '{cancelling}' \
+             AND archived AND NOT staged"
+        ))
+        .await?,
+        1,
+        "a finalized cancellation archives its unpublished segment"
+    );
     assert!(
         store
             .get_thread(user.id, bot_thread)
@@ -493,6 +568,237 @@ async fn recovery_preserves_durable_bot_waits_and_finalizes_durable_cancellation
             .active_run_id
             .is_none()
     );
+
+    // Recovery is idempotent: nothing changes on a second pass, and the parked card survives.
+    assert_eq!(store.recover_startup().await?, RecoveryReport::default());
+    let still_parked = store.get_run(parked).await?;
+    assert_eq!(
+        still_parked.phase,
+        RunPhase::WaitingUser {
+            prompt: prompt.clone()
+        }
+    );
+    assert_eq!(run_status(store, cancelling).await?, RunStatus::Cancelled);
+    assert_eq!(
+        db.count(&format!(
+            "SELECT count(*) FROM canonical_messages WHERE run_id = '{cancelling}' AND archived"
+        ))
+        .await?,
+        1
+    );
+    // The retained card is still answerable through the store after the restart.
+    let answered = store
+        .answer_bot_checkpoint(
+            user.id,
+            parked,
+            prompt.checkpoint_id,
+            "yes",
+            DecisionOutcome::Answered,
+        )
+        .await?;
+    assert_eq!(answered.phase, RunPhase::Queued);
+    db.teardown().await
+}
+
+#[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
+async fn recovery_interrupts_durable_runs_without_a_breakpoint_and_frees_their_slots() -> TestResult
+{
+    let db = db!();
+    let store = db.store();
+    let user = create_user(store, "durable-gone").await?;
+
+    // A durable Bot run that was executing has no persisted breakpoint to resume from, so it
+    // must be interrupted instead of holding its thread's slot after the process died.
+    let runner = new_bot(store, user.id, "Runner").await?;
+    let runner_thread = runner.assistant.direct_thread_id.ok_or("thread")?;
+    let (running, _) = start_run(store, bot_turn(user.id, &runner, "was executing")?).await?;
+    sqlx::query("DELETE FROM run_inputs WHERE run_id = $1")
+        .bind(running.as_uuid())
+        .execute(db.pool())
+        .await?;
+    set_run_sql(&db, running, "base_seq = 0").await?;
+    assert!(store.get_run(running).await?.holds_thread);
+    let behind = store
+        .enqueue_run(human_turn(user.id, runner_thread, "queued behind"))
+        .await?;
+
+    // Its counterpart waiting for a computer resource is equally unresumable: the wait died
+    // with the process that owned it.
+    let waiter = new_bot(store, user.id, "Resource Waiter").await?;
+    let waiter_thread = waiter.assistant.direct_thread_id.ok_or("thread")?;
+    let (waiting, _) = start_run(store, bot_turn(user.id, &waiter, "waiting on desktop")?).await?;
+    sqlx::query("DELETE FROM run_inputs WHERE run_id = $1")
+        .bind(waiting.as_uuid())
+        .execute(db.pool())
+        .await?;
+    set_run_sql(
+        &db,
+        waiting,
+        "base_seq = 0, status = 'waiting_resource'::run_status, resource = 'desktop:x'",
+    )
+    .await?;
+    let behind_wait = store
+        .enqueue_run(human_turn(user.id, waiter_thread, "queued behind the wait"))
+        .await?;
+
+    let report = store.recover_startup().await?;
+    assert_eq!(
+        report,
+        RecoveryReport {
+            interrupted_runs: 2,
+            ..RecoveryReport::default()
+        },
+        "durable work is interrupted, never silently retried"
+    );
+
+    for (run, thread) in [(running, runner_thread), (waiting, waiter_thread)] {
+        assert_eq!(run_status(store, run).await?, RunStatus::Interrupted);
+        assert_eq!(
+            db.count(&format!(
+                "SELECT count(*) FROM runs WHERE id = '{run}' AND NOT holds_thread \
+                 AND resource = '' AND waiting_prompt IS NULL AND error_code = 'run_interrupted'"
+            ))
+            .await?,
+            1,
+            "the interrupted run carries no live wait, resource or slot"
+        );
+        assert!(
+            store
+                .get_thread(user.id, thread)
+                .await?
+                .active_run_id
+                .is_none()
+        );
+    }
+
+    // A second pass repairs nothing and leaves the terminal runs alone.
+    assert_eq!(store.recover_startup().await?, RecoveryReport::default());
+    assert_eq!(run_status(store, running).await?, RunStatus::Interrupted);
+    assert_eq!(run_status(store, waiting).await?, RunStatus::Interrupted);
+    assert_eq!(
+        db.count("SELECT count(*) FROM runs WHERE status = 'queued' AND background = false")
+            .await?,
+        2,
+        "only the turns queued behind them remain queued"
+    );
+
+    // Releasing the slot lets the queued turns run.
+    let next = store
+        .claim_next_run(runner_thread, false)
+        .await?
+        .ok_or("the slot must be free after interruption")?;
+    assert_eq!(next.snapshot.run_id, behind.run_id);
+    let next_wait = store
+        .claim_next_run(waiter_thread, false)
+        .await?
+        .ok_or("the resource wait's slot must be free too")?;
+    assert_eq!(next_wait.snapshot.run_id, behind_wait.run_id);
+    db.teardown().await
+}
+
+#[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
+async fn recovery_resumes_durable_runs_only_from_a_matching_breakpoint() -> TestResult {
+    let db = db!();
+    let store = db.store();
+    let user = create_user(store, "durable-resume").await?;
+
+    // A durable Bot run whose checkpoint names the latest staged canonical message is a safe
+    // breakpoint: it returns to the queue instead of being interrupted, and keeps its progress.
+    let resumable = new_bot(store, user.id, "Resumable").await?;
+    let (resumed, _) = start_run(store, bot_turn(user.id, &resumable, "keep going")?).await?;
+    sqlx::query("DELETE FROM run_inputs WHERE run_id = $1")
+        .bind(resumed.as_uuid())
+        .execute(db.pool())
+        .await?;
+    let staged_seq: i64 = sqlx::query_scalar(
+        "INSERT INTO canonical_messages (thread_id, run_id, round_id, payload, staged)
+         VALUES ($1, $2, 'r1', '{}'::jsonb, true) RETURNING seq",
+    )
+    .bind(
+        resumable
+            .assistant
+            .direct_thread_id
+            .ok_or("thread")?
+            .as_uuid(),
+    )
+    .bind(resumed.as_uuid())
+    .fetch_one(db.pool())
+    .await?;
+    let checkpoint = json!({
+        "round": 1,
+        "remaining": 3,
+        "staged_seq": staged_seq,
+        "finish_only": false,
+        "replan": false,
+    });
+    set_run_sql(
+        &db,
+        resumed,
+        &format!("base_seq = 0, computer_granted = true, checkpoint = '{checkpoint}'::jsonb"),
+    )
+    .await?;
+
+    // The same shape whose staged sequence no longer matches the run's newest staged message
+    // is a stale breakpoint: resuming would replay uncommitted work, so it is interrupted.
+    let stale = new_bot(store, user.id, "Stale").await?;
+    let (stale_run, _) = start_run(store, bot_turn(user.id, &stale, "lost its place")?).await?;
+    sqlx::query("DELETE FROM run_inputs WHERE run_id = $1")
+        .bind(stale_run.as_uuid())
+        .execute(db.pool())
+        .await?;
+    set_run_sql(
+        &db,
+        stale_run,
+        &format!(
+            "base_seq = 0, checkpoint = '{}'::jsonb",
+            json!({
+                "round": 2,
+                "remaining": 1,
+                "staged_seq": staged_seq + 99,
+                "finish_only": false,
+                "replan": false,
+            })
+        ),
+    )
+    .await?;
+
+    let report = store.recover_startup().await?;
+    assert_eq!(
+        report,
+        RecoveryReport {
+            interrupted_runs: 1,
+            ..RecoveryReport::default()
+        },
+        "exactly the stale breakpoint is abandoned"
+    );
+    let queued = store.get_run(resumed).await?;
+    assert_eq!(queued.phase, RunPhase::Queued);
+    assert_eq!(
+        db.count(&format!(
+            "SELECT count(*) FROM runs WHERE id = '{resumed}' AND NOT holds_thread \
+             AND NOT computer_granted AND resource = '' \
+             AND checkpoint ->> 'staged_seq' = '{staged_seq}'"
+        ))
+        .await?,
+        1,
+        "the resumed run keeps its breakpoint but releases the live slot and computer"
+    );
+    assert_eq!(run_status(store, stale_run).await?, RunStatus::Interrupted);
+
+    // Recovery is idempotent for the resumable run: a second pass neither drops it nor requeues
+    // it again, and the queued run is claimable exactly once.
+    assert_eq!(store.recover_startup().await?, RecoveryReport::default());
+    assert_eq!(store.get_run(resumed).await?.phase, RunPhase::Queued);
+    let progress = store.bot_checkpoint(resumed).await?.ok_or("progress")?;
+    assert_eq!(progress.remaining, 3);
+    assert!(progress.wait.is_none());
+    let claimed = store
+        .claim_next_run(queued.thread_id, false)
+        .await?
+        .ok_or("the resumed run is claimable")?;
+    assert_eq!(claimed.snapshot.run_id, resumed);
     db.teardown().await
 }
 
@@ -1691,6 +1997,9 @@ async fn staged_segments_of_private_runs_publish_atomically_in_commit_order() ->
         .append_canonical_message(canonical(thread, Some(chat), &c1, false))
         .await?;
     store
+        .mark_run_admitted(thread, private.run_id, true)
+        .await?;
+    store
         .append_canonical_message(canonical(thread, Some(private.run_id), &p1, true))
         .await?;
     store
@@ -1706,6 +2015,14 @@ async fn staged_segments_of_private_runs_publish_atomically_in_commit_order() ->
             .collect::<Vec<_>>()
     };
     // While staged, the private segment is invisible to every reader of the thread.
+    assert_eq!(
+        contents(store.run_history(thread, private.run_id, false).await?),
+        ["chat-1", "private-1", "private-2"]
+    );
+    assert_eq!(
+        contents(store.run_history(thread, private.run_id, true).await?),
+        ["private-1", "private-2"]
+    );
     assert_eq!(
         contents(store.list_canonical_messages(thread, None).await?),
         ["chat-1", "chat-2"]

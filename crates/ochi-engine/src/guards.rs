@@ -1,12 +1,10 @@
-//! Loop detection, shared execution budgets, TaskState continuity, and
-//! deterministic execution-evidence verification (`exec` joined with `job`).
+//! Loop detection, shared execution budgets, and TaskState continuity.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, Utc};
-use ochi_protocol::domain::{ItemBody, RunItem, ToolStepStatus};
+use ochi_protocol::domain::ToolStepStatus;
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::RunId;
 use ochi_protocol::tools::ToolExecutionPolicy;
@@ -42,6 +40,14 @@ impl ExecutionBudget {
             .map_err(|_| {
                 EngineError::domain(ErrorCode::RunTimeout, "shared model-round budget exhausted")
             })
+    }
+
+    pub fn acquire_research_round(&self) -> bool {
+        self.remaining
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |rounds| {
+                (rounds > 1).then(|| rounds - 1)
+            })
+            .is_ok()
     }
 
     /// Returns the rounds left.
@@ -242,149 +248,8 @@ pub struct TaskState {
     pub updated_at: DateTime<Utc>,
 }
 
-/// One observed command execution joined with any later `job` poll results in
-/// execution order (not completion order).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExecutionObservation {
-    pub step_id: String,
-    pub result_step_id: String,
-    pub command: String,
-    pub job_id: String,
-    pub successful: bool,
-    pub logs: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ExecArgsWire {
-    #[serde(default)]
-    command: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct JobArgsWire {
-    #[serde(default)]
-    job_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ExecOutputWire {
-    #[serde(default)]
-    job_id: String,
-    #[serde(default)]
-    status: String,
-    exit_code: Option<i64>,
-    #[serde(default)]
-    timed_out: bool,
-    #[serde(rename = "isError", default)]
-    is_error: bool,
-    #[serde(default)]
-    error: String,
-    #[serde(default)]
-    stdout: String,
-    #[serde(default)]
-    stderr: String,
-}
-
-impl ExecutionObservation {
-    fn apply_outcome(&mut self, result_step_id: &str, status: ToolStepStatus, out: ExecOutputWire) {
-        result_step_id.clone_into(&mut self.result_step_id);
-        self.successful = status == ToolStepStatus::Completed
-            && out.exit_code == Some(0)
-            && !out.timed_out
-            && !out.is_error
-            && out.error.is_empty()
-            && (out.status == "completed" || (out.job_id.is_empty() && out.status.is_empty()));
-        if !out.stdout.is_empty() {
-            self.logs.push(out.stdout);
-        }
-        if !out.stderr.is_empty() {
-            self.logs.push(out.stderr);
-        }
-    }
-}
-
-/// Joins `exec` tool items with subsequent `job` observations in execution order.
-///
-/// Running services, cancelled jobs, and timed-out jobs never count as successful
-/// checks. Both the initial execution step ID and the final result step ID remain
-/// identifiable without rewriting the original `exec` tool item.
-pub fn collect_execution_observations(items: &[RunItem]) -> Vec<ExecutionObservation> {
-    let mut observations: Vec<ExecutionObservation> = Vec::new();
-    let mut by_job_id: HashMap<String, usize> = HashMap::new();
-
-    for item in items {
-        let ItemBody::Tool {
-            name,
-            status,
-            arguments,
-            output,
-            ..
-        } = &item.body
-        else {
-            continue;
-        };
-        let Some(args_val) = arguments else {
-            continue;
-        };
-        let output_str = output.as_deref().unwrap_or("");
-
-        match name.as_str() {
-            "exec" => {
-                let Ok(args) = serde_json::from_value::<ExecArgsWire>(args_val.clone()) else {
-                    continue;
-                };
-                if args.command.is_empty() {
-                    continue;
-                }
-                let mut obs = ExecutionObservation {
-                    step_id: item.source_id.clone(),
-                    result_step_id: item.source_id.clone(),
-                    command: args.command,
-                    job_id: String::new(),
-                    successful: false,
-                    logs: Vec::new(),
-                };
-                if let Ok(parsed) = serde_json::from_str::<ExecOutputWire>(output_str) {
-                    obs.job_id.clone_from(&parsed.job_id);
-                    obs.apply_outcome(&item.source_id, *status, parsed);
-                }
-                let idx = observations.len();
-                if !obs.job_id.is_empty() {
-                    by_job_id.insert(obs.job_id.clone(), idx);
-                }
-                observations.push(obs);
-            }
-            "job" => {
-                if *status != ToolStepStatus::Completed {
-                    continue;
-                }
-                let Ok(args) = serde_json::from_value::<JobArgsWire>(args_val.clone()) else {
-                    continue;
-                };
-                let Ok(parsed) = serde_json::from_str::<ExecOutputWire>(output_str) else {
-                    continue;
-                };
-                if parsed.job_id.is_empty() || parsed.job_id != args.job_id {
-                    continue;
-                }
-                if let Some(&idx) = by_job_id.get(&parsed.job_id)
-                    && let Some(obs) = observations.get_mut(idx)
-                {
-                    obs.apply_outcome(&item.source_id, *status, parsed);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    observations
-}
-
 #[cfg(test)]
 mod tests {
-    use ochi_protocol::domain::{ItemState, ToolStepOutcome};
-    use ochi_protocol::ids::{OccurrenceId, RoundId};
-
     use super::*;
 
     fn ro_policy() -> ToolExecutionPolicy {
@@ -511,54 +376,5 @@ mod tests {
                 assert_eq!(res, Some(LoopStopReason::NoProgressCycle));
             }
         }
-    }
-
-    #[test]
-    fn execution_evidence_joins_deferred_exec_with_job_in_execution_order() {
-        let round = RoundId::from_raw("r1");
-        let items = vec![
-            RunItem {
-                id: OccurrenceId::from_raw("o1"),
-                seq: 1,
-                source_id: "call_exec_1".to_owned(),
-                round_id: round.clone(),
-                state: ItemState::Completed,
-                body: ItemBody::Tool {
-                    name: "exec".to_owned(),
-                    status: ToolStepStatus::Completed,
-                    outcome: Some(ToolStepOutcome::Success),
-                    arguments: Some(serde_json::json!({"command": "cargo test"})),
-                    output: Some(r#"{"job_id":"j1","status":"running"}"#.to_owned()),
-                    screenshot_artifact_id: None,
-                    duration_ms: Some(100),
-                },
-            },
-            RunItem {
-                id: OccurrenceId::from_raw("o2"),
-                seq: 2,
-                source_id: "call_job_1".to_owned(),
-                round_id: round,
-                state: ItemState::Completed,
-                body: ItemBody::Tool {
-                    name: "job".to_owned(),
-                    status: ToolStepStatus::Completed,
-                    outcome: Some(ToolStepOutcome::Success),
-                    arguments: Some(serde_json::json!({"job_id": "j1"})),
-                    output: Some(
-                        r#"{"job_id":"j1","status":"completed","exit_code":0,"stdout":"ok"}"#
-                            .to_owned(),
-                    ),
-                    screenshot_artifact_id: None,
-                    duration_ms: Some(50),
-                },
-            },
-        ];
-
-        let obs = collect_execution_observations(&items);
-        assert_eq!(obs.len(), 1);
-        assert_eq!(obs[0].step_id, "call_exec_1");
-        assert_eq!(obs[0].result_step_id, "call_job_1");
-        assert!(obs[0].successful);
-        assert_eq!(obs[0].logs, vec!["ok".to_owned()]);
     }
 }

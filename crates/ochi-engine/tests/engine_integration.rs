@@ -1748,7 +1748,10 @@ async fn multi_round_run_batches_read_only_tools_around_barriers_and_applies_ste
     let canonical = h.store().list_canonical_messages(thread.id, None).await?;
     let steering_rows: Vec<_> = canonical
         .iter()
-        .filter(|m| m.payload["content"] == "Prefer morning flights.")
+        .filter(|m| {
+            m.payload["provenance"] == "steering_instruction"
+                && m.payload["parts"][0]["text"] == "Prefer morning flights."
+        })
         .collect();
     assert_eq!((steering_rows.len(), steering_rows[0].seq), (1, seq));
     let finished = h.store().get_run(run.run_id).await?;
@@ -1786,6 +1789,180 @@ async fn multi_round_run_batches_read_only_tools_around_barriers_and_applies_ste
     assert_eq!(
         (reply.content.as_str(), reply.step_count, reply.has_process),
         ("Itinerary drafted.", 4, true)
+    );
+    h.finish().await
+}
+
+// ═══ Shared round budget: tool-free final answer & research reservation ══════
+
+/// Lowers the app-wide tool-round budget before the next run is claimed.
+async fn set_max_tool_rounds(h: &Harness, rounds: i32) -> TestResult {
+    let mut settings = h.store().get_app_settings().await?;
+    settings.max_tool_rounds = rounds;
+    h.engine.update_app_settings(&settings).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
+async fn an_exhausted_round_budget_answers_tool_free_from_the_final_round_only() -> TestResult {
+    let h = harness!(Harness::live(vec![
+        Reply::Tools(vec![call(
+            "call-1",
+            "task_update",
+            &json!({ "objective": "Ship it" })
+        )]),
+        Reply::text("Shipped so far."),
+        Reply::Tools(vec![call(
+            "call-2",
+            "task_update",
+            &json!({ "objective": "Ship it" })
+        )]),
+        Reply::Tools(vec![call(
+            "call-3",
+            "task_update",
+            &json!({ "objective": "Ship it" })
+        )]),
+    ]));
+    // One tool round plus the answer round the loop always keeps in reserve.
+    set_max_tool_rounds(&h, 1).await?;
+    let thread = h.thread(false).await?;
+    let run = h.submit(thread.id, "ship it").await?.run_id;
+    h.wait_for_status(run, RunStatus::Completed).await?;
+
+    let requests = h.mock()?.chat_requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "no round beyond the budget was requested"
+    );
+    assert!(
+        tool_names(&requests[0]).contains(&"task_update".to_owned()),
+        "the budgeted tool round still offers tools"
+    );
+    assert!(
+        tool_names(&requests[1]).is_empty(),
+        "the last budgeted round offers no tools at all"
+    );
+    let final_round = transcript(&requests[1]);
+    assert!(
+        final_round.contains("Tools are no longer available"),
+        "{final_round}"
+    );
+    assert!(
+        final_round.contains("Ship it"),
+        "tool results still reach the closing round"
+    );
+    let reply = h
+        .store()
+        .list_messages(thread.id, 10)
+        .await?
+        .pop()
+        .ok_or("assistant message")?;
+    assert_eq!(
+        (reply.content.as_str(), reply.step_count),
+        ("Shipped so far.", 1),
+        "only the closing round's text becomes the visible answer"
+    );
+
+    // A model that keeps asking for tools after the budget is gone fails the run visibly.
+    let refused = h.submit(thread.id, "ship it again").await?.run_id;
+    h.wait_for_status(refused, RunStatus::Failed).await?;
+    let failed = h.store().get_run(refused).await?;
+    let RunPhase::Terminal {
+        outcome: TerminalOutcome::Failed { code, .. },
+    } = failed.phase
+    else {
+        return Err("expected a failed run".into());
+    };
+    assert_eq!(code, ErrorCode::RunFailed);
+    h.finish().await
+}
+
+#[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
+async fn a_research_child_spends_shared_rounds_but_keeps_the_parents_answer_round() -> TestResult {
+    let h = harness!(Harness::live(vec![
+        Reply::Tools(vec![call(
+            "call-r",
+            "research",
+            &json!({ "question": "What is X?" })
+        )]),
+        // The isolated child may use tools while more than one shared round remains.
+        Reply::Tools(vec![call(
+            "research-call",
+            "read_file",
+            &json!({ "path": "secret" })
+        )]),
+        Reply::text("X is 42."),
+        Reply::text("X is 42, researched."),
+    ]));
+    set_max_tool_rounds(&h, 3).await?;
+    let thread = h.thread(false).await?;
+    let run = h.submit(thread.id, "tell me about X").await?.run_id;
+    h.wait_for_status(run, RunStatus::Completed).await?;
+
+    let requests = h.mock()?.chat_requests();
+    assert_eq!(
+        requests.len(),
+        4,
+        "one parent tool round, two research rounds, the parent answer round"
+    );
+    assert_eq!(
+        tool_names(&requests[1]),
+        ["web_search"],
+        "the child only ever sees its own tool"
+    );
+    assert!(
+        tool_names(&requests[2]).is_empty(),
+        "the last shared round is reserved for the parent's answer"
+    );
+    let child = transcript(&requests[2]);
+    assert!(
+        child.contains("Tool is unavailable in isolated research."),
+        "{child}"
+    );
+    assert!(
+        !child.contains("tell me about X"),
+        "research never sees the parent conversation"
+    );
+    assert!(
+        tool_names(&requests[3]).is_empty() && transcript(&requests[3]).contains("X is 42."),
+        "the synthesis is what the closing round builds on"
+    );
+
+    // The child leaves no trace of its own rounds in the parent's canonical history.
+    let canonical = h.store().list_canonical_messages(thread.id, None).await?;
+    let roles: Vec<_> = canonical
+        .iter()
+        .map(|m| m.payload["role"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
+    assert!(
+        !canonical
+            .iter()
+            .any(|m| m.payload.to_string().contains("isolated research sub-task")),
+        "the child's conversation stays private"
+    );
+    let finished = h.store().get_run(run).await?;
+    let research_output = finished
+        .items
+        .iter()
+        .find_map(|item| match &item.body {
+            ItemBody::Tool { output, .. } if item.source_id == "call-r" => output.clone(),
+            _ => None,
+        })
+        .ok_or("research tool output")?;
+    assert!(research_output.contains("X is 42."), "{research_output}");
+    let reply = h
+        .store()
+        .list_messages(thread.id, 10)
+        .await?
+        .pop()
+        .ok_or("assistant message")?;
+    assert_eq!(
+        (reply.content.as_str(), reply.step_count),
+        ("X is 42, researched.", 1)
     );
     h.finish().await
 }
@@ -2148,6 +2325,104 @@ async fn bug_resumed_bot_run_delivers_the_humans_answer_as_the_tool_result() -> 
         .map(|m| m.payload["role"].as_str().unwrap_or_default().to_owned())
         .collect();
     assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
+    rig.finish().await
+}
+
+#[tokio::test]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
+async fn a_resumed_bot_tool_group_asks_each_question_only_once() -> TestResult {
+    let rig = bot_rig(vec![
+        Reply::Tools(vec![
+            call(
+                "call-1",
+                "request_user_input",
+                &json!({ "question": "Which colour?" }),
+            ),
+            call(
+                "call-2",
+                "request_user_input",
+                &json!({ "question": "Which size?" }),
+            ),
+        ]),
+        Reply::text("Both noted."),
+    ])
+    .await?;
+    let h = &rig.h;
+    let (run, first) = park_one_question(&rig, "order a shirt").await?;
+    assert_eq!(first.question, "Which colour?");
+
+    // Resuming replays the whole pending tool group, but the call the human already answered
+    // is served from the checkpoint instead of being asked a second time.
+    h.engine
+        .respond_to_run(
+            h.user.id,
+            run,
+            &RespondToRunRequest::Question {
+                checkpoint_id: first.checkpoint_id,
+                answer: "blue".to_owned(),
+            },
+        )
+        .await?;
+    h.wait_for_status(run, RunStatus::WaitingUser).await?;
+    let RunPhase::WaitingUser { prompt: second } = h.store().get_run(run).await?.phase else {
+        return Err("run is not waiting".into());
+    };
+    assert_eq!(
+        second.question, "Which size?",
+        "the answered question is never asked again"
+    );
+    h.engine
+        .respond_to_run(
+            h.user.id,
+            run,
+            &RespondToRunRequest::Question {
+                checkpoint_id: second.checkpoint_id,
+                answer: "M".to_owned(),
+            },
+        )
+        .await?;
+    h.wait_for_status(run, RunStatus::Completed).await?;
+
+    // One run, two questions, two answers: neither question was doubled.
+    assert_eq!(db_count(&h.db, "SELECT count(*) FROM runs").await?, 1);
+    let finished = h.store().get_run(run).await?;
+    let answered: Vec<_> = finished
+        .decisions
+        .iter()
+        .map(|d| (d.outcome, d.answer.clone()))
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            (DecisionOutcome::Answered, Some("blue".to_owned())),
+            (DecisionOutcome::Answered, Some("M".to_owned())),
+        ]
+    );
+    let requests = h.mock()?.chat_requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "only the second resume reaches the model"
+    );
+    let resumed_tail = roles_and_text(&requests[1]);
+    for answer in ["blue", "M"] {
+        assert!(
+            resumed_tail
+                .iter()
+                .any(|(role, text)| role == "tool" && text == answer),
+            "{resumed_tail:?}"
+        );
+    }
+    let canonical = h.store().list_canonical_messages(rig.thread, None).await?;
+    let roles: Vec<_> = canonical
+        .iter()
+        .map(|m| m.payload["role"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        roles,
+        ["user", "assistant", "tool", "tool", "assistant"],
+        "each tool call is answered exactly once"
+    );
     rig.finish().await
 }
 

@@ -17,7 +17,7 @@ use ochi_store::Store;
 use ochi_store::bots_collab::{
     BotDelivery, BotGroupMember, DeliveryReplyAdmission, SendBotMessageInput,
 };
-use ochi_store::runs::{BotCheckpointState, CompleteRunInput, RunCheckpointUpdate};
+use ochi_store::runs::{BotCheckpointState, CompleteRunInput};
 use ochi_workspace::WorkspaceManager;
 use ochi_workspace::scope::ToolResult;
 use serde_json::{Value, json};
@@ -185,25 +185,9 @@ pub async fn park_bot_run(
     ctx.handle
         .park(prompt, move |snapshot| async move {
             store_clone
-                .checkpoint_run(RunCheckpointUpdate {
-                    run_id: snapshot.run_id,
-                    attempt,
-                    phase: &snapshot.phase,
-                    items: &snapshot.items,
-                    artifacts: &snapshot.artifacts,
-                    usage: &snapshot.usage,
-                    decisions: &snapshot.decisions,
-                    checkpoint: Some(&cp_json),
-                    computer_granted: snapshot.computer_granted,
-                    // Durable Bot parking releases the chat thread slot.
-                    holds_thread: false,
-                })
+                .checkpoint_snapshot(&snapshot, attempt, Some(&cp_json))
                 .await
-                .map_err(|err| err.to_string())?;
-            store_clone
-                .raise_run_seq(snapshot.run_id, snapshot.seq)
-                .await
-                .map_err(|err| err.to_string())
+                .map(drop)
         })
         .await?;
     Ok(())

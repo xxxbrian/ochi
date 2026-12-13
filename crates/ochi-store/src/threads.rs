@@ -389,6 +389,7 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(StoreError::NotFound)?;
+        self.thread_changed(thread_id);
         Ok(revision)
     }
 
@@ -420,6 +421,7 @@ impl Store {
         .bind(title)
         .execute(&self.pool)
         .await?;
+        self.thread_changed(thread_id);
         Ok(())
     }
 
@@ -485,6 +487,7 @@ impl Store {
 
         let updated = fetch_thread_tx(&mut tx, user_id, thread_id).await?;
         tx.commit().await?;
+        self.thread_changed(thread_id);
         Ok(updated)
     }
 
@@ -572,6 +575,7 @@ impl Store {
         if deleted.rows_affected() == 0 {
             return Err(StoreError::NotFound);
         }
+        self.thread_changed(thread_id);
         Ok(())
     }
 

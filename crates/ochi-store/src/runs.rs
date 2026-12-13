@@ -80,12 +80,22 @@ pub struct BotCheckpointState {
     pub answer: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BotProgress {
+    pub round: usize,
+    pub remaining: usize,
+    pub staged_seq: i64,
+    pub finish_only: bool,
+    pub replan: bool,
+    #[serde(flatten)]
+    pub wait: Option<BotCheckpointState>,
+}
+
 /// The parked run row a Bot checkpoint answer applies to.
 #[derive(FromRow)]
 struct ParkedBotRun {
     status: RunStatus,
     waiting_prompt: Option<Json<WaitingPrompt>>,
-    checkpoint: Option<Json<BotCheckpointState>>,
     decisions: Json<Vec<RunDecision>>,
 }
 
@@ -161,6 +171,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let snapshot = Self::enqueue_run_tx(&mut tx, &input).await?;
         tx.commit().await?;
+        self.thread_changed(input.thread_id);
         Ok(snapshot)
     }
 
@@ -228,6 +239,7 @@ impl Store {
             .await?;
         }
         tx.commit().await?;
+        self.thread_changed(thread_id);
         Ok(snapshots)
     }
 
@@ -359,7 +371,11 @@ impl Store {
         .ok_or(StoreError::Conflict(ErrorCode::ThreadBusy))?;
 
         let input = sqlx::query_as::<_, (String, Json<Vec<ArtifactId>>)>(
-            "SELECT message, attachment_ids FROM run_inputs WHERE run_id = $1",
+            "SELECT message, attachment_ids FROM run_inputs WHERE run_id = $1
+             UNION ALL
+             SELECT content, '[]'::jsonb FROM messages
+             WHERE run_id = $1 AND role = 'user' AND NOT archived
+               AND NOT EXISTS (SELECT FROM run_inputs WHERE run_id = $1)",
         )
         .bind(run_id)
         .fetch_optional(&mut *tx)
@@ -370,13 +386,29 @@ impl Store {
         };
 
         tx.commit().await?;
-
+        self.thread_changed(thread_id);
         Ok(Some(ClaimedRun {
             snapshot: claimed.snapshot,
             attempt: claimed.attempt,
             pending_message,
             pending_attachment_ids,
         }))
+    }
+
+    pub async fn release_unstarted_claim(&self, run_id: RunId, attempt: i64) -> StoreResult<()> {
+        let thread = sqlx::query_scalar(
+            "UPDATE runs SET status = 'queued', holds_thread = false,
+                    seq = seq + 1, updated_at = now()
+             WHERE id = $1 AND attempt = $2 AND status = 'running' RETURNING thread_id",
+        )
+        .bind(run_id)
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(thread_id) = thread {
+            self.thread_changed(thread_id);
+        }
+        Ok(())
     }
 
     /// Serializes cancellation with claiming, parking, and finishing the owned run.
@@ -398,6 +430,7 @@ impl Store {
         .await?
         .ok_or(StoreError::NotFound)?;
 
+        let thread_id = snapshot.thread_id;
         let result = match snapshot.phase {
             RunPhase::Terminal { .. } => RunCancellation::AlreadyTerminal(snapshot),
             RunPhase::Cancelling { actor } => RunCancellation::Cancelling { snapshot, actor },
@@ -435,6 +468,7 @@ impl Store {
         };
 
         tx.commit().await?;
+        self.thread_changed(thread_id);
         Ok(result)
     }
 
@@ -442,6 +476,38 @@ impl Store {
     pub async fn checkpoint_run(
         &self,
         update: RunCheckpointUpdate<'_>,
+    ) -> StoreResult<RunSnapshotDto> {
+        self.checkpoint_at(update, 0).await
+    }
+
+    pub async fn checkpoint_snapshot(
+        &self,
+        snapshot: &RunSnapshotDto,
+        attempt: i64,
+        checkpoint: Option<&Value>,
+    ) -> StoreResult<RunSnapshotDto> {
+        self.checkpoint_at(
+            RunCheckpointUpdate {
+                run_id: snapshot.run_id,
+                attempt,
+                phase: &snapshot.phase,
+                items: &snapshot.items,
+                artifacts: &snapshot.artifacts,
+                usage: &snapshot.usage,
+                decisions: &snapshot.decisions,
+                checkpoint,
+                computer_granted: snapshot.computer_granted,
+                holds_thread: snapshot.holds_thread,
+            },
+            snapshot.seq,
+        )
+        .await
+    }
+
+    async fn checkpoint_at(
+        &self,
+        update: RunCheckpointUpdate<'_>,
+        seq: i64,
     ) -> StoreResult<RunSnapshotDto> {
         let status = update.phase.status();
         let (resource, cancel_actor, waiting_prompt) = match update.phase {
@@ -451,10 +517,10 @@ impl Store {
             _ => ("", None, None),
         };
 
-        sqlx::query_as(&format!(
+        let snapshot: RunSnapshotDto = sqlx::query_as(&format!(
             "UPDATE runs
              SET status = $3::run_status,
-                 seq = seq + 1,
+                 seq = GREATEST(seq + 1, $14),
                  resource = $4,
                  cancel_actor = COALESCE($5, ''),
                  waiting_prompt = $6,
@@ -462,7 +528,9 @@ impl Store {
                  artifacts = $8,
                  usage = $9,
                  decisions = $10,
-                 checkpoint = COALESCE($11, checkpoint),
+                 checkpoint = CASE WHEN $11::jsonb ? 'checkpoint_id'
+                                   THEN COALESCE(checkpoint, '{{}}'::jsonb) || $11
+                                   ELSE COALESCE($11, checkpoint) END,
                  computer_granted = $12,
                  holds_thread = $13,
                  updated_at = now()
@@ -483,9 +551,12 @@ impl Store {
         .bind(update.checkpoint)
         .bind(update.computer_granted)
         .bind(update.holds_thread)
+        .bind(seq)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or(StoreError::Conflict(ErrorCode::Conflict))
+        .ok_or(StoreError::Conflict(ErrorCode::Conflict))?;
+        self.thread_changed(snapshot.thread_id);
+        Ok(snapshot)
     }
 
     /// Transitions a run into a terminal outcome, clearing any pending `run_inputs`
@@ -495,6 +566,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let snapshot = Self::complete_run_tx(&mut tx, input).await?;
         tx.commit().await?;
+        self.thread_changed(snapshot.thread_id);
         Ok(snapshot)
     }
 
@@ -503,6 +575,14 @@ impl Store {
     pub async fn finish_claimed_run(
         &self,
         input: CompleteRunInput<'_>,
+    ) -> StoreResult<RunSnapshotDto> {
+        self.finish_claimed_run_at(input, 0).await
+    }
+
+    pub async fn finish_claimed_run_at(
+        &self,
+        input: CompleteRunInput<'_>,
+        seq: i64,
     ) -> StoreResult<RunSnapshotDto> {
         let mut tx = self.pool.begin().await?;
         let current = sqlx::query_as::<_, RunSnapshotDto>(&format!(
@@ -523,7 +603,7 @@ impl Store {
                 } else {
                     input.decisions
                 };
-                Self::complete_run_tx(
+                Self::complete_run_at_tx(
                     &mut tx,
                     CompleteRunInput {
                         outcome: &TerminalOutcome::Cancelled { actor },
@@ -531,18 +611,28 @@ impl Store {
                         decisions,
                         ..input
                     },
+                    seq,
                 )
                 .await?
             }
-            _ => Self::complete_run_tx(&mut tx, input).await?,
+            _ => Self::complete_run_at_tx(&mut tx, input, seq).await?,
         };
         tx.commit().await?;
+        self.thread_changed(snapshot.thread_id);
         Ok(snapshot)
     }
 
     async fn complete_run_tx(
         tx: &mut Transaction<'_, Postgres>,
         input: CompleteRunInput<'_>,
+    ) -> StoreResult<RunSnapshotDto> {
+        Self::complete_run_at_tx(tx, input, 0).await
+    }
+
+    async fn complete_run_at_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        input: CompleteRunInput<'_>,
+        seq: i64,
     ) -> StoreResult<RunSnapshotDto> {
         let (status, cancel_actor, error_code, error_message, error_params) = match input.outcome {
             TerminalOutcome::Completed => (RunStatus::Completed, None, None, None, None),
@@ -572,7 +662,7 @@ impl Store {
         let snapshot = sqlx::query_as::<_, RunSnapshotDto>(&format!(
             "UPDATE runs
              SET status = $3::run_status,
-                 seq = seq + 1,
+                 seq = GREATEST(seq + 1, $12),
                  holds_thread = false,
                  computer_granted = false,
                  waiting_prompt = NULL,
@@ -601,6 +691,7 @@ impl Store {
         .bind(Json(input.artifacts))
         .bind(Json(input.usage))
         .bind(Json(input.decisions))
+        .bind(seq)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(StoreError::Conflict(ErrorCode::Conflict))?;
@@ -611,18 +702,10 @@ impl Store {
             .execute(&mut **tx)
             .await?;
 
-        // Archive any unpublished staged canonical rows on non-completed terminal outcomes
-        // (cancelled, failed, interrupted) so orphan `staged = true` rows never accumulate.
-        if !matches!(input.outcome, TerminalOutcome::Completed) {
-            sqlx::query(
-                "UPDATE canonical_messages
-                 SET archived = true, staged = false
-                 WHERE thread_id = $1 AND run_id = $2 AND staged AND NOT archived",
-            )
-            .bind(snapshot.thread_id)
-            .bind(input.run_id)
-            .execute(&mut **tx)
-            .await?;
+        if matches!(input.outcome, TerminalOutcome::Completed) && !snapshot.background {
+            Self::publish_staged_tx(tx, snapshot.thread_id, input.run_id).await?;
+        } else {
+            Self::archive_staged_tx(tx, snapshot.thread_id, input.run_id).await?;
         }
 
         // Publish visible assistant message projection when non-empty prose was produced.
@@ -657,20 +740,9 @@ impl Store {
         Ok(snapshot)
     }
 
-    /// Raises `runs.seq` to the live projection sequence, so later database-side
-    /// transitions of a parked run outrank what its `RunHandle` last published.
-    pub async fn raise_run_seq(&self, run_id: RunId, seq: i64) -> StoreResult<()> {
-        sqlx::query("UPDATE runs SET seq = GREATEST(seq, $2) WHERE id = $1")
-            .bind(run_id)
-            .bind(seq)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     /// The Bot checkpoint stored on a run, if it has one.
-    pub async fn bot_checkpoint(&self, run_id: RunId) -> StoreResult<Option<BotCheckpointState>> {
-        let checkpoint: Option<Option<Json<BotCheckpointState>>> =
+    pub async fn bot_checkpoint(&self, run_id: RunId) -> StoreResult<Option<BotProgress>> {
+        let checkpoint: Option<Option<Json<BotProgress>>> =
             sqlx::query_scalar("SELECT checkpoint FROM runs WHERE id = $1")
                 .bind(run_id)
                 .fetch_optional(&self.pool)
@@ -692,7 +764,7 @@ impl Store {
 
         let mut tx = self.pool.begin().await?;
         let parked = sqlx::query_as::<_, ParkedBotRun>(
-            "SELECT r.status, r.waiting_prompt, r.checkpoint, r.decisions
+            "SELECT r.status, r.waiting_prompt, r.decisions
              FROM runs r
              JOIN threads t ON t.id = r.thread_id
              WHERE r.id = $1 AND t.user_id = $2
@@ -725,48 +797,56 @@ impl Store {
         });
 
         if outcome == DecisionOutcome::Stopped {
-            sqlx::query(
-                "UPDATE runs
-                 SET status = 'cancelled'::run_status,
-                     cancel_actor = 'user',
-                     holds_thread = false,
-                     waiting_prompt = NULL,
-                     decisions = $2,
-                     seq = seq + 1,
-                     updated_at = now()
-                 WHERE id = $1",
-            )
+            let Attempted { attempt, snapshot } = sqlx::query_as(&format!(
+                "SELECT {RUN_SELECT_COLUMNS} FROM runs WHERE id = $1"
+            ))
             .bind(run_id)
-            .bind(Json(&decisions))
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
+            .await?;
+            Self::complete_run_tx(
+                &mut tx,
+                CompleteRunInput {
+                    run_id,
+                    attempt,
+                    outcome: &TerminalOutcome::Cancelled {
+                        actor: CancelActor::User,
+                    },
+                    items: &snapshot.items,
+                    artifacts: &snapshot.artifacts,
+                    usage: &snapshot.usage,
+                    decisions: &decisions,
+                    final_assistant_text: None,
+                },
+            )
             .await?;
         } else {
-            let mut checkpoint = parked.checkpoint;
-            if let Some(Json(state)) = checkpoint.as_mut() {
-                state.answer = Some(answer.to_owned());
-            }
             sqlx::query(
                 "UPDATE runs
                  SET status = 'queued'::run_status,
                      holds_thread = false,
                      waiting_prompt = NULL,
-                     checkpoint = $2,
-                     checkpoint_answer = $3,
-                     decisions = $4,
+                     checkpoint = jsonb_set(checkpoint, '{answer}', to_jsonb($2::text)),
+                     checkpoint_answer = $2,
+                     decisions = $3,
                      seq = seq + 1,
                      updated_at = now()
                  WHERE id = $1",
             )
             .bind(run_id)
-            .bind(checkpoint)
             .bind(answer)
             .bind(Json(&decisions))
             .execute(&mut *tx)
             .await?;
         }
+        let snapshot: RunSnapshotDto = sqlx::query_as(&format!(
+            "SELECT {RUN_SELECT_COLUMNS} FROM runs WHERE id = $1"
+        ))
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
-
-        self.get_run(run_id).await
+        self.thread_changed(snapshot.thread_id);
+        Ok(snapshot)
     }
 
     /// Parked Bot waits whose checkpoint has expired, each with its fencing `attempt`.

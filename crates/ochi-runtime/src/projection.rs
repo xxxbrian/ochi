@@ -54,6 +54,10 @@ pub struct RunProjection {
 }
 
 impl RunProjection {
+    pub(crate) fn release_thread(&mut self) {
+        self.snapshot.holds_thread = false;
+    }
+
     /// Creates a new projection from an initial snapshot.
     pub fn new(snapshot: RunSnapshotDto) -> Self {
         Self { snapshot }
@@ -534,6 +538,7 @@ impl RunProjection {
         }
 
         if phase.is_terminal() {
+            self.release_thread();
             self.snapshot.computer_granted = false;
             let closed = close_streaming_items(&mut self.snapshot.items);
             for closed_item in closed {

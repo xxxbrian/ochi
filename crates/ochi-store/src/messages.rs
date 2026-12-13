@@ -125,6 +125,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let msg = Self::append_message_tx(&mut tx, input).await?;
         tx.commit().await?;
+        self.thread_changed(msg.thread_id);
         Ok(msg)
     }
 
@@ -204,10 +205,21 @@ impl Store {
         &self,
         input: NewCanonicalMessage<'_>,
     ) -> StoreResult<CanonicalMessage> {
-        let message = sqlx::query_as(
+        self.append_canonical_at(input, None).await
+    }
+
+    pub async fn append_canonical_at(
+        &self,
+        input: NewCanonicalMessage<'_>,
+        attempt: Option<i64>,
+    ) -> StoreResult<CanonicalMessage> {
+        sqlx::query_as(
             "INSERT INTO canonical_messages (
                  thread_id, run_id, round_id, provider_id, model_id, payload, staged
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ) SELECT $1, $2, $3, $4, $5, $6, $7
+               WHERE $8::bigint IS NULL OR EXISTS (
+                   SELECT FROM runs WHERE id = $2 AND thread_id = $1 AND attempt = $8
+                       AND status IN ('running','cancelling') FOR UPDATE)
              RETURNING seq, thread_id, run_id, round_id, provider_id, model_id,
                        payload, staged, published_seq, archived, created_at",
         )
@@ -218,12 +230,10 @@ impl Store {
         .bind(input.model_id)
         .bind(input.payload)
         .bind(input.staged)
-        .fetch_one(&self.pool)
-        .await?;
-
-        // Consume any pending input and mark durable Bot runs atomically when admitting the
-        // canonical user turn (handled by `admit_canonical_user_turn`).
-        Ok(message)
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::Conflict(ErrorCode::Conflict))
     }
 
     /// Atomically commits a run's initial canonical user turn, consumes its pending
@@ -238,22 +248,7 @@ impl Store {
     ) -> StoreResult<CanonicalMessage> {
         let mut tx = self.pool.begin().await?;
 
-        if durable_bot {
-            sqlx::query(
-                "UPDATE runs
-                 SET base_seq = COALESCE(
-                     base_seq,
-                     (SELECT COALESCE(MAX(COALESCE(published_seq, seq)), 0)
-                      FROM canonical_messages
-                      WHERE thread_id = $2 AND NOT staged AND NOT archived)
-                 )
-                 WHERE id = $1",
-            )
-            .bind(run_id)
-            .bind(input.thread_id)
-            .execute(&mut *tx)
-            .await?;
-        }
+        Self::mark_admitted_tx(&mut tx, input.thread_id, run_id, durable_bot).await?;
 
         let message = sqlx::query_as(
             "INSERT INTO canonical_messages (
@@ -272,11 +267,6 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
 
-        sqlx::query("DELETE FROM run_inputs WHERE run_id = $1")
-            .bind(run_id)
-            .execute(&mut *tx)
-            .await?;
-
         tx.commit().await?;
         Ok(message)
     }
@@ -290,6 +280,17 @@ impl Store {
         durable_bot: bool,
     ) -> StoreResult<()> {
         let mut tx = self.pool.begin().await?;
+        Self::mark_admitted_tx(&mut tx, thread_id, run_id, durable_bot).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn mark_admitted_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        thread_id: ThreadId,
+        run_id: RunId,
+        durable_bot: bool,
+    ) -> StoreResult<()> {
         if durable_bot {
             sqlx::query(
                 "UPDATE runs
@@ -299,19 +300,41 @@ impl Store {
                       FROM canonical_messages
                       WHERE thread_id = $2 AND NOT staged AND NOT archived)
                  )
-                 WHERE id = $1",
+                 WHERE id = $1 AND thread_id = $2",
             )
             .bind(run_id)
             .bind(thread_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         sqlx::query("DELETE FROM run_inputs WHERE run_id = $1")
             .bind(run_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-        tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn run_history(
+        &self,
+        thread_id: ThreadId,
+        run_id: RunId,
+        private_only: bool,
+    ) -> StoreResult<Vec<CanonicalMessage>> {
+        Ok(sqlx::query_as(
+            "SELECT m.seq, m.thread_id, m.run_id, m.round_id, m.provider_id, m.model_id,
+                    m.payload, m.staged, m.published_seq, m.archived, m.created_at
+             FROM canonical_messages m JOIN runs r ON r.thread_id = m.thread_id
+             WHERE r.id = $1 AND m.thread_id = $2 AND NOT m.archived
+               AND ((m.staged AND m.run_id = r.id)
+                 OR (NOT $3 AND NOT m.staged
+                     AND (r.base_seq IS NULL OR COALESCE(m.published_seq, m.seq) <= r.base_seq)))
+             ORDER BY m.staged, COALESCE(m.published_seq, m.seq), m.seq",
+        )
+        .bind(run_id)
+        .bind(thread_id)
+        .bind(private_only)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Publication sequence of the thread's committed canonical history; `0` when empty.
@@ -357,6 +380,17 @@ impl Store {
         thread_id: ThreadId,
         run_id: RunId,
     ) -> StoreResult<u64> {
+        let mut tx = self.pool.begin().await?;
+        let count = Self::publish_staged_tx(&mut tx, thread_id, run_id).await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    pub(crate) async fn publish_staged_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        thread_id: ThreadId,
+        run_id: RunId,
+    ) -> StoreResult<u64> {
         let result = sqlx::query(
             "WITH ordered AS (
                  SELECT seq
@@ -378,7 +412,7 @@ impl Store {
         )
         .bind(thread_id)
         .bind(run_id)
-        .execute(&self.pool)
+        .execute(&mut **tx)
         .await?;
 
         Ok(result.rows_affected())
@@ -392,6 +426,17 @@ impl Store {
         thread_id: ThreadId,
         run_id: RunId,
     ) -> StoreResult<u64> {
+        let mut tx = self.pool.begin().await?;
+        let count = Self::archive_staged_tx(&mut tx, thread_id, run_id).await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    pub(crate) async fn archive_staged_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        thread_id: ThreadId,
+        run_id: RunId,
+    ) -> StoreResult<u64> {
         let result = sqlx::query(
             "UPDATE canonical_messages
              SET archived = true,
@@ -400,7 +445,7 @@ impl Store {
         )
         .bind(thread_id)
         .bind(run_id)
-        .execute(&self.pool)
+        .execute(&mut **tx)
         .await?;
 
         Ok(result.rows_affected())

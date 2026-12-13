@@ -103,7 +103,8 @@ impl OchiEngine {
         workspace: Option<WorkspaceManager>,
         config: EngineConfig,
     ) -> EngineResult<Self> {
-        store.recover_startup().await?;
+        let recovery = store.recover_startup().await?;
+        tracing::info!(?recovery, "startup recovery complete");
         let initial_debug = store.get_app_settings().await?.debug_mode;
 
         let hub = Arc::new(RunHub::new(config.hub));

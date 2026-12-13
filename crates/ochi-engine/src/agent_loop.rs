@@ -10,7 +10,7 @@
 //! - `Replan` skipping remaining stale calls in the same model response (`not_executed`).
 //! - Hierarchical [`ExecutionBudget`] shared with `research` children.
 //! - Steering instructions consumed at safe round boundaries (`consume_run_instructions`).
-//! - Active [`TaskState`] and execution-evidence verification (`collect_execution_observations`).
+//! - Active [`TaskState`] continuity.
 //! - Durable Bot run resume from persisted canonical rounds & atomic staged segment publication.
 //! - Isolated `RunnerMode::Demo` strategy (`RUNNER=demo`).
 
@@ -39,11 +39,10 @@ use ochi_runtime::projection::{ReasoningDelta, ToolStepUpdate};
 use ochi_store::Store;
 use ochi_store::artifacts::ArtifactRecord;
 use ochi_store::messages::{CanonicalMessage, NewCanonicalMessage};
-use ochi_store::runs::{BotCheckpointState, RunCheckpointUpdate};
+use ochi_store::runs::{BotCheckpointState, BotProgress};
 use ochi_workspace::WorkspaceManager;
 use ochi_workspace::scope::ToolResult;
 use serde_json::{Value, json};
-use sqlx::types::Json;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -51,9 +50,9 @@ use tracing::{debug, warn};
 
 use crate::arbiter::ResourceArbiter;
 use crate::artifacts;
-
+use crate::bots::{BotEffectOutcome, prepare_bot_tool_effect};
 use crate::error::{EngineError, EngineResult};
-use crate::guards::{ExecutionBudget, LoopDetector, LoopStopReason, TaskState};
+use crate::guards::{ExecutionBudget, LoopDetector, TaskState};
 use crate::memory::build_memory_context;
 use crate::models::TraceBridge;
 use crate::permit::{DispatchPermit, ThreadPolicy};
@@ -208,26 +207,7 @@ async fn run_demo_turn(
         )
         .await?;
     persist_canonical_turn(&ctx.store, permit, &round_id, &canonical_asst, staged).await?;
-    if staged {
-        settle_staged_segment(&ctx.store, permit).await?;
-    }
-
     Ok(LoopOutcome::Completed { final_text: reply })
-}
-
-/// Publishes a foreground Bot run's staged canonical segment atomically; private
-/// background segments are archived so no staged rows linger.
-async fn settle_staged_segment(store: &Store, permit: &DispatchPermit) -> EngineResult<()> {
-    if permit.background {
-        store
-            .archive_staged_canonical_segment(permit.thread_id, permit.run_id)
-            .await?;
-    } else {
-        store
-            .publish_staged_canonical_segment(permit.thread_id, permit.run_id)
-            .await?;
-    }
-    Ok(())
 }
 
 async fn run_live_loop(
@@ -236,24 +216,16 @@ async fn run_live_loop(
     permit: &mut DispatchPermit,
     cancel: CancellationToken,
 ) -> EngineResult<LoopOutcome> {
-    let budget = ExecutionBudget::new(ctx.max_tool_rounds.max(1));
     let mut client = LlmClient::new(ctx.model_config.clone())?;
-    let mut guards = TurnGuards::default();
     let staged = permit.is_bot();
 
-    // Load resume checkpoint if this Bot run was parked and re-queued.
-    let mut resume_cp: Option<BotCheckpointState> = if permit.is_bot() {
+    let mut progress = if staged {
         ctx.store.bot_checkpoint(permit.run_id).await?
     } else {
         None
     };
 
-    // Load canonical conversation history (prefix + this run's staged segment for Bots).
-    let mut history = load_initial_history(&ctx.store, permit, &ctx.system_prompt).await?;
-
-    // If this is a fresh attempt (not resuming a parked Bot round), atomically admit
-    // the user turn (consuming `run_inputs` and recording `runs.base_seq` for durable Bots).
-    if resume_cp.is_none() {
+    if progress.is_none() {
         if ctx.user_prompt.trim().is_empty() && ctx.attachment_ids.is_empty() {
             ctx.store
                 .mark_run_admitted(permit.thread_id, permit.run_id, staged)
@@ -263,8 +235,7 @@ async fn run_live_loop(
             let init_round = RoundId::from_raw("input");
             user_turn.round_id = Some(init_round.clone());
             let payload = serde_json::to_value(&user_turn)?;
-            let saved = ctx
-                .store
+            ctx.store
                 .admit_canonical_user_turn(
                     NewCanonicalMessage {
                         thread_id: permit.thread_id,
@@ -279,11 +250,22 @@ async fn run_live_loop(
                     staged,
                 )
                 .await?;
-            user_turn.seq = Some(saved.seq);
-            history.push(user_turn);
         }
     }
 
+    let mut guards = TurnGuards {
+        history: load_initial_history(&ctx.store, permit, &ctx.system_prompt).await?,
+        round: progress.as_ref().map_or(0, |state| state.round),
+        finish_only: progress.as_ref().is_some_and(|state| state.finish_only),
+        ..Default::default()
+    };
+    let budget = ExecutionBudget::new(
+        progress
+            .as_ref()
+            .map_or(ctx.max_tool_rounds.saturating_add(1), |state| {
+                state.remaining
+            }),
+    );
     let tool_ctx = ToolRuntimeContext {
         store: ctx.store.clone(),
         traces: ctx.traces.clone(),
@@ -298,21 +280,21 @@ async fn run_live_loop(
         cancel: cancel.clone(),
     };
 
-    let mut latest_final_text = String::new();
     let mut force_compact = false;
 
-    for round_index in 1..=ctx.max_tool_rounds.max(1) {
+    loop {
         if cancel.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
 
-        // Check if we are resuming an unfinished tool group from a parked Bot checkpoint.
-        if let Some(cp) = resume_cp.take()
-            && let Some(pending_calls) = find_pending_tool_group(&history, &cp.round_id)
-        {
+        if let Some(state) = progress.take() {
+            let round_id = RoundId::from_raw(format!("r{}", state.round));
+            let Some(pending_calls) = find_pending_tool_group(&guards.history, &round_id) else {
+                continue;
+            };
+            guards.replan = state.replan;
             let mut catalog =
-                build_tool_catalog(&ctx.store, permit, ctx.workspace.as_ref(), &cp.round_id)
-                    .await?;
+                build_tool_catalog(&ctx.store, permit, ctx.workspace.as_ref(), &round_id).await?;
             if pending_calls
                 .iter()
                 .any(|call| call.name == "generate_image")
@@ -323,40 +305,35 @@ async fn run_live_loop(
                     .entry("generate_image".to_owned())
                     .or_insert_with(tool_generate_image);
             }
-            let (outcomes, stop_reason) = dispatch_tool_batch_sequence(
+            dispatch_tool_batch_sequence(
                 &tool_ctx,
                 permit,
-                Some(&cp),
-                &cp.round_id,
+                state.wait.as_ref(),
+                &round_id,
                 &pending_calls,
                 &catalog,
                 &mut guards,
             )
             .await?;
 
-            commit_tool_results(
-                &ctx.store,
-                permit,
-                &cp.round_id,
-                &outcomes,
-                staged,
-                &mut history,
-            )
-            .await?;
-            checkpoint_live_snapshot(&ctx.store, &handle, permit).await;
-            if stop_reason.is_some() {
-                break;
-            }
             continue;
         }
 
         budget.acquire_round()?;
-
-        let round_id = RoundId::from_raw(format!("r{round_index}"));
+        guards.round += 1;
+        guards.finish_only |= budget.remaining() == 0;
+        let round_id = RoundId::from_raw(format!("r{}", guards.round));
 
         // ── Phase 1: prepare_boundary ────────────────────────────────────────
-        let (dynamic_turns, catalog) =
-            prepare_boundary(&ctx, permit, &round_id, &mut history, &cancel).await?;
+        let (mut dynamic_turns, mut catalog) =
+            prepare_boundary(&ctx, permit, &round_id, &mut guards.history, &cancel).await?;
+        if guards.finish_only {
+            catalog.clear();
+            dynamic_turns.push(CanonicalTurn::text(
+                CanonicalRole::System,
+                "Tools are no longer available. Give the final answer using the results so far. State what remains incomplete or unverified.",
+            ));
+        }
 
         let llm_tools: Vec<ochi_llm::ir::ToolDefinition> =
             catalog.values().map(CatalogTool::to_llm_def).collect();
@@ -368,7 +345,7 @@ async fn run_live_loop(
             &budget,
             permit,
             CompactionInput {
-                history: &history,
+                history: &guards.history,
                 dynamic: &dynamic_turns,
                 tools: &llm_tools,
                 force: force_compact,
@@ -437,7 +414,10 @@ async fn run_live_loop(
             Err(err) => {
                 // Retry once via forced compaction if upstream rejected context length
                 // before any tokens were committed.
-                if err.class == ModelErrorClass::Context && !err.committed && budget.remaining() > 0
+                if err.class == ModelErrorClass::Context
+                    && !err.committed
+                    && !guards.finish_only
+                    && budget.remaining() > 0
                 {
                     debug!(run_id = %permit.run_id, "upstream context length exceeded; forcing compaction");
                     force_compact = true;
@@ -457,8 +437,11 @@ async fn run_live_loop(
         let _ = handle.end_round(&round_id, is_final);
 
         let turn_text = response.turn.joined_text();
-        if !turn_text.trim().is_empty() {
-            latest_final_text = turn_text;
+        if (guards.finish_only && !is_final) || (is_final && turn_text.trim().is_empty()) {
+            return Err(EngineError::domain(
+                ErrorCode::RunFailed,
+                "model did not produce a final answer",
+            ));
         }
 
         // Persist canonical assistant turn immediately so Bot resume can replay
@@ -468,14 +451,19 @@ async fn run_live_loop(
         let saved_asst =
             persist_canonical_turn(&ctx.store, permit, &round_id, &assistant_turn, staged).await?;
         assistant_turn.seq = Some(saved_asst.seq);
-        history.push(assistant_turn);
+        guards.history.push(assistant_turn);
 
         if is_final {
-            break;
+            return Ok(LoopOutcome::Completed {
+                final_text: turn_text,
+            });
+        }
+        if staged {
+            guards.checkpoint(&tool_ctx, permit).await?;
         }
 
         // ── Phase 4: dispatch_batch ──────────────────────────────────────────
-        let (outcomes, stop_reason) = dispatch_tool_batch_sequence(
+        dispatch_tool_batch_sequence(
             &tool_ctx,
             permit,
             None,
@@ -485,32 +473,7 @@ async fn run_live_loop(
             &mut guards,
         )
         .await?;
-
-        // ── Phase 5: commit_round ────────────────────────────────────────────
-        commit_tool_results(
-            &ctx.store,
-            permit,
-            &round_id,
-            &outcomes,
-            staged,
-            &mut history,
-        )
-        .await?;
-        checkpoint_live_snapshot(&ctx.store, &handle, permit).await;
-
-        if let Some(reason) = stop_reason {
-            warn!(run_id = %permit.run_id, reason = reason.as_str(), "loop detector stopped run");
-            break;
-        }
     }
-
-    if staged {
-        settle_staged_segment(&ctx.store, permit).await?;
-    }
-
-    Ok(LoopOutcome::Completed {
-        final_text: latest_final_text,
-    })
 }
 
 async fn build_user_turn(
@@ -794,6 +757,75 @@ async fn compact_if_needed(
 struct TurnGuards {
     loop_detector: LoopDetector,
     permission_denied: bool,
+    history: Vec<CanonicalTurn>,
+    round: usize,
+    finish_only: bool,
+    replan: bool,
+}
+
+impl TurnGuards {
+    async fn checkpoint(
+        &self,
+        ctx: &ToolRuntimeContext,
+        permit: &DispatchPermit,
+    ) -> EngineResult<()> {
+        let snapshot = ctx.handle.snapshot();
+        let checkpoint = if permit.is_bot() {
+            Some(serde_json::to_value(BotProgress {
+                round: self.round,
+                remaining: ctx.budget.remaining(),
+                staged_seq: self
+                    .history
+                    .last()
+                    .and_then(|turn| turn.seq)
+                    .ok_or_else(|| {
+                        EngineError::DispatchFatal("missing persisted tool group".into())
+                    })?,
+                finish_only: self.finish_only,
+                replan: self.replan,
+                wait: None,
+            })?)
+        } else {
+            None
+        };
+        ctx.store
+            .checkpoint_snapshot(&snapshot, permit.attempt, checkpoint.as_ref())
+            .await?;
+        Ok(())
+    }
+
+    async fn record_tool(
+        &mut self,
+        ctx: &ToolRuntimeContext,
+        permit: &DispatchPermit,
+        round_id: &RoundId,
+        outcome: ExecutedToolOutcome,
+    ) -> EngineResult<()> {
+        publish_tool_step(&ctx.handle, round_id, &outcome);
+        self.replan |= outcome.result.replan;
+        if !self.finish_only
+            && let Some(reason) = self.loop_detector.observe(
+                &outcome.spec.name,
+                &outcome.spec.arguments,
+                &outcome.result.output,
+                outcome.status,
+                outcome.policy.as_ref(),
+            )
+        {
+            warn!(run_id = %permit.run_id, reason = reason.as_str(), "closing tool loop");
+            self.finish_only = true;
+        }
+        let mut turn = CanonicalTurn::tool_result(&outcome.spec.id, &outcome.result.output);
+        turn.round_id = Some(round_id.clone());
+        let saved =
+            persist_canonical_turn(&ctx.store, permit, round_id, &turn, permit.is_bot()).await?;
+        turn.seq = Some(saved.seq);
+        self.history.push(turn);
+        if permit.is_bot() {
+            self.checkpoint(ctx, permit).await?;
+        }
+        Ok(())
+    }
 }
 
 async fn dispatch_tool_batch_sequence(
@@ -804,30 +836,24 @@ async fn dispatch_tool_batch_sequence(
     calls: &[ToolCallSpec],
     catalog: &BTreeMap<String, CatalogTool>,
     guards: &mut TurnGuards,
-) -> EngineResult<(Vec<ExecutedToolOutcome>, Option<LoopStopReason>)> {
+) -> EngineResult<()> {
     let handle = &tool_ctx.handle;
     let prepared: Vec<PreparedToolCall> = calls
         .iter()
         .map(|spec| prepare_single_call(spec, catalog))
         .collect();
 
-    let mut results = Vec::with_capacity(prepared.len());
-    let mut replan_remaining = false;
-    let mut stop_reason: Option<LoopStopReason> = None;
-
     let mut idx = 0;
     while idx < prepared.len() {
-        if replan_remaining {
-            let outcome = make_replan_skipped(&prepared[idx]);
-            publish_tool_step(handle, round_id, &outcome);
-            results.push(outcome);
-            idx += 1;
-            continue;
-        }
-        if let Some(reason) = stop_reason {
-            let outcome = make_loop_skipped(&prepared[idx], reason);
-            publish_tool_step(handle, round_id, &outcome);
-            results.push(outcome);
+        if guards.replan || guards.finish_only {
+            let outcome = if guards.replan {
+                make_replan_skipped(&prepared[idx])
+            } else {
+                make_loop_skipped(&prepared[idx])
+            };
+            guards
+                .record_tool(tool_ctx, permit, round_id, outcome)
+                .await?;
             idx += 1;
             continue;
         }
@@ -863,21 +889,7 @@ async fn dispatch_tool_batch_sequence(
             });
             let batch_outcomes = join_all(futs).await;
             for res in batch_outcomes {
-                let outcome = res?;
-                publish_tool_step(handle, round_id, &outcome);
-                if outcome.result.replan {
-                    replan_remaining = true;
-                }
-                if let Some(reason) = guards.loop_detector.observe(
-                    &outcome.spec.name,
-                    &outcome.spec.arguments,
-                    &outcome.result.output,
-                    outcome.status,
-                    outcome.policy.as_ref(),
-                ) {
-                    stop_reason = Some(reason);
-                }
-                results.push(outcome);
+                guards.record_tool(tool_ctx, permit, round_id, res?).await?;
             }
             idx = end;
             continue;
@@ -895,24 +907,18 @@ async fn dispatch_tool_batch_sequence(
             &mut guards.permission_denied,
         )
         .await?;
-        publish_tool_step(handle, round_id, &outcome);
-        if outcome.result.replan {
-            replan_remaining = true;
-        }
-        if let Some(reason) = guards.loop_detector.observe(
-            &outcome.spec.name,
-            &outcome.spec.arguments,
-            &outcome.result.output,
-            outcome.status,
-            outcome.policy.as_ref(),
-        ) {
-            stop_reason = Some(reason);
-        }
-        results.push(outcome);
+        guards
+            .record_tool(tool_ctx, permit, round_id, outcome)
+            .await?;
         idx += 1;
     }
-
-    Ok((results, stop_reason))
+    guards.replan = false;
+    if !permit.is_bot()
+        && let Err(error) = guards.checkpoint(tool_ctx, permit).await
+    {
+        warn!(run_id = %permit.run_id, %error, "failed to checkpoint running turn");
+    }
+    Ok(())
 }
 
 fn prepare_single_call(
@@ -976,22 +982,6 @@ async fn execute_prepared_call(
     let started = Instant::now();
     let policy = prepared.tool.as_ref().map(|t| t.policy.clone());
 
-    if let Some(pre_err) = &prepared.pre_error {
-        return Ok(ExecutedToolOutcome {
-            spec: prepared.spec.clone(),
-            args: prepared.args.clone(),
-            result: ToolResult {
-                output: pre_err.clone(),
-                not_executed: true,
-                ..Default::default()
-            },
-            status: ToolStepStatus::Failed,
-            outcome: ToolStepOutcome::Failure,
-            duration_ms: 0,
-            policy,
-        });
-    }
-
     let call = ToolCall {
         round_id,
         call_id: &prepared.spec.id,
@@ -1000,7 +990,31 @@ async fn execute_prepared_call(
         policy: policy.as_ref(),
         resume,
     };
-    let dispatched = dispatch_tool(tool_ctx, permit, call, permission_denied_this_turn).await;
+    let dispatched = if let Some(pre_err) = &prepared.pre_error {
+        if permit.is_bot()
+            && prepared.tool.is_none()
+            && let BotEffectOutcome::Reused(result) =
+                prepare_bot_tool_effect(tool_ctx, permit, call).await?
+        {
+            Ok(result)
+        } else {
+            return Ok(ExecutedToolOutcome {
+                spec: prepared.spec.clone(),
+                args: prepared.args.clone(),
+                result: ToolResult {
+                    output: pre_err.clone(),
+                    not_executed: true,
+                    ..Default::default()
+                },
+                status: ToolStepStatus::Failed,
+                outcome: ToolStepOutcome::Failure,
+                duration_ms: 0,
+                policy,
+            });
+        }
+    } else {
+        dispatch_tool(tool_ctx, permit, call, permission_denied_this_turn).await
+    };
 
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -1081,11 +1095,11 @@ fn make_replan_skipped(prepared: &PreparedToolCall) -> ExecutedToolOutcome {
     }
 }
 
-fn make_loop_skipped(prepared: &PreparedToolCall, reason: LoopStopReason) -> ExecutedToolOutcome {
+fn make_loop_skipped(prepared: &PreparedToolCall) -> ExecutedToolOutcome {
     let output = json!({
         "isError": true,
         "code": "not_dispatched",
-        "reason": reason.as_str(),
+        "reason": "loop_detected",
         "error": "Tool was not dispatched because the loop stopped after repeated failures or no progress.",
     })
     .to_string();
@@ -1113,7 +1127,7 @@ fn publish_tool_started(handle: &RunHandle, round_id: &RoundId, prepared: &Prepa
             name: prepared.spec.name.clone(),
             status: ToolStepStatus::Running,
             outcome: None,
-            arguments: Some(prepared.args.clone()),
+            arguments: Some(ochi_llm::trace::redact_tool_arguments(&prepared.args)),
             output: None,
             screenshot_artifact_id: None,
             duration_ms: None,
@@ -1130,7 +1144,7 @@ fn publish_tool_step(handle: &RunHandle, round_id: &RoundId, executed: &Executed
             name: executed.spec.name.clone(),
             status: executed.status,
             outcome: Some(executed.outcome),
-            arguments: Some(executed.args.clone()),
+            arguments: Some(ochi_llm::trace::redact_tool_arguments(&executed.args)),
             output: Some(executed.result.output.clone()),
             screenshot_artifact_id: None,
             duration_ms: Some(executed.duration_ms),
@@ -1139,24 +1153,6 @@ fn publish_tool_step(handle: &RunHandle, round_id: &RoundId, executed: &Executed
 }
 
 // ── Phase 5 & Persistence Helpers ─────────────────────────────────────────────
-
-async fn commit_tool_results(
-    store: &Store,
-    permit: &DispatchPermit,
-    round_id: &RoundId,
-    outcomes: &[ExecutedToolOutcome],
-    staged: bool,
-    history: &mut Vec<CanonicalTurn>,
-) -> EngineResult<()> {
-    for out in outcomes {
-        let mut turn = CanonicalTurn::tool_result(&out.spec.id, &out.result.output);
-        turn.round_id = Some(round_id.clone());
-        let saved = persist_canonical_turn(store, permit, round_id, &turn, staged).await?;
-        turn.seq = Some(saved.seq);
-        history.push(turn);
-    }
-    Ok(())
-}
 
 async fn persist_canonical_turn(
     store: &Store,
@@ -1167,38 +1163,19 @@ async fn persist_canonical_turn(
 ) -> EngineResult<CanonicalMessage> {
     let payload = serde_json::to_value(turn)?;
     Ok(store
-        .append_canonical_message(NewCanonicalMessage {
-            thread_id: permit.thread_id,
-            run_id: Some(permit.run_id),
-            round_id: round_id.as_str(),
-            provider_id: None,
-            model_id: None,
-            payload: &payload,
-            staged,
-        })
+        .append_canonical_at(
+            NewCanonicalMessage {
+                thread_id: permit.thread_id,
+                run_id: Some(permit.run_id),
+                round_id: round_id.as_str(),
+                provider_id: None,
+                model_id: None,
+                payload: &payload,
+                staged,
+            },
+            Some(permit.attempt),
+        )
         .await?)
-}
-
-async fn checkpoint_live_snapshot(store: &Store, handle: &RunHandle, permit: &DispatchPermit) {
-    let snap = handle.snapshot();
-    // Progress persistence is best-effort; the terminal write is authoritative.
-    let saved = store
-        .checkpoint_run(RunCheckpointUpdate {
-            run_id: snap.run_id,
-            attempt: permit.attempt,
-            phase: &snap.phase,
-            items: &snap.items,
-            artifacts: &snap.artifacts,
-            usage: &snap.usage,
-            decisions: &snap.decisions,
-            checkpoint: None,
-            computer_granted: snap.computer_granted,
-            holds_thread: snap.holds_thread,
-        })
-        .await;
-    if let Err(err) = saved {
-        warn!(run_id = %snap.run_id, error = %err, "failed to checkpoint running turn");
-    }
 }
 
 async fn load_initial_history(
@@ -1226,40 +1203,20 @@ async fn load_initial_history(
 
     let mut turns = vec![CanonicalTurn::text(CanonicalRole::System, system_text)];
 
-    // Committed canonical history for the thread (BotGroup keeps separate transcript).
-    if permit.policy != ThreadPolicy::BotGroup {
-        let committed = store
-            .list_canonical_messages(permit.thread_id, None)
-            .await?;
-        for row in committed {
-            let mut turn: CanonicalTurn = serde_json::from_value(row.payload)?;
-            turn.seq = Some(row.published_seq.unwrap_or(row.seq));
-            if turn.round_id.is_none() && !row.round_id.as_str().is_empty() {
-                turn.round_id = Some(row.round_id);
-            }
-            turns.push(turn);
-        }
-    }
-
-    // Also load any staged canonical messages already persisted by this Bot run (for resume).
-    if permit.is_bot() {
-        let rows: Vec<(i64, RoundId, Json<CanonicalTurn>)> = sqlx::query_as(
-            "SELECT seq, round_id, payload FROM canonical_messages
-             WHERE thread_id = $1 AND run_id = $2 AND staged AND NOT archived
-             ORDER BY seq ASC",
+    let rows = store
+        .run_history(
+            permit.thread_id,
+            permit.run_id,
+            permit.policy == ThreadPolicy::BotGroup,
         )
-        .bind(permit.thread_id.as_uuid())
-        .bind(permit.run_id.as_uuid())
-        .fetch_all(store.pool())
-        .await
-        .map_err(ochi_store::error::StoreError::from)?;
-        for (seq, round_id, Json(mut turn)) in rows {
-            turn.seq = Some(seq);
-            if turn.round_id.is_none() && !round_id.as_str().is_empty() {
-                turn.round_id = Some(round_id);
-            }
-            turns.push(turn);
+        .await?;
+    for row in rows {
+        let mut turn: CanonicalTurn = serde_json::from_value(row.payload)?;
+        turn.seq = Some(row.published_seq.unwrap_or(row.seq));
+        if turn.round_id.is_none() && !row.round_id.as_str().is_empty() {
+            turn.round_id = Some(row.round_id);
         }
+        turns.push(turn);
     }
 
     Ok(turns)

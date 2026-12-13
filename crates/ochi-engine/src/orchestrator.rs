@@ -20,8 +20,7 @@ use ochi_store::Store;
 use ochi_store::dispatch::RunExecMetadata;
 use ochi_store::error::StoreError;
 use ochi_store::runs::{
-    ClaimedRun, CompleteRunInput, EnqueueRunInput, RunCancellation, RunCheckpointUpdate,
-    TurnOptions,
+    ClaimedRun, CompleteRunInput, EnqueueRunInput, RunCancellation, TurnOptions,
 };
 use ochi_workspace::WorkspaceManager;
 use tokio::sync::mpsc;
@@ -528,18 +527,7 @@ impl Orchestrator {
                 },
                 move |next_snap| async move {
                     store
-                        .checkpoint_run(RunCheckpointUpdate {
-                            run_id: next_snap.run_id,
-                            attempt,
-                            phase: &next_snap.phase,
-                            items: &next_snap.items,
-                            artifacts: &next_snap.artifacts,
-                            usage: &next_snap.usage,
-                            decisions: &next_snap.decisions,
-                            checkpoint: None,
-                            computer_granted: next_snap.computer_granted,
-                            holds_thread: next_snap.holds_thread,
-                        })
+                        .checkpoint_snapshot(&next_snap, attempt, None)
                         .await
                         .map(|_| ())
                         .map_err(|e| e.to_string())
@@ -743,18 +731,19 @@ impl Orchestrator {
         if self.hub.active_run_for_thread(thread_id).is_none()
             && let Some(claimed) = self.store.claim_next_run(thread_id, false).await?
         {
-            self.launch_claimed_run(user_id, claimed);
+            self.launch_claimed_run(user_id, claimed).await?;
         }
 
         // Background slot(s): claim independently.
         while let Some(claimed) = self.store.claim_next_run(thread_id, true).await? {
-            self.launch_claimed_run(user_id, claimed);
+            self.launch_claimed_run(user_id, claimed).await?;
         }
         Ok(())
     }
 
-    fn launch_claimed_run(&self, user_id: UserId, claimed: ClaimedRun) {
+    async fn launch_claimed_run(&self, user_id: UserId, claimed: ClaimedRun) -> EngineResult<()> {
         let orch = self.clone();
+        let attempt = claimed.attempt;
         let thread_id = claimed.snapshot.thread_id;
         let run_id = claimed.snapshot.run_id;
         let snapshot = claimed.snapshot.clone();
@@ -771,8 +760,10 @@ impl Orchestrator {
         );
 
         if let Err(err) = res {
-            debug!(run_id = %run_id, error = %err, "failed to launch claimed run on RunHub");
+            self.store.release_unstarted_claim(run_id, attempt).await?;
+            return Err(err.into());
         }
+        Ok(())
     }
 
     async fn execute_claimed_run(
@@ -1029,18 +1020,21 @@ impl Orchestrator {
                     unreachable!("finalize passes a terminal candidate")
                 };
                 let persisted = store
-                    .finish_claimed_run(CompleteRunInput {
-                        run_id: snapshot.run_id,
-                        attempt,
-                        outcome,
-                        items: &snapshot.items,
-                        artifacts: &snapshot.artifacts,
-                        usage: &snapshot.usage,
-                        decisions: &snapshot.decisions,
-                        final_assistant_text: matches!(outcome, TerminalOutcome::Completed)
-                            .then_some(text_owned.as_deref())
-                            .flatten(),
-                    })
+                    .finish_claimed_run_at(
+                        CompleteRunInput {
+                            run_id: snapshot.run_id,
+                            attempt,
+                            outcome,
+                            items: &snapshot.items,
+                            artifacts: &snapshot.artifacts,
+                            usage: &snapshot.usage,
+                            decisions: &snapshot.decisions,
+                            final_assistant_text: matches!(outcome, TerminalOutcome::Completed)
+                                .then_some(text_owned.as_deref())
+                                .flatten(),
+                        },
+                        snapshot.seq,
+                    )
                     .await?;
                 let RunPhase::Terminal { outcome } = persisted.phase else {
                     unreachable!("finishing an attempt returns a terminal snapshot")

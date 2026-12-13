@@ -406,6 +406,7 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.thread_changed(run.thread_id);
         Ok(SentBotMessage {
             delivery,
             created: true,
@@ -542,7 +543,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-
+        self.thread_changed(sender_thread_id);
         Ok(Some(QueuedDeliveryReply {
             delivery_id,
             thread_id: sender_thread_id,
@@ -874,7 +875,10 @@ impl Store {
 
         let mut applied = Vec::with_capacity(pending.len());
         for mut instruction in pending {
-            let payload = json!({ "role": "user", "content": instruction.content });
+            let payload = json!({
+                "role": "user", "provenance": "steering_instruction",
+                "parts": [{"type":"text", "text": instruction.content}]
+            });
             let seq: i64 = sqlx::query_scalar(
                 "INSERT INTO canonical_messages (thread_id, run_id, model_id, payload, staged)
                  SELECT $1, id, $3, $4, base_seq IS NOT NULL FROM runs WHERE id = $2
@@ -902,7 +906,7 @@ impl Store {
     /// follow-up turns of the same thread. Cancellation, failure and crashes keep them
     /// unapplied instead. Returns the number of turns queued.
     pub async fn queue_late_run_instructions(&self, run_id: RunId) -> StoreResult<u64> {
-        let queued = sqlx::query(
+        let queued = sqlx::query_scalar::<_, ThreadId>(
             "WITH pending AS (
                  SELECT i.id, gen_random_uuid() AS next_id, i.content, i.user_id, i.created_at,
                         r.thread_id, r.assistant_id, r.model_id, r.model_name, r.effort, r.timezone
@@ -926,12 +930,15 @@ impl Store {
              )
              UPDATE run_instructions i SET queued_run_id = p.next_id
              FROM pending p JOIN new_inputs q ON q.run_id = p.next_id
-             WHERE i.id = p.id",
+             WHERE i.id = p.id RETURNING p.thread_id",
         )
         .bind(run_id)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await?;
-        Ok(queued.rows_affected())
+        if let Some(&thread_id) = queued.first() {
+            self.thread_changed(thread_id);
+        }
+        Ok(queued.len() as u64)
     }
 
     // ── Bot groups ────────────────────────────────────────────────────────────
@@ -1031,6 +1038,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.thread_changed(group_thread_id);
         self.list_bot_group_members(user_id, group_thread_id).await
     }
 

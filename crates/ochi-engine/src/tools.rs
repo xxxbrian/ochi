@@ -44,7 +44,7 @@ use ochi_store::Store;
 use ochi_store::artifacts::{ArtifactRecord, SaveArtifactInput};
 use ochi_store::memories::{MemoryVisibility, SaveMemoryInput};
 use ochi_store::providers::ModelRecord;
-use ochi_store::runs::{BotCheckpointState, RunCheckpointUpdate};
+use ochi_store::runs::BotCheckpointState;
 use ochi_workspace::WorkspaceManager;
 use ochi_workspace::bridge::CopyFileRequest;
 use ochi_workspace::catalog::{
@@ -253,6 +253,36 @@ pub async fn dispatch_tool(
         ..
     } = call;
 
+    if permit.is_bot() && matches!(tool_name, "memory_save" | "task_update") {
+        let occurrence = match prepare_bot_tool_effect(ctx, permit, call).await? {
+            BotEffectOutcome::Reused(result) => return Ok(result),
+            BotEffectOutcome::ExecuteGuarded { occurrence } => occurrence,
+            BotEffectOutcome::ExecuteDirect { .. } => {
+                return Err(EngineError::DispatchFatal(
+                    "missing mutation policy for Bot write".into(),
+                ));
+            }
+        };
+        let guard = StoreEffectGuard::new(ctx, permit, occurrence, call);
+        let result = if tool_name == "memory_save" {
+            exec_memory_save(ctx, permit, args, Some(&guard)).await
+        } else {
+            exec_task_update(ctx, permit, args, Some(&guard)).await
+        };
+        if !guard.is_dispatched() {
+            return result;
+        }
+        match result {
+            Ok(result) => {
+                confirm_effect(&ctx.store, permit, &guard.occurrence, &result).await?;
+                return Ok(result);
+            }
+            Err(error) => {
+                return handle_effect_error(ctx, permit, call, &guard.occurrence, error).await;
+            }
+        }
+    }
+
     // Handle built-in interactive / orchestration tools first.
     match tool_name {
         "request_user_input" => return exec_request_user_input(ctx, permit, call).await,
@@ -277,13 +307,13 @@ pub async fn dispatch_tool(
         }
         "computer_queue" => return exec_computer_queue(ctx, permit, call).await,
         "web_search" => return exec_web_search(ctx, args).await,
-        "memory_save" => return exec_memory_save(ctx, permit, args).await,
+        "memory_save" => return exec_memory_save(ctx, permit, args, None).await,
         "memory_search" => return exec_memory_search(ctx, permit, args).await,
         "files_copy" => return exec_files_copy(ctx, permit, call).await,
         "generate_image" => return exec_generate_image(ctx, permit, call).await,
         "bot_message" => return exec_bot_message(ctx, permit, call).await,
         "read_project_file" => return exec_read_project_file(ctx, permit, call).await,
-        "task_update" => return exec_task_update(ctx, permit, args).await,
+        "task_update" => return exec_task_update(ctx, permit, args, None).await,
         "research" => return exec_research_child(ctx, permit, args).await,
         _ => {}
     }
@@ -364,20 +394,18 @@ struct StoreEffectGuard {
 
 impl StoreEffectGuard {
     fn new(
-        store: Store,
-        run_id: ochi_protocol::ids::RunId,
-        attempt: i64,
+        ctx: &ToolRuntimeContext,
+        permit: &DispatchPermit,
         occurrence: String,
-        tool: String,
-        arguments: Value,
+        call: ToolCall<'_>,
     ) -> Self {
         Self {
-            store,
-            run_id,
-            attempt,
+            store: ctx.store.clone(),
+            run_id: permit.run_id,
+            attempt: permit.attempt,
             occurrence,
-            tool,
-            arguments,
+            tool: call.name.to_owned(),
+            arguments: call.args.clone(),
             dispatched: AtomicBool::new(false),
         }
     }
@@ -419,33 +447,29 @@ async fn dispatch_workspace_or_bot(
     permit: &DispatchPermit,
     call: ToolCall<'_>,
 ) -> EngineResult<ToolResult> {
-    let Some(workspace) = &ctx.workspace else {
-        return Err(EngineError::domain(
-            ErrorCode::ComputerUnavailable,
-            "workspace manager is not configured",
-        ));
+    let workspace = || {
+        ctx.workspace.as_ref().ok_or_else(|| {
+            EngineError::domain(
+                ErrorCode::ComputerUnavailable,
+                "workspace manager is not configured",
+            )
+        })
     };
 
     if !permit.is_bot() {
         let retry_safe = call.policy.is_some_and(|p| p.read_only && p.retry_safe);
-        return call_workspace_tool(ctx, workspace, permit, call, None, retry_safe).await;
+        return call_workspace_tool(ctx, workspace()?, permit, call, None, retry_safe).await;
     }
 
     let occurrence = match prepare_bot_tool_effect(ctx, permit, call).await? {
         BotEffectOutcome::Reused(res) => return Ok(res),
         BotEffectOutcome::ExecuteDirect { retry_safe } => {
-            return call_workspace_tool(ctx, workspace, permit, call, None, retry_safe).await;
+            return call_workspace_tool(ctx, workspace()?, permit, call, None, retry_safe).await;
         }
         BotEffectOutcome::ExecuteGuarded { occurrence } => occurrence,
     };
-    let guard = Arc::new(StoreEffectGuard::new(
-        ctx.store.clone(),
-        permit.run_id,
-        permit.attempt,
-        occurrence.clone(),
-        call.name.to_owned(),
-        call.args.clone(),
-    ));
+    let workspace = workspace()?;
+    let guard = Arc::new(StoreEffectGuard::new(ctx, permit, occurrence.clone(), call));
     let res = call_workspace_tool(ctx, workspace, permit, call, Some(guard.clone()), false).await;
     if !guard.is_dispatched() {
         return res;
@@ -468,11 +492,24 @@ async fn dispatch_workspace_or_bot(
         return Ok(recovered);
     }
 
-    // The tool's own error is what the caller needs; an unrecorded receipt leaves
-    // the effect `dispatched`, which later attempts treat as uncertain.
-    let recorded = if matches!(&err, EngineError::Workspace(we) if we.is_not_executed()) {
+    handle_effect_error(ctx, permit, call, &occurrence, err).await
+}
+
+async fn handle_effect_error(
+    ctx: &ToolRuntimeContext,
+    permit: &DispatchPermit,
+    call: ToolCall<'_>,
+    occurrence: &str,
+    err: EngineError,
+) -> EngineResult<ToolResult> {
+    let not_executed = match &err {
+        EngineError::Workspace(error) => error.is_not_executed(),
+        EngineError::Store(ochi_store::StoreError::Database(_)) => false,
+        _ => matches!(call.name, "memory_save" | "task_update"),
+    };
+    let recorded = if not_executed {
         ctx.store
-            .discard_dispatched_effect(permit.run_id, permit.attempt, &occurrence)
+            .discard_dispatched_effect(permit.run_id, permit.attempt, occurrence)
             .await
             .map(drop)
     } else {
@@ -481,7 +518,7 @@ async fn dispatch_workspace_or_bot(
             .finish_run_effect(
                 permit.run_id,
                 permit.attempt,
-                &occurrence,
+                occurrence,
                 EffectState::Uncertain,
                 &val,
             )
@@ -490,6 +527,10 @@ async fn dispatch_workspace_or_bot(
     };
     if let Err(store_err) = recorded {
         warn!(run_id = %permit.run_id, error = %store_err, "failed to record effect outcome");
+    }
+    if !ctx.cancel.is_cancelled() && !not_executed {
+        park_bot_run(ctx, permit, call, uncertain_prompt(call.name, call.args)).await?;
+        return Err(EngineError::RunParked);
     }
     Err(err)
 }
@@ -735,21 +776,9 @@ async fn exec_request_user_input(
         .handle
         .wait_for_input(prompt, move |snapshot| async move {
             store
-                .checkpoint_run(RunCheckpointUpdate {
-                    run_id: snapshot.run_id,
-                    attempt,
-                    phase: &snapshot.phase,
-                    items: &snapshot.items,
-                    artifacts: &snapshot.artifacts,
-                    usage: &snapshot.usage,
-                    decisions: &snapshot.decisions,
-                    checkpoint: None,
-                    computer_granted: snapshot.computer_granted,
-                    holds_thread: snapshot.holds_thread,
-                })
+                .checkpoint_snapshot(&snapshot, attempt, None)
                 .await
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map(drop)
         })
         .await?;
 
@@ -811,21 +840,9 @@ async fn exec_request_computer_permission(
         .handle
         .wait_for_input(prompt, move |snapshot| async move {
             store
-                .checkpoint_run(RunCheckpointUpdate {
-                    run_id: snapshot.run_id,
-                    attempt,
-                    phase: &snapshot.phase,
-                    items: &snapshot.items,
-                    artifacts: &snapshot.artifacts,
-                    usage: &snapshot.usage,
-                    decisions: &snapshot.decisions,
-                    checkpoint: None,
-                    computer_granted: snapshot.computer_granted,
-                    holds_thread: snapshot.holds_thread,
-                })
+                .checkpoint_snapshot(&snapshot, attempt, None)
                 .await
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map(drop)
         })
         .await?;
 
@@ -994,6 +1011,7 @@ async fn exec_memory_save(
     ctx: &ToolRuntimeContext,
     permit: &DispatchPermit,
     args: &Value,
+    guard: Option<&StoreEffectGuard>,
 ) -> EngineResult<ToolResult> {
     if !permit.memory.allows_memory_tools() {
         return Err(EngineError::domain(
@@ -1063,6 +1081,9 @@ async fn exec_memory_save(
         });
     };
 
+    if let Some(guard) = guard {
+        guard.mark_dispatched().await?;
+    }
     let saved = ctx
         .store
         .save_memory(
@@ -1707,6 +1728,7 @@ async fn exec_task_update(
     ctx: &ToolRuntimeContext,
     permit: &DispatchPermit,
     args: &Value,
+    guard: Option<&StoreEffectGuard>,
 ) -> EngineResult<ToolResult> {
     let parsed: TaskUpdateArgs = serde_json::from_value(args.clone())?;
     let objective = parsed.objective.trim();
@@ -1740,6 +1762,9 @@ async fn exec_task_update(
     };
     let state_json = serde_json::to_value(&state)?;
 
+    if let Some(guard) = guard {
+        guard.mark_dispatched().await?;
+    }
     let revision = ctx
         .store
         .save_task_state(permit.thread_id, permit.user_id, &state_json)
@@ -1808,7 +1833,7 @@ async fn exec_research_child(
         if ctx.cancel.is_cancelled() {
             return Err(EngineError::Cancelled);
         }
-        if ctx.budget.acquire_round().is_err() {
+        if !ctx.budget.acquire_research_round() {
             break;
         }
         let round_id = format!("research-{round}");
@@ -1820,7 +1845,11 @@ async fn exec_research_child(
             .stream_turn(
                 &round_id,
                 &turns,
-                &tools,
+                if ctx.budget.remaining() == 1 || round == RESEARCH_CHILD_MAX_ROUNDS {
+                    &[]
+                } else {
+                    &tools
+                },
                 trace_ctx,
                 None,
                 Some(&ctx.cancel),
@@ -1828,13 +1857,11 @@ async fn exec_research_child(
             .await?;
 
         let text = resp.turn.joined_text();
-        if !text.trim().is_empty() {
-            final_text = text;
-        }
         let calls = resp.turn.tool_calls.clone();
         turns.push(resp.turn);
 
         if calls.is_empty() {
+            final_text = text;
             break;
         }
         for call in calls {
@@ -1853,6 +1880,12 @@ async fn exec_research_child(
         }
     }
 
+    if final_text.trim().is_empty() {
+        return Err(EngineError::domain(
+            ErrorCode::RunTimeout,
+            "research ended without a synthesis",
+        ));
+    }
     Ok(ToolResult {
         output: serde_json::to_string(&json!({
             "question": question,

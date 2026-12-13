@@ -32,6 +32,9 @@ To validate client migration,
 compare the built clients against the Vite and Expo reference on the same
 fixture and follow the visual and interaction checks in [Design](design.md).
 
+Before reusing a Rust development database with older Bot checkpoints, follow
+the [one-time checkpoint cutover](deployment.md#rust-bot-checkpoint-cutover).
+
 ### Go, Vite and Expo reference
 
 The container workflow in the root README needs Docker Engine and Compose.

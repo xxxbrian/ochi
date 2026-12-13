@@ -302,7 +302,7 @@ impl RunHandle {
         if status == RunStatus::Cancelling || status.is_terminal() {
             return;
         }
-        if snapshot.background || status == RunStatus::Queued {
+        if snapshot.background || matches!(status, RunStatus::Queued | RunStatus::WaitingUser) {
             self.replace_snapshot_locked(&mut guard, snapshot);
         }
     }
@@ -579,6 +579,8 @@ impl RunHandle {
             candidate.phase = RunPhase::WaitingUser {
                 prompt: prompt.clone(),
             };
+            candidate.holds_thread = false;
+            candidate.computer_granted = false;
             candidate.seq += 1;
             candidate.updated_at = Utc::now();
             candidate
@@ -596,9 +598,11 @@ impl RunHandle {
         if self.cancel.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
-        let frames = guard
-            .projection
-            .set_phase(RunPhase::WaitingUser { prompt }, None, None);
+        guard.projection.release_thread();
+        let frames =
+            guard
+                .projection
+                .set_phase(RunPhase::WaitingUser { prompt }, None, Some(false));
         self.publish_frames_locked(&mut guard, frames);
         Ok(())
     }
