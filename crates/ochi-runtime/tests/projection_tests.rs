@@ -370,26 +370,26 @@ fn identity_is_mandatory_and_terminal_runs_reject_output() {
     let mut done = RunProjection::new(snapshot(RunPhase::Terminal {
         outcome: TerminalOutcome::Completed,
     }));
-    assert_eq!(
+    assert!(matches!(
         done.append_text(&round("r"), "t", "x", TextPhase::Final),
         Err(RuntimeError::Cancelled)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         done.append_reasoning(&round("r"), &reasoning("t", "x", false)),
         Err(RuntimeError::Cancelled)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         done.end_round(&round("r"), true),
         Err(RuntimeError::Cancelled)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         done.update_tool(&round("r"), tool("c", ToolStepStatus::Running), true),
         Err(RuntimeError::Cancelled)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         done.update_tool_progress("c", String::new()),
         Err(RuntimeError::Cancelled)
-    );
+    ));
 }
 
 #[test]
@@ -598,19 +598,18 @@ fn a_provider_tool_id_reused_in_another_round_keeps_both_occurrences() -> TestRe
     assert_eq!(outputs, [Some("first"), Some("streaming...")]);
 
     p.update_tool(&round("round-2"), finished("call-1", "second"), true)?;
-    assert_eq!(
-        p.update_tool_progress("call-1", "late".to_owned()),
-        Err(RuntimeError::InvalidInput(
-            "tool has no running occurrence".to_owned()
-        )),
+    assert!(
+        matches!(
+            p.update_tool_progress("call-1", "late".to_owned()),
+            Err(RuntimeError::InvalidInput(message))
+                if message == "tool has no running occurrence"
+        ),
         "a completed occurrence is never matched again"
     );
-    assert_eq!(
-        p.update_tool_progress("", String::new()).map(|_| ()),
-        Err(RuntimeError::InvalidInput(
-            "tool progress requires source identity".to_owned()
-        ))
-    );
+    assert!(matches!(
+        p.update_tool_progress("", String::new()),
+        Err(RuntimeError::InvalidInput(message)) if message == "tool progress requires source identity"
+    ));
     Ok(())
 }
 
@@ -630,19 +629,19 @@ fn cancelling_allows_finishing_a_running_tool_but_not_starting_one() -> TestResu
     // The real outcome of work already in flight is preserved...
     p.update_tool(&r, finished("call-1", "done despite cancel"), false)?;
     // ...but nothing new may begin, and an unknown tool cannot be "finished".
-    assert_eq!(
+    assert!(matches!(
         p.update_tool(&r, tool("call-2", ToolStepStatus::Running), false),
         Err(RuntimeError::Cancelled)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         p.update_tool(&r, finished("call-3", "x"), false),
         Err(RuntimeError::Cancelled)
-    );
+    ));
     // Restarting the finished tool counts as new work too.
-    assert_eq!(
+    assert!(matches!(
         p.update_tool(&r, tool("call-1", ToolStepStatus::Running), false),
         Err(RuntimeError::Cancelled)
-    );
+    ));
     assert_eq!(p.snapshot().items.len(), 1);
 
     p.set_phase(

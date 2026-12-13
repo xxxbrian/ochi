@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::error::RuntimeError;
+use crate::error::{PersistCause, RuntimeError};
 use crate::event::EncodedEvent;
 use crate::projection::{ReasoningDelta, RunProjection, ToolStepUpdate, reconcile_terminal};
 
@@ -432,14 +432,15 @@ impl RunHandle {
     /// Transitions active runs into [`RunPhase::Cancelling`] (persisting via `persist`
     /// before firing the cancellation token) so the executor remains responsible for
     /// saving its final output and calling [`RunHandle::finalize`].
-    pub async fn cancel_with<F, Fut>(
+    pub async fn cancel_with<F, Fut, E>(
         &self,
         actor: CancelActor,
         persist: F,
     ) -> Result<bool, RuntimeError>
     where
         F: FnOnce(RunSnapshotDto) -> Fut,
-        Fut: Future<Output = Result<(), String>>,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<PersistCause>,
     {
         let next_snapshot = {
             let guard = self.inner.lock();
@@ -459,7 +460,7 @@ impl RunHandle {
 
         persist(next_snapshot.clone())
             .await
-            .map_err(RuntimeError::Persist)?;
+            .map_err(|err| RuntimeError::Persist(err.into()))?;
 
         {
             let mut guard = self.inner.lock();
@@ -501,14 +502,15 @@ impl RunHandle {
 
     /// Parks the run in [`RunPhase::WaitingUser`] and asynchronously waits for
     /// [`RunHandle::resume_with`] or cancellation.
-    pub async fn wait_for_input<F, Fut>(
+    pub async fn wait_for_input<F, Fut, E>(
         &self,
         prompt: WaitingPrompt,
         persist: F,
     ) -> Result<String, RuntimeError>
     where
         F: FnOnce(RunSnapshotDto) -> Fut,
-        Fut: Future<Output = Result<(), String>>,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<PersistCause>,
     {
         let (candidate, rx) = {
             let mut guard = self.inner.lock();
@@ -533,7 +535,7 @@ impl RunHandle {
 
         if let Err(err) = persist(candidate).await {
             self.inner.lock().waiter = None;
-            return Err(RuntimeError::Persist(err));
+            return Err(RuntimeError::Persist(err.into()));
         }
 
         {
@@ -558,10 +560,15 @@ impl RunHandle {
     }
 
     /// Parks a durable run in [`RunPhase::WaitingUser`] without holding an active task.
-    pub async fn park<F, Fut>(&self, prompt: WaitingPrompt, persist: F) -> Result<(), RuntimeError>
+    pub async fn park<F, Fut, E>(
+        &self,
+        prompt: WaitingPrompt,
+        persist: F,
+    ) -> Result<(), RuntimeError>
     where
         F: FnOnce(RunSnapshotDto) -> Fut,
-        Fut: Future<Output = Result<(), String>>,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<PersistCause>,
     {
         let candidate = {
             let guard = self.inner.lock();
@@ -577,7 +584,9 @@ impl RunHandle {
             candidate
         };
 
-        persist(candidate).await.map_err(RuntimeError::Persist)?;
+        persist(candidate)
+            .await
+            .map_err(|err| RuntimeError::Persist(err.into()))?;
 
         let mut guard = self.inner.lock();
         guard.waiter = None;
@@ -596,14 +605,15 @@ impl RunHandle {
 
     /// Resumes a run waiting in [`RunPhase::WaitingUser`], persisting consent/answer
     /// before waking any active in-memory waiter.
-    pub async fn resume_with<F, Fut>(
+    pub async fn resume_with<F, Fut, E>(
         &self,
         resolution: WaitResolution,
         persist: F,
     ) -> Result<bool, RuntimeError>
     where
         F: FnOnce(RunSnapshotDto) -> Fut,
-        Fut: Future<Output = Result<(), String>>,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<PersistCause>,
     {
         let candidate = {
             let guard = self.inner.lock();
@@ -630,7 +640,9 @@ impl RunHandle {
             candidate
         };
 
-        persist(candidate).await.map_err(RuntimeError::Persist)?;
+        persist(candidate)
+            .await
+            .map_err(|err| RuntimeError::Persist(err.into()))?;
 
         let waiter = {
             let mut guard = self.inner.lock();
@@ -661,14 +673,15 @@ impl RunHandle {
 
     /// Finalizes the run into a terminal outcome, persisting the authoritative
     /// terminal snapshot before publishing terminal events.
-    pub async fn finalize<F, Fut>(
+    pub async fn finalize<F, Fut, E>(
         &self,
         requested: TerminalOutcome,
         persist: F,
     ) -> Result<RunSnapshotDto, RuntimeError>
     where
         F: FnOnce(RunSnapshotDto) -> Fut,
-        Fut: Future<Output = Result<(), String>>,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<PersistCause>,
     {
         self.finalize_with_outcome(requested, |snapshot| async move {
             let RunPhase::Terminal { outcome } = snapshot.phase.clone() else {
@@ -681,14 +694,15 @@ impl RunHandle {
 
     /// Publishes the outcome selected by persistence, including a cancellation
     /// that committed while the executor was saving its terminal snapshot.
-    pub async fn finalize_with_outcome<F, Fut>(
+    pub async fn finalize_with_outcome<F, Fut, E>(
         &self,
         requested: TerminalOutcome,
         persist: F,
     ) -> Result<RunSnapshotDto, RuntimeError>
     where
         F: FnOnce(RunSnapshotDto) -> Fut,
-        Fut: Future<Output = Result<TerminalOutcome, String>>,
+        Fut: Future<Output = Result<TerminalOutcome, E>>,
+        E: Into<PersistCause>,
     {
         let (mut candidate_projection, effective_outcome) = {
             let guard = self.inner.lock();
@@ -714,7 +728,9 @@ impl RunHandle {
         );
         let snapshot_to_persist = candidate_projection.snapshot().clone();
 
-        let persist_result = persist(snapshot_to_persist).await;
+        let persist_result = persist(snapshot_to_persist)
+            .await
+            .map_err(|err| -> PersistCause { err.into() });
         let final_outcome = match &persist_result {
             Ok(outcome) => outcome.clone(),
             Err(err) => {

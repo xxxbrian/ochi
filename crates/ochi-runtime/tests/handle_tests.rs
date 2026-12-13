@@ -51,6 +51,15 @@ fn fail(message: &'static str) -> impl FnOnce(RunSnapshotDto) -> Persist {
     move |_| ready(Err(message.to_owned()))
 }
 
+/// Rendered cause of a persistence failure.
+fn persist_cause<T>(result: Result<T, RuntimeError>) -> String {
+    match result {
+        Err(RuntimeError::Persist(cause)) => cause.to_string(),
+        Err(other) => panic!("expected a persistence failure, got {other:?}"),
+        Ok(_) => panic!("expected a persistence failure, got a success"),
+    }
+}
+
 fn tiny_hub(replay: usize) -> Arc<RunHub> {
     Arc::new(RunHub::new(RunHubConfig {
         broadcast_capacity: 16,
@@ -422,7 +431,7 @@ async fn parking_persists_before_publishing_and_resume_persists_before_waking() 
     let again = handle
         .park(prompt(WaitKind::Question), record(&store))
         .await;
-    assert_eq!(again, Err(RuntimeError::Cancelled));
+    assert!(matches!(again, Err(RuntimeError::Cancelled)));
 
     assert!(handle.resume_with(answer("go on"), record(&store)).await?);
     assert_eq!(handle.head().status, RunStatus::Running);
@@ -440,9 +449,21 @@ async fn a_persistence_failure_while_parking_leaves_the_run_running() {
     let result = handle
         .park(prompt(WaitKind::Approval), fail("disk full"))
         .await;
-    assert_eq!(result, Err(RuntimeError::Persist("disk full".to_owned())));
+    assert_eq!(persist_cause(result), "disk full");
     assert_eq!(handle.head().status, RunStatus::Running);
     assert_eq!(handle.snapshot().seq, 0, "nothing was published");
+}
+
+#[test]
+fn a_persistence_failure_keeps_the_hook_cause_as_its_source() {
+    use std::error::Error;
+
+    let err = RuntimeError::Persist(Box::new(std::io::Error::other("disk full")));
+    assert_eq!(err.to_string(), "persistence failed: disk full");
+    assert_eq!(
+        err.source().map(ToString::to_string).as_deref(),
+        Some("disk full")
+    );
 }
 
 #[tokio::test]
@@ -511,7 +532,7 @@ async fn failed_persistence_keeps_a_waiting_run_waiting_and_retryable() -> TestR
     let result = handle
         .wait_for_input(prompt(WaitKind::Question), fail("db down"))
         .await;
-    assert_eq!(result, Err(RuntimeError::Persist("db down".to_owned())));
+    assert_eq!(persist_cause(result), "db down");
     assert_eq!(handle.head().status, RunStatus::Running);
 
     let mut waiter = spawn_wait(&handle, &store, WaitKind::Question);
@@ -519,7 +540,7 @@ async fn failed_persistence_keeps_a_waiting_run_waiting_and_retryable() -> TestR
 
     // A failed resume neither wakes the executor nor changes the visible state.
     let failed = handle.resume_with(answer("x"), fail("db down")).await;
-    assert_eq!(failed, Err(RuntimeError::Persist("db down".to_owned())));
+    assert_eq!(persist_cause(failed), "db down");
     assert_eq!(handle.head().status, RunStatus::WaitingUser);
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut waiter)
@@ -615,20 +636,20 @@ async fn computer_permission_answers_are_validated_and_recorded_as_typed_decisio
 #[test]
 fn computer_permission_choices_map_to_decisions() {
     assert_eq!(
-        validate_computer_permission_answer("allow_once"),
-        Ok(ComputerPermissionAnswer::AllowOnce)
+        validate_computer_permission_answer("allow_once").ok(),
+        Some(ComputerPermissionAnswer::AllowOnce)
     );
     assert_eq!(
-        validate_computer_permission_answer("allow_thread"),
-        Ok(ComputerPermissionAnswer::AllowThread)
+        validate_computer_permission_answer("allow_thread").ok(),
+        Some(ComputerPermissionAnswer::AllowThread)
     );
     assert_eq!(
-        validate_computer_permission_answer("allow_session"),
-        Ok(ComputerPermissionAnswer::AllowThread)
+        validate_computer_permission_answer("allow_session").ok(),
+        Some(ComputerPermissionAnswer::AllowThread)
     );
     assert_eq!(
-        validate_computer_permission_answer("deny"),
-        Ok(ComputerPermissionAnswer::Deny)
+        validate_computer_permission_answer("deny").ok(),
+        Some(ComputerPermissionAnswer::Deny)
     );
     for invalid in ["", "ALLOW_ONCE", "yes", "allow"] {
         assert!(matches!(
@@ -669,7 +690,7 @@ async fn cancel_waits_for_persistence_and_keeps_the_run_busy_until_then() -> Tes
                 .cancel_with(CancelActor::User, move |snap| async move {
                     gate.notified().await;
                     store.lock().push(snap);
-                    Ok(())
+                    Ok::<(), String>(())
                 })
                 .await
         })
@@ -709,7 +730,7 @@ async fn a_failed_cancel_write_does_not_cancel_the_run() -> TestResult {
     let hub = Arc::new(RunHub::default());
     let handle = restored(&hub);
     let result = handle.cancel_with(CancelActor::User, fail("db down")).await;
-    assert_eq!(result, Err(RuntimeError::Persist("db down".to_owned())));
+    assert_eq!(persist_cause(result), "db down");
     assert!(!handle.is_cancelled());
     assert_eq!(handle.head().status, RunStatus::Running);
     // It can simply be retried.
@@ -732,12 +753,12 @@ async fn cancelling_a_waiting_run_wakes_the_executor_with_cancelled() -> TestRes
             .cancel_with(CancelActor::Timeout, record(&store))
             .await?
     );
-    assert_eq!(waiter.await?, Err(RuntimeError::Cancelled));
+    assert!(matches!(waiter.await?, Err(RuntimeError::Cancelled)));
     // The cancelled handle refuses to open any new wait or resume.
     let after = handle
         .wait_for_input(prompt(WaitKind::Question), record(&store))
         .await;
-    assert_eq!(after, Err(RuntimeError::Cancelled));
+    assert!(matches!(after, Err(RuntimeError::Cancelled)));
     assert!(!handle.resume_with(answer("late"), record(&store)).await?);
     Ok(())
 }
@@ -870,10 +891,7 @@ async fn a_failed_terminal_write_is_reported_and_the_run_still_ends_failed() -> 
     let result = handle
         .finalize(TerminalOutcome::Completed, fail("db down"))
         .await;
-    assert_eq!(
-        result.err(),
-        Some(RuntimeError::Persist("db down".to_owned()))
-    );
+    assert_eq!(persist_cause(result), "db down");
 
     // Memory never claims a success that was not made durable.
     assert!(matches!(
@@ -966,15 +984,15 @@ async fn work_in_flight_when_cancel_arrives_keeps_its_real_outcome() -> TestResu
     assert!(handle.cancel_now(CancelActor::User));
 
     // Output and new work are refused once cancelled...
-    assert_eq!(say(&handle, "late"), Err(RuntimeError::Cancelled));
-    assert_eq!(
+    assert!(matches!(say(&handle, "late"), Err(RuntimeError::Cancelled)));
+    assert!(matches!(
         handle.update_tool(&r, tool("call-2", ToolStepStatus::Running)),
         Err(RuntimeError::Cancelled)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         handle.update_tool_progress("call-1", "x".to_owned()),
         Err(RuntimeError::Cancelled)
-    );
+    ));
     // ...but the tool that already ran may still report what really happened.
     handle.update_tool(&r, tool("call-1", ToolStepStatus::Completed))?;
 
@@ -993,8 +1011,11 @@ async fn work_in_flight_when_cancel_arrives_keeps_its_real_outcome() -> TestResu
     ));
 
     // A terminal run accepts no further output at all.
-    assert_eq!(say(&handle, "x"), Err(RuntimeError::Cancelled));
-    assert_eq!(handle.end_round(&r, true), Err(RuntimeError::Cancelled));
+    assert!(matches!(say(&handle, "x"), Err(RuntimeError::Cancelled)));
+    assert!(matches!(
+        handle.end_round(&r, true),
+        Err(RuntimeError::Cancelled)
+    ));
     Ok(())
 }
 

@@ -1,9 +1,18 @@
 //! Error types for the live run runtime hub.
 
+use std::error::Error;
+
 use ochi_protocol::ids::RunId;
 
+/// Boxed cause carried by [`RuntimeError::Persist`].
+///
+/// Persistence hooks may return any `std::error::Error`, so the runtime keeps
+/// the original error (and its source chain) instead of flattening it to a
+/// message and depending on a concrete store type.
+pub type PersistCause = Box<dyn Error + Send + Sync>;
+
 /// Errors returned by [`crate::RunHub`] and [`crate::RunHandle`] operations.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// The hub is draining or shutting down and cannot admit new runs.
     #[error("runtime hub is shutting down")]
@@ -25,7 +34,7 @@ pub enum RuntimeError {
     InvalidWaitState(String),
     /// A caller-supplied persistence hook failed.
     #[error("persistence failed: {0}")]
-    Persist(String),
+    Persist(#[source] PersistCause),
     /// Drain or shutdown timed out before all tasks finished.
     #[error("runtime shutdown timed out")]
     TimedOut,

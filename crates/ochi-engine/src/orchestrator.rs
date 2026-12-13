@@ -18,6 +18,7 @@ use ochi_runtime::handle::{RunHandle, WaitResolution, computer_permission_decisi
 use ochi_runtime::hub::RunHub;
 use ochi_store::Store;
 use ochi_store::dispatch::RunExecMetadata;
+use ochi_store::error::StoreError;
 use ochi_store::runs::{
     ClaimedRun, CompleteRunInput, EnqueueRunInput, RunCancellation, RunCheckpointUpdate,
     TurnOptions,
@@ -1040,12 +1041,11 @@ impl Orchestrator {
                             .then_some(text_owned.as_deref())
                             .flatten(),
                     })
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    .await?;
                 let RunPhase::Terminal { outcome } = persisted.phase else {
                     unreachable!("finishing an attempt returns a terminal snapshot")
                 };
-                Ok(outcome)
+                Ok::<TerminalOutcome, StoreError>(outcome)
             })
             .await
             .inspect_err(|err| {

@@ -75,12 +75,12 @@ async fn only_one_foreground_run_may_hold_a_thread() -> TestResult {
     assert_eq!(run_ids(&hub, thread), Some(first.run_id()));
 
     let second = hub.start(running_on(thread), blocked(&gate));
-    assert_eq!(second.err(), Some(RuntimeError::RunExists));
+    assert!(matches!(second.err(), Some(RuntimeError::RunExists)));
     assert_eq!(hub.len(), 1, "a rejected run is never registered");
 
     // Starting the very same run again while it executes is rejected as well.
     let again = hub.start(first.snapshot(), blocked(&gate));
-    assert_eq!(again.err(), Some(RuntimeError::RunExists));
+    assert!(matches!(again.err(), Some(RuntimeError::RunExists)));
     assert!(Arc::ptr_eq(
         &hub.get(first.run_id()).ok_or("missing")?,
         &first
@@ -281,10 +281,10 @@ async fn drain_closes_admission_but_lets_active_runs_finish_uncancelled() -> Tes
     eventually(|| hub.is_stopped()).await?;
 
     // New work is refused, the running run is untouched and drain is still waiting.
-    assert_eq!(
+    assert!(matches!(
         hub.start(running(), blocked(&Gate::new())).err(),
         Some(RuntimeError::Shutdown)
-    );
+    ));
     assert!(!handle.is_cancelled());
     assert!(!finished.load(Ordering::SeqCst));
     assert!(
@@ -306,7 +306,9 @@ async fn drain_closes_admission_but_lets_active_runs_finish_uncancelled() -> Tes
     );
     // The run can still be finalised normally afterwards.
     let snap = handle
-        .finalize(TerminalOutcome::Completed, |_| async { Ok(()) })
+        .finalize(TerminalOutcome::Completed, |_| async {
+            Ok::<(), String>(())
+        })
         .await?;
     assert_eq!(snap.phase.status(), RunStatus::Completed);
     Ok(())
@@ -318,10 +320,10 @@ async fn a_drain_timeout_does_not_cancel_and_drain_can_be_retried() -> TestResul
     let gate = Gate::new();
     let handle = hub.start(running(), blocked(&gate))?;
 
-    assert_eq!(
+    assert!(matches!(
         hub.drain(Duration::from_millis(50)).await,
         Err(RuntimeError::TimedOut)
-    );
+    ));
     assert!(!handle.is_cancelled(), "timing out is not a cancellation");
     assert!(handle.is_started());
     assert!(hub.is_stopped());
@@ -370,14 +372,16 @@ async fn shutdown_cancels_every_run_and_waits_for_executors_to_exit() -> TestRes
         "tokens handed out by the hub are cancelled too"
     );
     assert!(hub.is_stopped());
-    assert_eq!(
+    assert!(matches!(
         hub.start(running(), blocked(&Gate::new())).err(),
         Some(RuntimeError::Shutdown)
-    );
+    ));
 
     // Runs interrupted by shutdown are recorded as such, not as user cancellations.
     let snap = handle
-        .finalize(TerminalOutcome::Completed, |_| async { Ok(()) })
+        .finalize(TerminalOutcome::Completed, |_| async {
+            Ok::<(), String>(())
+        })
         .await?;
     assert!(matches!(
         snap.phase,
@@ -394,14 +398,14 @@ async fn shutdown_reports_executors_that_ignore_cancellation() -> TestResult {
     hub.start(running(), |_| async {
         tokio::time::sleep(Duration::from_secs(30)).await;
     })?;
-    assert_eq!(
+    assert!(matches!(
         hub.shutdown(Duration::from_millis(100)).await,
         Err(RuntimeError::TimedOut)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         hub.start(running(), blocked(&Gate::new())).err(),
         Some(RuntimeError::Shutdown)
-    );
+    ));
     Ok(())
 }
 
