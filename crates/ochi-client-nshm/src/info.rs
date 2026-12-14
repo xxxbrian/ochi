@@ -22,7 +22,6 @@ use ochi_protocol::bots::{
 use ochi_protocol::domain::{DictationMode, RoutineSchedule, SpeechSettings};
 use ochi_protocol::i18n::{ErrorCode, Locale};
 use ochi_protocol::ids::{AssistantId, ModelId};
-use ochi_protocol::ws::WS_PROTOCOL_VERSION;
 use serde::Serialize;
 
 use crate::{from_json, from_name, js_u64, now_utc, parse_optional, to_json};
@@ -82,11 +81,6 @@ impl OchiInfo {
     /// Application display name (`"Ochi"`).
     pub fn app_name() -> String {
         ochi_protocol::APP_NAME.to_owned()
-    }
-
-    /// Realtime WebSocket protocol version spoken with `/api/v1/ws`.
-    pub fn ws_protocol_version() -> u32 {
-        u32::from(WS_PROTOCOL_VERSION)
     }
 
     /// JSON metadata for Bot avatar shapes, colors, and bar-eye geometry.

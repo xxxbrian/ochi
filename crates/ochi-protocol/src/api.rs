@@ -212,7 +212,7 @@ pub struct BotRunHeadDto {
     pub decisions: Vec<RunDecision>,
 }
 
-/// Lightweight thread head for periodic reconciliation without cloning process bodies.
+/// Thread state sent on subscription and after a change, without process bodies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadHeadDto {
     pub thread: ThreadDto,

@@ -1,4 +1,4 @@
-//! Shared protocol, domain state machines, IDs, `/api/v1` DTOs, `/api/v1/ws`
+//! Shared protocol, domain state machines, IDs, `/api/v1` DTOs, SSE
 //! realtime frames, localized error codes, and workspace/bot metadata for Ochi.
 //!
 //! By default this crate has no async-runtime, database, or UI dependencies and
@@ -8,13 +8,13 @@
 pub mod api;
 pub mod bots;
 pub mod domain;
+pub mod events;
 pub mod i18n;
 pub mod ids;
 pub mod routine;
 #[cfg(feature = "sqlx")]
 pub mod sql;
 pub mod tools;
-pub mod ws;
 
 pub const APP_ID: &str = "co.bojin.ochi";
 pub const APP_NAME: &str = "Ochi";

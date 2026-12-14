@@ -1,7 +1,7 @@
 //! Conversation ownership, command guard, revision-checked reconciliation,
 //! new-thread adoption, and mid-run instruction receipt tracking.
 //!
-//! Pure deterministic state machine — callers execute the emitted HTTP/WS
+//! Pure deterministic state machine — callers execute the emitted HTTP/SSE
 //! directives and feed responses back into the controller with their guard
 //! tokens so stale async responses from an earlier origin, account, thread, or
 //! revision are automatically dropped.
@@ -13,9 +13,9 @@ use ochi_protocol::api::{
     BotRunHeadDto, MessageDto, RunInstructionDto, RunSnapshotDto, ThreadDto, ThreadHeadDto,
 };
 use ochi_protocol::domain::{ArtifactDto, MessageRole, RunOrigin, RunPhase, RunStatus};
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::i18n::ApiErrorBody;
 use ochi_protocol::ids::{InstructionId, MessageId, RunId, ThreadId, UserId};
-use ochi_protocol::ws::ServerFrame;
 use serde::{Deserialize, Serialize};
 
 use crate::copy::ClientCopyKey;
@@ -155,6 +155,7 @@ pub struct HeadReconciliation {
     pub fetch_queue: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fetch_run: Option<RunId>,
+    pub follow_run: Option<RunId>,
     pub clear_run: bool,
     pub guard: RequestGuard,
 }
@@ -168,6 +169,7 @@ impl HeadReconciliation {
             fetch_messages: false,
             fetch_queue: false,
             fetch_run: None,
+            follow_run: None,
             clear_run: false,
             guard,
         }
@@ -645,7 +647,7 @@ impl ConversationController {
         self.loading_older = false;
     }
 
-    /// Returns `true` when periodic/forced head refresh is permitted.
+    /// Returns `true` when the latest head can be applied.
     pub fn can_refresh(&self, force: bool) -> bool {
         self.owner.thread_id().is_some()
             && !self.posting
@@ -846,6 +848,9 @@ impl ConversationController {
 
         let current_run = self.stream.current();
         let latest = incoming.latest_run.as_ref();
+        let follow_run = latest
+            .filter(|run| is_streamable_status(run.status))
+            .map(|run| run.run_id);
 
         let history_changed = force
             || self.head.as_ref().is_none_or(|prev| {
@@ -893,6 +898,7 @@ impl ConversationController {
             bot_runs_changed,
             fetch_messages: history_changed,
             fetch_queue: queue_changed,
+            follow_run,
             fetch_run: if run_changed {
                 self.head
                     .as_ref()
@@ -941,6 +947,21 @@ impl ConversationController {
         if !self.is_read_valid(guard) || self.owner.thread_id() != Some(snapshot.thread_id) {
             return StreamAction::Ignored;
         }
+        if snapshot.phase.is_terminal()
+            && self
+                .head
+                .as_ref()
+                .and_then(|head| head.latest_run.as_ref())
+                .is_some_and(|latest| {
+                    latest.run_id == snapshot.run_id && latest.status == snapshot.phase.status()
+                })
+            && self
+                .stream
+                .current()
+                .is_some_and(|run| run.run_id == snapshot.run_id && run.is_live())
+        {
+            return self.stream.replace_snapshot(snapshot);
+        }
         self.stream.follow_snapshot(snapshot)
     }
 
@@ -984,56 +1005,26 @@ impl ConversationController {
         true
     }
 
-    /// Applies a realtime `/api/v1/ws` [`ServerFrame`] to this conversation.
-    ///
-    /// - `ServerFrame::ThreadHead` reconciles the head directly if it belongs to
-    ///   this thread and no writes are in flight, reported as
-    ///   [`StreamAction::HeadUpdated`].
-    /// - Run frames (`RunSnapshot`, `ItemStarted`, `ItemDelta`, `ItemUpdated`,
-    ///   `ItemStateChanged`, `RunPhaseChanged`, `RunArtifactPublished`) reduce
-    ///   into the live [`RunStreamReducer`].
-    /// - Terminal transitions bump `revision` so the caller refreshes history.
-    pub fn apply_ws_frame(&mut self, frame: &ServerFrame) -> StreamAction {
+    pub fn apply_stream_frame(&mut self, frame: ServerFrame) -> StreamAction {
         match frame {
-            ServerFrame::ThreadHead { head } => {
-                if self.owner.thread_id() != Some(head.thread.id) {
-                    return StreamAction::Ignored;
-                }
-                if self.in_flight_writes > 0 || self.posting {
-                    return StreamAction::Ignored;
-                }
-                let guard = self.current_guard();
-                let res = self.reconcile_head(guard, head.clone(), false);
-                if res.accepted {
-                    StreamAction::HeadUpdated
-                } else {
-                    StreamAction::Ignored
-                }
-            }
             ServerFrame::RunSnapshot { snapshot }
-                if self.owner.thread_id() != Some(snapshot.thread_id) =>
+                if self.owner.thread_id() == Some(snapshot.thread_id) =>
             {
+                self.stream.replace_snapshot(snapshot)
+            }
+            ServerFrame::RunSnapshot { .. } | ServerFrame::ThreadHead { .. } => {
                 StreamAction::Ignored
             }
-            other => {
-                let action = self.stream.apply_frame(other);
-                if matches!(action, StreamAction::Terminal { .. }) {
-                    self.revision = self.revision.saturating_add(1);
-                }
-                action
-            }
+            other => self.stream.apply_frame(&other),
         }
     }
 
-    /// Marks the WS stream open (resets backoff & `reconnecting`).
     pub fn mark_stream_connected(&mut self) {
         self.stream.mark_connected();
     }
 
-    /// Marks the WS stream disconnected/reconnecting and returns the next backoff delay in ms.
-    pub fn mark_stream_disconnected(&mut self) -> u64 {
+    pub fn mark_stream_disconnected(&mut self) {
         self.stream.mark_reconnecting();
-        self.stream.next_backoff_ms()
     }
 
     /// Projects messages + optimistic user turns + synthetic live assistant message

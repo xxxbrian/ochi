@@ -21,6 +21,7 @@ use ochi_protocol::api::{
     ThreadDto, ThreadHeadDto, ThreadListItemDto,
 };
 use ochi_protocol::domain::{CancelActor, ThreadKind};
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::{ArtifactId, AssistantId, ProjectId, RunId, ThreadId, UserId};
 use ochi_runtime::event::EncodedEvent;
@@ -41,6 +42,7 @@ pub fn router() -> Router<AppState> {
             get(get_thread).patch(patch_thread).delete(delete_thread),
         )
         .route("/api/v1/threads/{id}/head", get(get_thread_head))
+        .route("/api/v1/threads/{id}/events", get(stream_thread_events))
         .route("/api/v1/threads/{id}/messages", get(list_messages))
         .route("/api/v1/threads/{id}/runs", post(create_run))
         .route("/api/v1/threads/{id}/queue", get(list_queue))
@@ -207,6 +209,42 @@ async fn get_thread_head(
     Ok(Json(head))
 }
 
+async fn stream_thread_events(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(thread_id): Path<ThreadId>,
+) -> ApiResult<Response> {
+    let user_id = auth.user.id;
+    let store = state.store;
+    let changes = store.thread_changes();
+    let first = store.get_thread_head(user_id, thread_id).await?;
+    let stream = futures_util::stream::unfold(
+        (store, changes, first, true),
+        move |(store, mut changes, mut head, initial)| async move {
+            if !initial {
+                loop {
+                    match changes.recv().await {
+                        Ok(changed) if changed != thread_id => continue,
+                        Err(RecvError::Closed) => return None,
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    }
+                    changes = changes.resubscribe();
+                    let next = store.get_thread_head(user_id, thread_id).await.ok()?;
+                    if next != head {
+                        head = next;
+                        break;
+                    }
+                }
+            }
+            let event = Event::default()
+                .json_data(ServerFrame::ThreadHead { head: head.clone() })
+                .ok()?;
+            Some((Ok(event), (store, changes, head, false)))
+        },
+    );
+    Ok(sse_response(stream))
+}
+
 #[derive(Deserialize)]
 struct ListMessagesQuery {
     #[serde(default)]
@@ -347,12 +385,13 @@ async fn get_run(
         .get_thread(auth.user.id, stored.thread_id)
         .await?;
 
-    let snapshot = state
-        .engine
-        .hub()
-        .get(run_id)
-        .map_or(stored, |h| h.snapshot());
-    Ok(Json(snapshot))
+    if !stored.phase.is_terminal()
+        && let Some(handle) = state.engine.hub().get(run_id)
+    {
+        handle.apply_snapshot(stored);
+        return Ok(Json(handle.snapshot()));
+    }
+    Ok(Json(stored))
 }
 
 #[derive(Deserialize)]
@@ -379,7 +418,16 @@ async fn stream_run_events(
         .subscribe_run(auth.user.id, run_id, after_seq)
         .await?;
 
-    let stream = build_sse_stream(subscription);
+    let stream = futures_util::stream::unfold(subscription, |mut sub| async move {
+        let event = sub.next().await.ok()??;
+        Some((Ok(encoded_to_sse_event(&event)), sub))
+    });
+    Ok(sse_response(stream))
+}
+
+fn sse_response(
+    stream: impl Stream<Item = Result<Event, Infallible>> + Send + 'static,
+) -> Response {
     let mut resp = Sse::new(stream)
         .keep_alive(
             KeepAlive::new()
@@ -394,57 +442,7 @@ async fn stream_run_events(
         HeaderName::from_static("x-accel-buffering"),
         HeaderValue::from_static("no"),
     );
-    Ok(resp)
-}
-
-fn build_sse_stream(
-    mut sub: ochi_runtime::handle::RunSubscription,
-) -> impl Stream<Item = Result<Event, Infallible>> {
-    let catch_up = std::mem::take(&mut sub.catch_up).into_iter();
-    let done = false;
-
-    futures_util::stream::unfold(
-        (sub, catch_up, done),
-        |(mut sub, mut catch_up, mut done)| async move {
-            if done {
-                return None;
-            }
-            if let Some(ev) = catch_up.next() {
-                let is_terminal = is_terminal_encoded(&ev);
-                if is_terminal {
-                    done = true;
-                }
-                let sse_event = encoded_to_sse_event(&ev);
-                return Some((Ok(sse_event), (sub, catch_up, done)));
-            }
-
-            if sub.handle.head().status.is_terminal() {
-                return None;
-            }
-
-            match sub.receiver.recv().await {
-                Ok(ev) => {
-                    if is_terminal_encoded(&ev) {
-                        done = true;
-                    }
-                    let sse_event = encoded_to_sse_event(&ev);
-                    Some((Ok(sse_event), (sub, catch_up, done)))
-                }
-                Err(RecvError::Lagged(_)) => {
-                    if let Ok(snap_ev) = sub.recover_snapshot() {
-                        if is_terminal_encoded(&snap_ev) {
-                            done = true;
-                        }
-                        let sse_event = encoded_to_sse_event(&snap_ev);
-                        Some((Ok(sse_event), (sub, catch_up, done)))
-                    } else {
-                        None
-                    }
-                }
-                Err(RecvError::Closed) => None,
-            }
-        },
-    )
+    resp
 }
 
 fn encoded_to_sse_event(ev: &EncodedEvent) -> Event {
@@ -453,18 +451,6 @@ fn encoded_to_sse_event(ev: &EncodedEvent) -> Event {
         event = event.id(seq.to_string());
     }
     event
-}
-
-fn is_terminal_encoded(ev: &EncodedEvent) -> bool {
-    match ev.frame() {
-        ochi_protocol::ws::ServerFrame::RunSnapshot { snapshot } => {
-            snapshot.phase.status().is_terminal()
-        }
-        ochi_protocol::ws::ServerFrame::RunPhaseChanged { phase, .. } => {
-            phase.status().is_terminal()
-        }
-        _ => false,
-    }
 }
 
 async fn cancel_run(

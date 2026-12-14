@@ -1,7 +1,7 @@
 //! Lock-minimal, zero-copy live run runtime hub for Ochi.
 //!
 //! Coordinates live run projections, lock-free `/head` watch channels, shared
-//! `Arc<EncodedEvent>` broadcast fanout across WebSocket/SSE subscribers,
+//! `Arc<EncodedEvent>` broadcast fanout across SSE subscribers,
 //! chronological 4096-byte UTF-8 delta splitting, and graceful `Drain` /
 //! `Shutdown` via `CancellationToken` + `TaskTracker`.
 

@@ -68,7 +68,6 @@ test("the admin image model saves edited defaults and displays the owned sample"
     storage: { "ochi.serverOrigin": ORIGIN },
     host: {},
     modules: {
-      websocket: { connect: () => ({}) },
       "ochi/core": { "SecureAuth.usesCookies": false, "SecureAuth.getToken": "fixture-session" },
     },
   });

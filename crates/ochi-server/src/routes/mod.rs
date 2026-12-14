@@ -1,6 +1,6 @@
 //! HTTP & WebSocket route assembly for `ochi-server`.
 //!
-//! Each feature owns one module: `auth`, `threads`, `ws`, `files`, `computer`, `speech`
+//! Each feature owns one module: `auth`, `threads`, `files`, `computer`, `speech`
 //! (core delivery), `bots`, `routines`, `projects`, `memories`, `plugins` (account
 //! features), and `releases` / `admin` (client publishing and administration).
 
@@ -17,7 +17,6 @@ pub mod routines;
 pub mod speech;
 pub mod threads;
 pub mod util;
-pub mod ws;
 
 use axum::Router;
 use axum::middleware::from_fn;
@@ -33,7 +32,6 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(auth::router())
         .merge(threads::router())
-        .merge(ws::router())
         .merge(files::router(max_file_bytes))
         .merge(computer::router())
         .merge(speech::router())
@@ -61,7 +59,6 @@ mod tests {
         let _router: Router<AppState> = Router::new()
             .merge(auth::router())
             .merge(threads::router())
-            .merge(ws::router())
             .merge(files::router(max_file_bytes))
             .merge(computer::router())
             .merge(speech::router())

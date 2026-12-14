@@ -15,8 +15,8 @@ use common::{
 };
 use ochi_protocol::api::RunSnapshotDto;
 use ochi_protocol::domain::{RunPhase, RunStatus, TerminalOutcome, TextPhase};
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::ids::ThreadId;
-use ochi_protocol::ws::ServerFrame;
 use ochi_runtime::{RunHandle, RunHub, RunHubConfig, RuntimeError};
 use parking_lot::Mutex;
 use tokio::sync::{Barrier, watch};

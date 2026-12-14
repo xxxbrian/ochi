@@ -53,12 +53,12 @@ use ochi_protocol::domain::{
     SpeechSettings, TerminalOutcome, TextPhase, ThreadKind, TitleSource, TokenUsage,
     ToolStepOutcome, ToolStepStatus, UserPreferences, WaitAction, WaitKind, WaitingPrompt,
 };
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::i18n::{ErrorCode, LanguagePreference, Locale};
 use ochi_protocol::ids::{
     ArtifactId, AssistantId, CheckpointId, InstructionId, MessageId, ModelId, OccurrenceId,
     ProviderId, RoundId, RoutineId, RunId, ThreadId, UserId,
 };
-use ochi_protocol::ws::ServerFrame;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -403,6 +403,7 @@ fn controller_head_reconciliation_handles_queued_to_running_transition_and_older
     };
     let rec3 = ctrl.reconcile_head(guard3, head3, false);
     assert_eq!(rec3.fetch_run, Some(run_id));
+    assert_eq!(rec3.follow_run, Some(run_id));
 
     // 4. Preserves older history pages when merging a full tail page.
     let recent: Vec<MessageDto> = (100_u64..200)
@@ -457,6 +458,62 @@ fn controller_head_reconciliation_handles_queued_to_running_transition_and_older
         }]
     ));
     assert_eq!(ctrl.pending_runs().len(), 1);
+}
+
+#[test]
+fn a_terminal_head_after_restart_supersedes_a_higher_in_memory_sequence() {
+    let thread_id = ThreadId::from_uuid(uuid_n(10));
+    let run_id = RunId::from_uuid(uuid_n(20));
+    let mut ctrl = ConversationController::new(OwnerKey::for_thread(
+        "https://ochi.example",
+        None,
+        thread_id,
+    ));
+    let guard = ctrl.current_guard();
+    ctrl.apply_run_snapshot(
+        guard,
+        sample_snapshot(run_id, thread_id, 99, RunPhase::Running),
+    );
+    let snapshot = sample_snapshot(
+        run_id,
+        thread_id,
+        4,
+        RunPhase::Terminal {
+            outcome: TerminalOutcome::Interrupted {
+                code: ErrorCode::RunInterrupted,
+                message: "interrupted".into(),
+            },
+        },
+    );
+    assert_eq!(
+        ctrl.apply_run_snapshot(guard, snapshot.clone()),
+        StreamAction::Ignored
+    );
+    let plan = ctrl.reconcile_head(
+        guard,
+        ThreadHeadDto {
+            thread: sample_thread(thread_id, ThreadKind::Direct),
+            latest_run: Some(RunHeadDto {
+                run_id,
+                seq: snapshot.seq,
+                status: RunStatus::Interrupted,
+                updated_at: snapshot.updated_at,
+            }),
+            history_revision: "after-restart".into(),
+            queue_revision: String::new(),
+            bot_runs: Vec::new(),
+        },
+        false,
+    );
+    assert_eq!(plan.fetch_run, Some(run_id));
+    assert_eq!(plan.follow_run, None);
+    assert_eq!(
+        ctrl.apply_run_snapshot(guard, snapshot),
+        StreamAction::Terminal {
+            run_id,
+            status: RunStatus::Interrupted,
+        }
+    );
 }
 
 #[test]
@@ -640,6 +697,38 @@ fn stream_reducer_reduces_frames_detects_gaps_and_never_synthesizes_completion()
             run_id,
             status: RunStatus::Completed,
         }
+    );
+
+    // Artifact frames carry full public metadata and replace an existing id in place.
+    let mut artifact = sample_artifact(7, "chart.svg", "image/svg+xml");
+    assert_eq!(
+        reducer.apply_frame(&ServerFrame::RunArtifactPublished {
+            run_id,
+            seq: 11,
+            artifact: artifact.clone(),
+        }),
+        StreamAction::Updated
+    );
+    artifact.version = 2;
+    assert_eq!(
+        reducer.apply_frame(&ServerFrame::RunArtifactPublished {
+            run_id,
+            seq: 12,
+            artifact,
+        }),
+        StreamAction::Updated
+    );
+    assert_eq!(
+        reducer.current().map(|run| run.artifacts.len()),
+        Some(1),
+        "republishing the same artifact id must not duplicate it"
+    );
+    assert_eq!(
+        reducer
+            .current()
+            .and_then(|run| run.artifacts.first())
+            .map(|artifact| artifact.version),
+        Some(2)
     );
 }
 

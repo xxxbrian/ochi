@@ -10,8 +10,8 @@ use ochi_protocol::domain::{
     ArtifactDto, ItemBody, ItemState, RunItem, RunOrigin, RunPhase, RunStatus, TextPhase,
     TokenUsage, WaitKind, WaitingPrompt,
 };
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::ids::{ArtifactId, CheckpointId, RoundId, RunId, ThreadId};
-use ochi_protocol::ws::ServerFrame;
 use ochi_runtime::{EncodedEvent, RunHandle};
 use tokio::sync::{broadcast, watch};
 

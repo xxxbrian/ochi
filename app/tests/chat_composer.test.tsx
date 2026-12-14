@@ -2,7 +2,8 @@ import { expect, open, test, type OpenOptions, type StubRequest } from "nsh/test
 import type { ModelDto } from "../pages/SessionChatTypes";
 
 const ORIGIN = "https://ochi.test";
-const WIRE = "https://ws.ochi.test/frames";
+/** Where `fakeEvents.ts` records the streams' connections: it must match that file's `SIGNALS`. */
+const SIGNALS = "https://sse.ochi.test/signals";
 const NOW = "2026-12-07T08:00:00Z";
 const USER = "99999999-9999-4999-8999-999999999999";
 const MAIN = "00000000-0000-4000-8000-000000000001";
@@ -79,7 +80,7 @@ function fixture({ models = [model], running = false, mod = false, newChat = fal
   const list = (items: unknown[]) => ({ body: { items } });
   const requestBody = (request: StubRequest) => JSON.parse(request.body ?? "{}");
   const network: Exclude<NonNullable<OpenOptions["network"]>, "live"> = {
-    [`POST ${WIRE}`]: { status: 204 },
+    [`POST ${SIGNALS}`]: { status: 204 },
     [`GET ${ORIGIN}/api/v1/auth/me`]: { body: {
       user: { id: USER, username: "fixture", display_name: "Fixture", role: "admin", enabled: true, created_at: NOW },
       preferences: prefs, main_assistant_id: MAIN,
@@ -96,13 +97,6 @@ function fixture({ models = [model], running = false, mod = false, newChat = fal
       state.hasThread = true;
       return { status: 201, body: thread };
     },
-    [`GET ${ORIGIN}/api/v1/threads/${THREAD}/head`]: () => ({ body: {
-      thread,
-      latest_run: state.run && { run_id: state.run.run_id, seq: state.run.seq, status: state.run.phase.phase, updated_at: NOW },
-      history_revision: "h1",
-      queue_revision: `q${state.queueVersion}`,
-      bot_runs: [],
-    } }),
     [`GET ${ORIGIN}/api/v1/threads/${THREAD}/messages?limit=200`]: list([]),
     [`GET ${ORIGIN}${QUEUE}`]: () => list(state.queue),
     [`GET ${ORIGIN}/api/v1/runs/${RUN}`]: () => ({ body: state.run }),
@@ -148,6 +142,18 @@ function fixture({ models = [model], running = false, mod = false, newChat = fal
     } },
   };
 
+  /** The head the server pushes: its first frame on the thread's stream, and again after each change. */
+  const head = () => ({
+    thread,
+    latest_run: state.run && { run_id: state.run.run_id, seq: state.run.seq, status: state.run.phase.phase, updated_at: NOW },
+    history_revision: "h1",
+    queue_revision: `q${state.queueVersion}`,
+    bot_runs: [],
+  });
+  /** Pushes the chat's current head: the server's answer to a change the page must follow. */
+  const serve = (target: { host: { send(name: string, data?: unknown): Promise<void> } }) =>
+    target.host.send("sse-head", { thread_id: THREAD, head: head() });
+
   const launch = async (
     platform: OpenOptions["platform"] = "web",
     width = 1280,
@@ -156,8 +162,12 @@ function fixture({ models = [model], running = false, mod = false, newChat = fal
     const app = await open("App.tsx", {
       platform, width, height: 800, network, host: {}, ...extra,
       storage: { "ochi.serverOrigin": ORIGIN, ...(mod ? { "assistant.sendkey.v1": "mod" } : {}) },
-      modules: { websocket: { connect: {} }, "ochi/core": { "SecureAuth.usesCookies": true } },
+      modules: { "ochi/core": { "SecureAuth.usesCookies": true } },
     });
+    // The server pushes the head down the chat's stream, so it waits for the chat to follow it,
+    // and the run's snapshot as what that stream carries first.
+    await serve(app);
+    if (running) await app.host.send("sse-run-state", { run_id: RUN, snapshot: state.run! });
     if (!newChat) {
       if (width < 720) await app.press("label:Open sidebar");
       await app.press("text:Composer check >> nth=0");
@@ -165,7 +175,7 @@ function fixture({ models = [model], running = false, mod = false, newChat = fal
     await app.waitFor(running ? STOP_TASK : MESSAGE);
     return app;
   };
-  return { state, launch };
+  return { state, launch, serve };
 }
 
 type App = Awaited<ReturnType<ReturnType<typeof fixture>["launch"]>>;
@@ -181,12 +191,18 @@ test("composer Web Enter queues a turn, which can be edited, retried and cancell
   await app.type(MESSAGE, "Queue this");
   await app.waitFor(STOP_AND_SEND);
   await app.submit(MESSAGE);
+  // The queue changed: the server pushes the chat's new head, and the page reads the queue.
+  await server.serve(app);
   await app.waitFor("text:Queue this");
   expect(bodies(app, "POST", RUNS)[0]).toMatchObject({ message: "Queue this", stop_current: false });
   expect(requests(app, "POST", INSTRUCTIONS)).toHaveLength(0);
   expect(app.shows(STOP_TASK)).toBe(true);
-  const frames = app.requests().filter((request) => request.url === WIRE).map((request) => JSON.parse(request.body ?? "{}"));
-  expect(frames.some((frame) => frame.type === "unsubscribe_run" && frame.run_id === RUN)).toBe(false);
+  // The live run keeps its one stream: the queued turn changed nothing about it.
+  const runOpens = () => app.requests()
+    .filter((request) => request.url === SIGNALS)
+    .map((request) => JSON.parse(request.body ?? "{}") as { event: string; kind: string; id: string })
+    .filter((s) => s.event === "open" && s.kind === "run" && s.id === RUN);
+  expect(runOpens()).toHaveLength(1);
 
   await app.press("label:Edit queued message");
   await app.clear("label:Queued message content");
@@ -197,11 +213,13 @@ test("composer Web Enter queues a turn, which can be edited, retried and cancell
   expect(app.value("label:Queued message content")).toBe("Edited in queue");
   server.state.editError = false;
   await app.press("label:Save");
+  await server.serve(app);
   await app.waitFor("text:Edited in queue");
   expect(bodies(app, "PATCH", `${QUEUE}/${QUEUED}`)).toEqual([
     { message: "Edited in queue" }, { message: "Edited in queue" },
   ]);
   await app.press("label:Cancel queued message");
+  await server.serve(app);
   await app.waitUntil(() => !app.shows("label:Cancel queued message"));
   expect(requests(app, "DELETE", `${QUEUE}/${QUEUED}`)).toHaveLength(1);
   expect(requests(app, "POST", STOP)).toHaveLength(0);
@@ -221,6 +239,8 @@ test("composer explicit Web stop-and-send retries the same draft and attachment 
   await app.waitFor("Stop temporarily unavailable");
   expect(app.value(MESSAGE)).toBe("Replace the current turn");
   expect(app.enabled(STOP_TASK)).toBe(true);
+  // The feedback banner sits over the composer row until it closes by itself.
+  await app.waitFor("Stop temporarily unavailable", { state: "gone" });
 
   server.state.postErrorStatus = 400;
   await app.press(STOP_AND_SEND);
@@ -232,13 +252,15 @@ test("composer explicit Web stop-and-send retries the same draft and attachment 
   expect(bodies(app, "POST", RUNS)[0]).toMatchObject(expected);
 
   server.state.postErrorStatus = 0;
+  // The failed send reports twice, in the composer's banner and a toast over it; the toast closes.
+  await app.waitUntil(() => app.texts().filter((text) => text === "Turn temporarily unavailable").length <= 1);
   await app.press(STOP_AND_SEND);
   await app.waitUntil(() => app.value(MESSAGE) === "" && !app.texts().includes("notes.txt"));
   expect(bodies(app, "POST", RUNS)[1]).toMatchObject(expected);
   expect(requests(app, "POST", STOP)).toHaveLength(1);
   expect(app.texts()).not.toContain("notes.txt");
   expect(app.enabled(STOP_TASK)).toBe(false);
-  await app.host.send("ws-frame", { type: "run_snapshot", snapshot: server.state.run });
+  await app.host.send("sse-run", { run_id: RUN, seq: server.state.run!.seq, frame: { type: "run_snapshot", snapshot: server.state.run } });
   expect(app.shows(STOP_AND_SEND)).toBe(false);
 });
 

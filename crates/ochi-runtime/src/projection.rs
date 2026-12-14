@@ -7,8 +7,8 @@ use ochi_protocol::domain::{
     ArtifactDto, ItemBody, ItemState, ReasoningKind, RunDecision, RunItem, RunPhase, RunStatus,
     TextPhase, TokenUsage, ToolStepOutcome, ToolStepStatus,
 };
+use ochi_protocol::events::{MAX_ITEM_DELTA_BYTES, ServerFrame};
 use ochi_protocol::ids::{ArtifactId, OccurrenceId, RoundId, RunId, ThreadId};
-use ochi_protocol::ws::{MAX_ITEM_DELTA_BYTES, ServerFrame};
 use serde_json::Value;
 
 use crate::error::RuntimeError;
@@ -507,15 +507,15 @@ impl RunProjection {
             .iter_mut()
             .find(|a| a.id == artifact_id)
         {
-            *existing = artifact;
+            *existing = artifact.clone();
         } else {
-            self.snapshot.artifacts.push(artifact);
+            self.snapshot.artifacts.push(artifact.clone());
         }
         let seq = self.bump_seq(Utc::now());
         ServerFrame::RunArtifactPublished {
             run_id: self.snapshot.run_id,
             seq,
-            artifact_id,
+            artifact,
         }
     }
 

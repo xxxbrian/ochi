@@ -102,17 +102,6 @@ export interface ConversationViewModelDto {
   };
 }
 
-export interface HeadReconciliationDto {
-  accepted: boolean;
-  thread_changed: boolean;
-  bot_runs_changed: boolean;
-  fetch_messages: boolean;
-  fetch_queue: boolean;
-  fetch_run?: string | null;
-  clear_run: boolean;
-  guard: unknown;
-}
-
 export interface ModelDto {
   id: string;
   provider_id: string;

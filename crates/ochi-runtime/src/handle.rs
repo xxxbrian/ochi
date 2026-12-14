@@ -12,9 +12,9 @@ use ochi_protocol::domain::{
     ArtifactDto, CancelActor, ComputerPermissionAnswer, DecisionOutcome, RunDecision, RunPhase,
     RunStatus, TerminalOutcome, TextPhase, TokenUsage, WaitKind, WaitingPrompt,
 };
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::i18n::{ErrorCode, Locale};
 use ochi_protocol::ids::{RoundId, RunId, ThreadId};
-use ochi_protocol::ws::ServerFrame;
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -53,13 +53,35 @@ pub struct RunSubscription {
     /// Reference to the run handle so the transport can request a fresh snapshot
     /// whenever `receiver.recv()` reports `RecvError::Lagged(_)`.
     pub handle: Arc<RunHandle>,
+    cursor: usize,
+    done: bool,
 }
 
 impl RunSubscription {
-    /// Builds a fresh [`ServerFrame::RunSnapshot`] after a broadcast lag gap.
-    pub fn recover_snapshot(&self) -> Result<Arc<EncodedEvent>, serde_json::Error> {
-        let snapshot = self.handle.snapshot();
-        EncodedEvent::encode(ServerFrame::RunSnapshot { snapshot })
+    pub async fn next(&mut self) -> Result<Option<Arc<EncodedEvent>>, serde_json::Error> {
+        if self.done {
+            return Ok(None);
+        }
+        let event = loop {
+            if let Some(event) = self.catch_up.get(self.cursor) {
+                self.cursor += 1;
+                break Arc::clone(event);
+            }
+            self.catch_up.clear();
+            match self.receiver.recv().await {
+                Ok(event) => break event,
+                Err(broadcast::error::RecvError::Closed) => return Ok(None),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    *self = self.handle.subscribe(None)?;
+                }
+            }
+        };
+        self.done = match event.frame() {
+            ServerFrame::RunSnapshot { snapshot } => snapshot.phase.is_terminal(),
+            ServerFrame::RunPhaseChanged { phase, .. } => phase.is_terminal(),
+            _ => false,
+        };
+        Ok(Some(event))
     }
 }
 
@@ -214,7 +236,7 @@ impl RunHandle {
     /// without missing any event emitted between snapshot and subscription.
     ///
     /// If `after_seq` is `Some(s)` and the replay ring buffer contains all events
-    /// strictly greater than `s` (or `s == current_seq`), returns only the delta
+    /// strictly greater than `s` (or `s == current_seq` on a live buffered run), returns only the delta
     /// events after `s`. Otherwise returns a single [`ServerFrame::RunSnapshot`].
     pub fn subscribe(
         self: &Arc<Self>,
@@ -225,7 +247,10 @@ impl RunHandle {
         let current_seq = guard.projection.seq();
 
         let catch_up = if let Some(after) = after_seq {
-            if after == current_seq {
+            if after == current_seq
+                && !guard.replay.is_empty()
+                && !guard.projection.status().is_terminal()
+            {
                 Vec::new()
             } else if let Some(first) = guard.replay.front().and_then(|e| e.seq())
                 && after >= first.saturating_sub(1)
@@ -251,17 +276,19 @@ impl RunHandle {
             catch_up,
             receiver,
             handle: Arc::clone(self),
+            cursor: 0,
+            done: false,
         })
     }
 
     /// Adopts an externally persisted snapshot when not actively started (or when
-    /// resuming a parked waiting run) and `snapshot.seq >= current_seq`.
+    /// resuming a parked waiting run) and `snapshot.seq > current_seq`.
     pub fn apply_snapshot(&self, snapshot: RunSnapshotDto) {
         let mut guard = self.inner.lock();
         let current_status = guard.projection.status();
         let can_apply = (!self.is_started()
             || (self.background && current_status == RunStatus::WaitingUser))
-            && snapshot.seq >= guard.projection.seq();
+            && snapshot.seq > guard.projection.seq();
         if !can_apply {
             return;
         }

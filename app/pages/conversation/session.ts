@@ -4,9 +4,9 @@ import type { ConversationEngine } from "ochi/core";
 import { logFailure } from "../../lib/log";
 import { createRunDetails } from "../../lib/runDetails";
 import { transport } from "../../lib/state";
+import { OchiApiError, type StreamActionResult } from "../../lib/transport";
 import type {
   ConversationViewModelDto,
-  HeadReconciliationDto,
   MessageViewDto,
   RawMessageForMeta,
 } from "../SessionChatTypes";
@@ -17,8 +17,7 @@ const OPTIMISTIC_ID = "00000000-0000-0000-0000-000000000000";
 export interface ConversationSessionOptions {
   /** A fetched page of recent messages was applied. */
   onMessages?: (items: RawMessageForMeta[]) => void;
-  /** The head named a live run and its snapshot was applied with `action`. */
-  onRunSnapshot: (runId: string, action: string) => void;
+  onTerminal: () => void;
 }
 
 /**
@@ -31,8 +30,16 @@ export function createConversationSession(engine: ConversationEngine, options: C
   const runDetails = createRunDetails(engine);
   // The engine is unusable once disposed, but a request may still be awaiting the server.
   let disposed = false;
+  let frame: number | undefined;
   const sync = () => {
-    if (!disposed) vm.set(readVm());
+    if (disposed) return;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    vm.set(readVm());
+    if (pendingHead) void reconcile();
+  };
+  const scheduleSync = () => {
+    if (frame === undefined) frame = requestAnimationFrame(sync);
   };
 
   // A submitted turn keeps its bubble until the server's history or queue carries it.
@@ -62,74 +69,146 @@ export function createConversationSession(engine: ConversationEngine, options: C
     return (JSON.parse(text) as { items?: T[] }).items ?? [];
   };
 
-  /** Fetches the head and whatever it says changed: messages, queue and the live run. */
-  const refresh = async (threadId: string, force: boolean) => {
-    if (disposed) return;
-    const guard = engine.beginRefresh(force);
+  let followedThread: string | null = null;
+  let stopThread: (() => void) | undefined;
+  let followedRun: string | undefined;
+  let stopRun: (() => void) | undefined;
+  let pendingHead: string | undefined;
+  let reading = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let readFailures = 0;
+  let dirtyMessages = false;
+  let dirtyQueue = false;
+  let generation = 0;
+
+  const unfollowRuns = () => {
+    stopRun?.();
+    stopRun = undefined;
+    followedRun = undefined;
+  };
+
+  const followOnlyRun = (runId: string) => {
+    if (runId === followedRun) return;
+    unfollowRuns();
+    followedRun = runId;
+    stopRun = transport.watchEvents(`/api/v1/runs/${encodeURIComponent(runId)}/events`, (data) => {
+      const { action } = JSON.parse(engine.applyStreamFrame(data)) as StreamActionResult;
+      if (action === "needs_snapshot") return "snapshot";
+      if (action === "terminal") {
+        unfollowRuns();
+        sync();
+        options.onTerminal();
+        return "stop";
+      }
+      if (action === "updated") scheduleSync();
+    }, (connected) => {
+      if (connected) engine.markStreamConnected();
+      else engine.markStreamDisconnected();
+      scheduleSync();
+    });
+  };
+
+  const reconcile = async () => {
+    const threadId = followedThread;
+    if (disposed || !threadId || !pendingHead || reading || retry !== undefined) return;
+    const guard = engine.beginRefresh(false);
     if (!guard) return;
-    sync();
+    const owner = generation;
+    const head = pendingHead;
+    pendingHead = undefined;
+    reading = true;
     const base = `/api/v1/threads/${encodeURIComponent(threadId)}`;
     try {
-      const { text } = await transport.requestRaw("GET", `${base}/head`);
-      if (disposed) return;
-      const plan = JSON.parse(engine.reconcileHead(guard, text, force)) as HeadReconciliationDto | null;
+      const plan = engine.reconcileHead(guard, head, false);
+      if (!plan.accepted) return;
+      dirtyMessages ||= plan.fetchMessages;
+      dirtyQueue ||= plan.fetchQueue;
+      const draining = !plan.followRun && plan.fetchRun && plan.fetchRun === followedRun;
+      if (plan.followRun) followOnlyRun(plan.followRun);
+      else if (!draining) unfollowRuns();
       sync();
-      if (!plan?.accepted) return;
 
       const readMessages = async () => {
         const items = await readItems<RawMessageForMeta>(`${base}/messages?limit=200`);
-        if (disposed || !engine.applyMessages(guard, JSON.stringify(items))) return;
+        if (owner !== generation || !engine.applyMessages(guard, JSON.stringify(items))) return;
+        dirtyMessages = false;
         options.onMessages?.(items);
         sentBridge.set(null);
         sync();
       };
       const readQueue = async () => {
         const items = await readItems<unknown>(`${base}/queue`);
-        if (disposed || !engine.applyQueue(guard, JSON.stringify(items))) return;
-        if (!plan.fetch_messages) sentBridge.set(null);
+        if (owner !== generation || !engine.applyQueue(guard, JSON.stringify(items))) return;
+        dirtyQueue = false;
         sync();
       };
       const readRun = async (runId: string) => {
         const snapshot = await transport.requestRaw("GET", `/api/v1/runs/${encodeURIComponent(runId)}`);
-        if (disposed) return;
-        const { action } = JSON.parse(engine.applyRunSnapshot(guard, snapshot.text)) as { action: string };
+        if (owner !== generation) return;
+        const { action } = JSON.parse(engine.applyRunSnapshot(guard, snapshot.text)) as StreamActionResult;
+        if (action === "ignored" && engine.currentGuard() !== guard) pendingHead ??= head;
         sync();
-        options.onRunSnapshot(runId, action);
+        if (action === "terminal") options.onTerminal();
       };
-      // The head was read, so one failed follow-up leaves the page usable: it keeps what it had.
       const followUps = await Promise.allSettled([
-        plan.fetch_messages ? readMessages() : null,
-        plan.fetch_queue ? readQueue() : null,
-        plan.fetch_run ? readRun(plan.fetch_run) : null,
+        dirtyMessages ? readMessages() : null,
+        dirtyQueue ? readQueue() : null,
+        plan.fetchRun && !plan.followRun && !draining ? readRun(plan.fetchRun) : null,
       ]);
-      for (const followUp of followUps) {
-        if (followUp.status === "rejected") logFailure("Refreshing the conversation")(followUp.reason);
+      if (owner !== generation) return;
+      if (draining && plan.fetchRun && plan.fetchRun === followedRun) {
+        await readRun(plan.fetchRun);
+        if (owner !== generation) return;
+        if (guard === engine.currentGuard() && plan.fetchRun === followedRun) unfollowRuns();
       }
+      const failed = followUps.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+      readFailures = 0;
+      if (dirtyMessages || dirtyQueue) pendingHead ??= head;
     } catch (err) {
-      if (disposed) return;
-      engine.failRead(guard, err instanceof Error ? err.message : t("error.load"));
+      if (owner !== generation) return;
+      logFailure("Refreshing the conversation")(err);
+      if (dirtyMessages || !dirtyQueue) {
+        engine.failRead(guard, err instanceof Error ? err.message : t("error.load"));
+      }
+      pendingHead ??= head;
+      retry = setTimeout(() => {
+        retry = undefined;
+        void reconcile();
+      }, Math.min(30_000, 1500 * 2 ** readFailures++));
       sync();
+    } finally {
+      if (owner === generation) {
+        reading = false;
+        if (pendingHead) void reconcile();
+      }
     }
   };
 
-  /**
-   * Feeds realtime frames into the engine until the returned function runs; a terminal run
-   * refreshes the thread and reports through `onTerminal`.
-   */
-  const bindRealtime = (onTerminal: () => void) =>
-    transport.bindConversationEngine(
-      engine,
-      sync,
-      () => {
-        const tid = engine.threadId;
-        if (tid) void refresh(tid, true);
-        onTerminal();
-      },
-      (force) => {
-        const tid = engine.threadId;
-        if (tid) return refresh(tid, force);
-      },
-    );
+  const followThread = (threadId: string | null) => {
+    generation++;
+    stopThread?.();
+    unfollowRuns();
+    clearTimeout(retry);
+    retry = undefined;
+    readFailures = 0;
+    pendingHead = undefined;
+    reading = dirtyMessages = dirtyQueue = false;
+    followedThread = threadId;
+    if (!threadId) return;
+    stopThread = transport.watchEvents(`/api/v1/threads/${encodeURIComponent(threadId)}/events`, (data) => {
+      clearTimeout(retry);
+      retry = undefined;
+      pendingHead = JSON.stringify(JSON.parse(data).head);
+      void reconcile();
+    }, (connected, error) => {
+      if (connected) engine.markStreamConnected();
+      else if (error instanceof Error && (vm().loading || (error instanceof OchiApiError && [401, 403, 404].includes(error.status)))) {
+        engine.failRead(engine.currentGuard(), error.message);
+      } else engine.markStreamDisconnected();
+      scheduleSync();
+    });
+  };
 
   /**
    * Runs one guarded mutation and hands the response to `apply`. `onError` also hears a failure
@@ -176,38 +255,10 @@ export function createConversationSession(engine: ConversationEngine, options: C
     sync();
   };
 
-  // Subscriptions are keyed by ID in the transport, so only what this page followed is dropped.
-  let followedThread: string | null = null;
-  const followedRuns = new Set<string>();
-
-  const followThread = (threadId: string | null) => {
-    if (followedThread && followedThread !== threadId) void transport.unsubscribeThread(followedThread);
-    followedThread = threadId;
-    if (threadId) void transport.subscribeThread(threadId);
-  };
-
-  const followRun = (runId: string) => {
-    if (followedRuns.has(runId)) return;
-    followedRuns.add(runId);
-    void transport.subscribeRun(runId);
-  };
-
-  const unfollowRuns = () => {
-    for (const runId of followedRuns) void transport.unsubscribeRun(runId);
-    followedRuns.clear();
-  };
-
-  /** Follows `runId` in place of any run followed before. */
-  const followOnlyRun = (runId: string) => {
-    if (followedRuns.has(runId)) return;
-    unfollowRuns();
-    followRun(runId);
-  };
-
   const dispose = () => {
     disposed = true;
     followThread(null);
-    unfollowRuns();
+    if (frame !== undefined) cancelAnimationFrame(frame);
     runDetails.reset();
     engine.dispose();
   };
@@ -220,16 +271,12 @@ export function createConversationSession(engine: ConversationEngine, options: C
     optimisticMessage,
     bridgeSent,
     runDetails,
-    refresh,
-    bindRealtime,
     command,
     loadEarlier,
     followThread,
     get followedThread() {
       return followedThread;
     },
-    followRun,
-    followOnlyRun,
     unfollowRuns,
     dispose,
     get disposed() {

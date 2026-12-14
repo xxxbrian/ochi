@@ -53,9 +53,9 @@ use ochi_protocol::domain::{
     CancelActor, DecisionOutcome, ItemBody, MessageRole, ModelKind, RunOrigin, RunPhase, RunStatus,
     TerminalOutcome, TokenUsage, UserDto, WaitKind,
 };
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::{ArtifactId, ComputerId, ModelId, ProjectId, RunId, ThreadId, UserId};
-use ochi_protocol::ws::ServerFrame;
 use ochi_runtime::hub::RunHubConfig;
 use ochi_store::Store;
 use ochi_store::artifacts::SaveArtifactInput;

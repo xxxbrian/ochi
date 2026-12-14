@@ -13,9 +13,9 @@ use ochi_protocol::domain::{
     CancelActor, ItemBody, ItemState, ReasoningKind, RunItem, RunPhase, RunStatus, TerminalOutcome,
     TextPhase, TokenUsage, ToolStepOutcome, ToolStepStatus,
 };
+use ochi_protocol::events::{MAX_ITEM_DELTA_BYTES, ServerFrame};
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::OccurrenceId;
-use ochi_protocol::ws::{MAX_ITEM_DELTA_BYTES, ServerFrame};
 use ochi_runtime::{
     ReasoningDelta, RunProjection, RuntimeError, ToolStepUpdate, accumulate_usage, public_reply,
     reconcile_terminal, split_utf8_chunks,
@@ -1083,7 +1083,15 @@ fn usage_and_artifact_updates_are_sequenced_frames() {
     let mut first = artifact("report.txt");
     let published = p.publish_artifact(first.clone());
     assert!(
-        matches!(published, ServerFrame::RunArtifactPublished { seq: 3, artifact_id, .. } if artifact_id == first.id)
+        matches!(&published, ServerFrame::RunArtifactPublished { seq: 3, artifact, .. } if artifact.id == first.id)
+    );
+    assert_eq!(
+        match &published {
+            ServerFrame::RunArtifactPublished { artifact, .. } => artifact.version,
+            _ => 0,
+        },
+        1,
+        "the publish frame carries the full public artifact metadata"
     );
     // Re-publishing the same artifact replaces it (new version) rather than duplicating.
     first.version = 2;

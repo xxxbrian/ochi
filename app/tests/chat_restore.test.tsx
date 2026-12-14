@@ -5,7 +5,8 @@
 import { describe, expect, open, test, type OpenOptions, type StubResponse } from "nsh/test";
 
 const ORIGIN = "https://ochi.test";
-const WIRE = "https://ws.ochi.test/frames";
+/** Where `fakeEvents.ts` records the streams' connections: it must match that file's `SIGNALS`. */
+const SIGNALS = "https://sse.ochi.test/signals";
 const NOW = "2026-12-07T08:00:00Z";
 const USER = "99999999-9999-4999-8999-999999999999";
 const OTHER = "99999999-9999-4999-8999-999999999998";
@@ -40,7 +41,7 @@ async function launch(options: {
   const get = (path: string) => `GET ${ORIGIN}${path}`;
   const user = { id: USER, username: "fixture", display_name: "Fixture", role: "admin", enabled: true, created_at: NOW };
   const network: Exclude<NonNullable<OpenOptions["network"]>, "live"> = {
-    [`POST ${WIRE}`]: { status: 204 },
+    [`POST ${SIGNALS}`]: { status: 204 },
     [get("/api/v1/auth/me")]: () => signedIn
       ? { body: { user, preferences: prefs, main_assistant_id: "00000000-0000-4000-8000-000000000001" } }
       : { status: 401, body: { code: "unauthenticated", message: "Sign in required" } },
@@ -56,9 +57,6 @@ async function launch(options: {
     [get("/api/v1/projects")]: list([]),
     [get("/api/v1/routines")]: list([]),
     [get(GET_THREAD)]: options.stored ?? { body: thread(THREAD, "Stored chat") },
-    [get(`${GET_THREAD}/head`)]: { body: {
-      thread: thread(THREAD, "Stored chat"), latest_run: null, history_revision: "h1", queue_revision: "q0", bot_runs: [],
-    } },
     [get(`${GET_THREAD}/messages?limit=200`)]: list(options.messages ?? []),
     [get(`${GET_THREAD}/queue`)]: list([]),
     ...options.stubs,
@@ -66,15 +64,29 @@ async function launch(options: {
   const app = await open("App.tsx", {
     platform: options.platform ?? "web", width: options.width ?? 1280, height: 800, network, host: {},
     storage: { "ochi.serverOrigin": ORIGIN, ...options.storage },
-    modules: { websocket: { connect: {} }, "ochi/core": { "SecureAuth.usesCookies": true } },
+    modules: { "ochi/core": { "SecureAuth.usesCookies": true } },
   });
+  // The server pushes each chat's head down its stream; these are the two the tests open.
+  await app.host.send("sse-head", { thread_id: THREAD, head: {
+    thread: thread(THREAD, "Stored chat"), latest_run: null, history_revision: "h1", queue_revision: "q0", bot_runs: [],
+  } });
+  await app.host.send("sse-head", { thread_id: CREATED, head: {
+    thread: thread(CREATED, "Created chat"), latest_run: null, history_revision: "h1", queue_revision: "q0", bot_runs: [],
+  } });
   await app.waitFor(options.signedOut ? "Sign in" : "text:Stored chat");
   return app;
 }
 
 type App = Awaited<ReturnType<typeof launch>>;
 const asked = (app: App, path: string) => app.requests().some((r) => r.method === "GET" && r.url === `${ORIGIN}${path}`);
-const opened = (app: App) => asked(app, `${GET_THREAD}/head`);
+
+/** What `fakeEvents.ts` recorded of the streams' connections. */
+const streams = (app: App) => app.requests()
+  .filter((r) => r.url === SIGNALS)
+  .map((r) => JSON.parse(r.body ?? "{}") as { event: string; kind: string; id: string });
+/** The chat's own event stream was opened: the app follows it, as it follows a chat's head. */
+const opened = (app: App, id = THREAD) =>
+  streams(app).some((s) => s.event === "open" && s.kind === "thread" && s.id === id);
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
 
@@ -132,10 +144,6 @@ async function sendDuringStart() {
     stubs: {
       [`POST ${ORIGIN}${CREATE}`]: () => create.response,
       [`POST ${ORIGIN}${CREATED_RUNS}`]: () => runs[posted++]!.response,
-      [`GET ${ORIGIN}/api/v1/threads/${CREATED}/head`]: { body: {
-        thread: thread(CREATED, "Created chat"), latest_run: null, history_revision: "h1",
-        queue_revision: "q0", bot_runs: [],
-      } },
       [`GET ${ORIGIN}/api/v1/threads/${CREATED}/messages?limit=200`]: { body: { items: [] } },
       [`GET ${ORIGIN}/api/v1/threads/${CREATED}/queue`]: { body: { items: [] } },
     },
@@ -173,7 +181,7 @@ async function expectSentToCreated(app: App) {
   expect(posts(app, CREATED_RUNS)).toHaveLength(1);
   expect(JSON.parse(posts(app, CREATED_RUNS)[0]!.body ?? "{}").message).toBe("First message");
   expect(opened(app)).toBe(false);
-  expect(asked(app, `/api/v1/threads/${CREATED}/head`)).toBe(true);
+  expect(opened(app, CREATED)).toBe(true);
 }
 
 describe("restore the last chat at /", () => {
@@ -191,7 +199,7 @@ describe("restore the last chat at /", () => {
     } });
     await app.wait(200);
     expect(asked(app, GET_THREAD)).toBe(false);
-    expect(asked(app, `/api/v1/threads/${LATEST}/head`)).toBe(false);
+    expect(opened(app, LATEST)).toBe(false);
     expect(app.storage()[KEY]).toBeUndefined();
   });
 

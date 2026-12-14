@@ -99,9 +99,7 @@ export function ChatPage(props: ChatPageProps) {
   const rawMessagesMeta = signal<RawMessageForMeta[]>([]);
   const session = createConversationSession(engine, {
     onMessages: (items) => rawMessagesMeta.set(items),
-    onRunSnapshot: (runId, action) => {
-      if (action !== "ignored") session.followOnlyRun(runId);
-    },
+    onTerminal: () => props.onRefreshThreads(),
   });
   const { vm, runDetails, messages: displayedMessages } = session;
   // Optimistic header metadata overrides for immediate feedback on pin/rename
@@ -288,12 +286,6 @@ export function ChatPage(props: ChatPageProps) {
     readAloud.stop();
   };
 
-  // Bind realtime WS frames directly into Rust ConversationEngine (skipped when inline projectComposer)
-  effect(() => {
-    if (props.projectComposer) return;
-    return session.bindRealtime(() => props.onRefreshThreads());
-  });
-
   const resetConversationState = () => {
     stopReadAloud();
     dictation.abort();
@@ -329,7 +321,6 @@ export function ChatPage(props: ChatPageProps) {
           session.sync();
         }
         session.followThread(tid);
-        void session.refresh(tid, true);
       } else {
         const changed = engine.selectDraft(origin, uid, draftKey);
         resetConversationState();
@@ -475,7 +466,6 @@ export function ChatPage(props: ChatPageProps) {
         const created = JSON.parse(threadJson) as { id: string };
         threadId = created.id;
         // The inline Project composer only posts; the chat it navigates to owns realtime.
-        // Transport subscriptions are keyed by ID, so this unmount would drop the chat's own.
         if (!session.disposed && !props.projectComposer) session.followThread(threadId);
         props.onRefreshThreads();
       } catch (err) {
@@ -551,9 +541,6 @@ export function ChatPage(props: ChatPageProps) {
       if (!applied) return;
       if (options?.stopCurrent && liveRun === activeRunId()) stoppingRunId.set(liveRun);
       if (optimisticUserMsg) session.bridgeSent(threadId, snapshot.run_id, clientId, optimisticUserMsg);
-      // Keep receiving the current run's frames while the submitted turn waits.
-      const followRun = !wasRunning || snapshot.phase.phase !== "queued";
-      if (!props.projectComposer && followRun) session.followOnlyRun(snapshot.run_id);
       session.sync();
       listRef?.scrollToEnd({ animated: true });
       if (usesComposer) {
@@ -571,7 +558,6 @@ export function ChatPage(props: ChatPageProps) {
         props.onNavigate({ page: "chat", threadId }, props.projectComposer ? undefined : { replace: true });
       }
       // Navigating has already disposed the Project composer's engine.
-      if (!props.projectComposer) void session.refresh(threadId, false);
       props.onRefreshThreads();
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("error.send");
@@ -778,7 +764,6 @@ export function ChatPage(props: ChatPageProps) {
       (guard) => {
         if (!engine.finishCommand(guard)) return;
         queuedEdit.set(null);
-        void session.refresh(tid, true);
       },
       (err, current) => {
         if (current) queuedError.set(err instanceof Error ? err.message : t("error.update"));
@@ -792,9 +777,7 @@ export function ChatPage(props: ChatPageProps) {
     if (!tid) return;
     await session.command(
       () => transport.requestRaw("DELETE", `/api/v1/threads/${tid}/queue/${runId}`),
-      (guard) => {
-        if (engine.finishCommand(guard)) void session.refresh(tid, true);
-      },
+      (guard) => engine.finishCommand(guard),
       (err, current) => {
         if (current) toast({ title: err instanceof Error ? err.message : t("error.cancel"), tone: "danger" });
       },

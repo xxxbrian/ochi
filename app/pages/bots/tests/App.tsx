@@ -1,5 +1,7 @@
 import { Storage, Text, View, effect, mount, signal, untracked } from "nsh";
 import { Window } from "nsh/desktop";
+// The pages follow the server's event streams; this answers them for the headless host.
+import "../../../tests/fakeEvents";
 import { hydrateSession } from "../../../lib/state";
 import { ToastHost } from "../../../ui";
 import type { AppRoute, BotHandoffDraft, PageComponentProps } from "../../routeTypes";

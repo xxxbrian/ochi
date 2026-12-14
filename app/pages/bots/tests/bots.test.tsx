@@ -1,6 +1,8 @@
 import { describe, expect, open, test } from "nsh/test";
 
 const ORIGIN = "http://localhost:8080";
+// Where `fakeEvents.ts` records the streams' connections: it must match that file's `SIGNALS`.
+const SIGNALS = "https://sse.ochi.test/signals";
 const ENTRY = "App.tsx";
 
 // `SecureAuth` reads a private token file through the host data directory, which the headless runner
@@ -85,6 +87,17 @@ function liveRun(phase: Phase) {
   };
 }
 
+/** The head a thread's stream carries first, and again after every change. */
+function headOf(kind: "bot_direct" | "bot_group", live?: ReturnType<typeof liveRun>) {
+  return {
+    thread: kind === "bot_group" ? { ...thread(kind), id: GROUP } : thread(kind),
+    latest_run: live ? { run_id: RUN, seq: 5, status: live.phase.phase, updated_at: NOW } : undefined,
+    history_revision: "r1",
+    queue_revision: "q1",
+    bot_runs: [],
+  };
+}
+
 function network(options: { processVisible: boolean; kind?: "bot_direct" | "bot_group"; live?: ReturnType<typeof liveRun>; receipts?: boolean }) {
   const kind = options.kind ?? "bot_direct";
   const messages = [
@@ -127,13 +140,6 @@ function network(options: { processVisible: boolean; kind?: "bot_direct" | "bot_
       run_status: live.phase.phase,
     });
   }
-  const head = {
-    thread: thread(kind),
-    latest_run: live ? { run_id: RUN, seq: 5, status: live.phase.phase, updated_at: NOW } : undefined,
-    history_revision: "r1",
-    queue_revision: "q1",
-    bot_runs: [],
-  };
   const ok = (body: unknown) => ({ body });
   const list = (items: unknown[]) => ok({ items });
   const project = { id: PROJECT, name: "Launch project", instructions: "Use the launch checklist", thread_count: 2, workspace_path: "/launch", created_at: NOW, updated_at: NOW };
@@ -150,8 +156,7 @@ function network(options: { processVisible: boolean; kind?: "bot_direct" | "bot_
     [`GET ${ORIGIN}/api/v1/bot-groups/${GROUP}`]: ok({ id: GROUP, name: "Trip crew", member_assistant_ids: [BOT, BOT2], updated_at: NOW }),
     [`GET ${ORIGIN}/api/v1/threads?kind=bot_direct&limit=200`]: ok({ items: [thread("bot_direct")] }),
     [`GET ${ORIGIN}/api/v1/threads?kind=bot_group&limit=200`]: ok({ items: [{ ...thread("bot_group"), id: GROUP }] }),
-    [`GET ${ORIGIN}/api/v1/threads/${THREAD}/head`]: ok(head),
-    [`GET ${ORIGIN}/api/v1/threads/${GROUP}/head`]: ok({ ...head, thread: { ...thread("bot_group"), id: GROUP } }),
+    [`POST ${SIGNALS}`]: { status: 204 },
     [`GET ${ORIGIN}/api/v1/threads/${THREAD}/messages?limit=200`]: ok({ items: messages }),
     [`GET ${ORIGIN}/api/v1/threads/${GROUP}/messages?limit=200`]: ok({ items: messages.map((m) => ({ ...m, thread_id: GROUP })) }),
     [`GET ${ORIGIN}/api/v1/threads/${THREAD}/queue`]: ok({ items: [] }),
@@ -242,13 +247,20 @@ async function openPage(
     width: opts.width ?? 1200,
     height: 800,
     platform: opts.desktop ? "macos" : opts.android ? "android" : undefined,
+    host: {},
     modules: {
-      websocket: { connect: () => Promise.reject(new Error("offline")) },
       "ochi/core": {
         "SecureAuth.usesCookies": true,
         "SecureAuth.getToken": null,
       },
     },
+  }).then(async (app) => {
+    // A page learns its thread's head from that thread's stream; the run's snapshot is what its own
+    // stream carries first.
+    await app.host.send("sse-head", { thread_id: THREAD, head: headOf("bot_direct", opts.live) });
+    await app.host.send("sse-head", { thread_id: GROUP, head: headOf("bot_group") });
+    if (opts.live) await app.host.send("sse-run-state", { run_id: RUN, snapshot: opts.live });
+    return app;
   });
 }
 

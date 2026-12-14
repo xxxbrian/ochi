@@ -124,7 +124,6 @@ mod tests {
     #[test]
     fn info_helpers_cover_core_protocol_contracts() -> TestResult {
         assert_eq!(OchiInfo::app_name(), "Ochi");
-        assert_eq!(OchiInfo::ws_protocol_version(), 1);
         assert_eq!(OchiInfo::format_bytes(1536.0), "1.5 KB");
 
         let csv = json(&OchiInfo::parse_csv("a,b\n1,\"2,3\"".to_owned()))?;
@@ -157,7 +156,7 @@ mod tests {
     fn malformed_arguments_throw_instead_of_reading_as_empty() -> TestResult {
         assert!(OchiInfo::mention_spans(String::new(), "{".to_owned()).is_err());
         let mut conv = ConversationEngine::new("http://localhost".to_owned(), None, None)?;
-        assert!(conv.apply_ws_frame("{}".to_owned()).is_err());
+        assert!(conv.apply_stream_frame("{}".to_owned()).is_err());
         assert!(
             conv.select_thread("http://localhost".to_owned(), None, "nope".to_owned())
                 .is_err()
@@ -227,8 +226,8 @@ mod tests {
         let head_json = format!(
             r#"{{"thread":{{"id":"{tid}","kind":"direct","title":"","title_source":"pending","effort":"","workspace_path":"","computer_enabled":false,"memory_enabled":true,"created_at":"{now}","updated_at":"{now}","latest_run_status":"completed","queued_count":0}},"latest_run":{{"run_id":"{rid}","seq":1,"status":"completed","updated_at":"{now}"}},"history_revision":"{now}","queue_revision":""}}"#
         );
-        let plan = json(&reloaded.reconcile_head(rguard.clone(), head_json, true)?)?;
-        assert_eq!(plan["fetch_messages"], true);
+        let plan = reloaded.reconcile_head(rguard.clone(), head_json, true)?;
+        assert!(plan.fetch_messages);
 
         let messages_json = format!(
             r#"[{{"id":"{mid}","thread_id":"{tid}","run_id":"{rid}","role":"user","content":"","attachments":{artifact_json},"origin":{{"origin":"human"}},"run_status":"completed","step_count":0,"has_reasoning":false,"has_process":false,"created_at":"{now}"}}]"#

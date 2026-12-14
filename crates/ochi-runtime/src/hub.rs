@@ -128,7 +128,7 @@ impl RunHub {
 
     /// Registers a run and spawns `work` on the hub's [`TaskTracker`].
     ///
-    /// Runs outlive the HTTP/WebSocket request that created them. If `after` is
+    /// Runs outlive the HTTP request that created them. If `after` is
     /// needed (e.g., draining the thread's queued next turn), use
     /// [`RunHub::start_with_after`].
     pub fn start<F, Fut>(
@@ -197,7 +197,7 @@ impl RunHub {
         }
 
         // Preserve any existing restored handle so attached subscribers and early
-        // cancellation tokens stay intact beneath WS/SSE readers.
+        // cancellation tokens stay intact beneath SSE readers.
         let (handle, inserted_run) = match self.runs.entry(run_id) {
             Entry::Occupied(entry) => {
                 let existing = Arc::clone(entry.get());

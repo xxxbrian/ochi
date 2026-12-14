@@ -87,7 +87,6 @@ function makeApp(options: {
     storage: { "ochi.serverOrigin": ORIGIN },
     host: {},
     modules: {
-      websocket: { connect: () => ({}) },
       "ochi/core": { "SecureAuth.usesCookies": true, "SecureAuth.getToken": null },
     },
   });

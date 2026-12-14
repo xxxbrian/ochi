@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 #
 # Rust deployment image for Ochi. It runs in parallel with the legacy Go image
-# (`Dockerfile`, untouched): same HTTP/SSE/WebSocket API, one binary with the NSH
+# (`Dockerfile`, untouched): HTTP and SSE for chat, VNC over WebSocket, with the NSH
 # Web app embedded. Build contexts are filtered by `Dockerfile.rust.dockerignore`.
 #
 #   docker build -f Dockerfile.rust -t ochi-server-rust:local .

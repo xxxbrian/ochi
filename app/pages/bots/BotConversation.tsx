@@ -27,7 +27,6 @@ import {
   activeLook,
   botProcessVisible,
   lookMetrics,
-  realtimeConnected,
   serverOrigin,
   sessionUser,
   speechCapabilities,
@@ -162,9 +161,9 @@ export function BotConversation(props: BotConversationProps) {
   const isGroup = () => props.kind === "bot_group";
 
   const session = createConversationSession(engine, {
-    onRunSnapshot: (runId, action) => {
-      if (action === "terminal") props.onRefreshSidebarData();
-      else if (action === "updated") session.followRun(runId);
+    onTerminal: () => {
+      props.onRefreshThreads();
+      props.onRefreshSidebarData();
     },
   });
   const { vm, runDetails, messages: displayedMessages } = session;
@@ -207,14 +206,6 @@ export function BotConversation(props: BotConversationProps) {
     session.sync();
   });
 
-  // Realtime frames flow straight into the Rust engine; a terminal run refreshes the thread.
-  effect(() =>
-    session.bindRealtime(() => {
-      props.onRefreshThreads();
-      props.onRefreshSidebarData();
-    }),
-  );
-
   // React to the resolved thread id.
   effect(() => {
     const tid = props.threadId;
@@ -236,7 +227,6 @@ export function BotConversation(props: BotConversationProps) {
       if (tid) {
         if (engine.selectThread(origin, uid, tid)) session.sync();
         session.followThread(tid);
-        void session.refresh(tid, true);
       } else {
         session.followThread(null);
         engine.selectDraft(origin, uid, `draft:${kind}`);
@@ -438,7 +428,6 @@ export function BotConversation(props: BotConversationProps) {
       if (first) {
         engine.finishSend(sendGuard, clientId, JSON.stringify(first), null, null);
         if (optimisticUserMsg) session.bridgeSent(threadId, first.run_id, clientId, optimisticUserMsg);
-        for (const run of runs) session.followRun(run.run_id);
       } else {
         engine.finishCommand(sendGuard);
       }
@@ -448,7 +437,6 @@ export function BotConversation(props: BotConversationProps) {
       listRef?.scrollToEnd({ animated: true });
       props.onRefreshThreads();
       props.onRefreshSidebarData();
-      if (isGroup()) void session.refresh(threadId, true);
     } catch (err) {
       if (session.disposed || drafts.key !== owner || engine.threadId !== threadId) return;
       const msg = err instanceof Error ? err.message : t("error.send");
@@ -475,10 +463,7 @@ export function BotConversation(props: BotConversationProps) {
     waitingSubmittingId.set(card.checkpoint_id);
     await session.command(
       () => transport.requestRaw("POST", `/api/v1/runs/${enc(runId)}/respond`, { body: waitResponseBody(card, answer) }),
-      (guard, text) => {
-        engine.finishRunCommand(guard, text);
-        session.followRun(runId);
-      },
+      (guard, text) => engine.finishRunCommand(guard, text),
       () => toast({ title: t("error.action"), tone: "danger" }),
     );
     waitingSubmittingId.set(null);
@@ -489,9 +474,7 @@ export function BotConversation(props: BotConversationProps) {
     if (!tid) return;
     await session.command(
       () => transport.requestRaw("DELETE", `/api/v1/threads/${enc(tid)}/queue/${enc(runId)}`),
-      (guard) => {
-        if (engine.finishCommand(guard)) void session.refresh(tid, true);
-      },
+      (guard) => engine.finishCommand(guard),
       () => toast({ title: t("error.cancel"), tone: "danger" }),
     );
   };
@@ -1266,7 +1249,7 @@ export function BotConversation(props: BotConversationProps) {
 
   return (
     <View class={`flex-1 min-h-0 relative bg-canvas ${centeredEmpty() ? "justify-center" : ""}`}>
-      <If when={vm().reconnecting || (liveRunIds().length > 0 && !realtimeConnected())}>
+      <If when={vm().reconnecting}>
         <View class="items-center py-1">
           <StatusPill label={t("chat.reconnecting")} tone="warning" pulsing />
         </View>

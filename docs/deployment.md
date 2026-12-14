@@ -287,6 +287,11 @@ upload/timeouts for intended use. Do not expose PostgreSQL, Docker, bridge, CDP
 or VNC ports publicly. The Docker socket remains a private server capability;
 the application and its workspaces use the same single Docker Engine.
 
+For the Rust API, enable HTTP/2 between browsers and the HTTPS proxy so tabs
+can share connections. Each open chat uses a thread SSE stream and adds a
+second stream while following a run. Disable response buffering on both
+event routes and set the proxy idle timeout above the 15-second heartbeat.
+
 ### Native Rust Development With OrbStack
 
 Inside Docker, run the API on the workspace and compute networks configured by

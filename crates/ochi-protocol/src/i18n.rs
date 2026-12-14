@@ -197,7 +197,7 @@ impl fmt::Display for ErrorParam {
 /// Named parameter map for error message interpolation.
 pub type ErrorParams = BTreeMap<String, ErrorParam>;
 
-/// Unified public API error envelope returned by `/api/v1` and `/api/v1/ws`.
+/// Unified public API error envelope returned by `/api/v1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiErrorBody {
     pub code: ErrorCode,
@@ -448,12 +448,6 @@ define_error_codes! {
         "The service is temporarily unavailable. Please try again.",
         "服务暂时不可用，请稍后重试。",
         "服務暫時無法使用，請稍後重試。"
-    ),
-    WebsocketRequired => (
-        "websocket_required", 426,
-        "A WebSocket connection is required.",
-        "需要 WebSocket 连接。",
-        "需要 WebSocket 連線。"
     ),
     RequestFailed => (
         "request_failed", 500,

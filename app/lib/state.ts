@@ -91,7 +91,6 @@ const sessionUserSig = signal<UserSummary | null>(null);
 const mainAssistantIdSig = signal<string | null>(null);
 const botProcessVisibleSig = signal<boolean>(false);
 const authLoadingSig = signal<boolean>(false);
-const realtimeConnectedSig = signal<boolean>(false);
 const prefsSig = signal<PreferencesViewModelDto>(readPrefsSnapshot(), { equals: false });
 const preLoginLocaleSig = signal<"en" | "zh-CN" | "zh-TW" | null>(null);
 
@@ -114,15 +113,9 @@ export const transport = new OchiTransport({
   getOrigin: () => serverOriginSig(),
   // Requests made inside an effect subscribe to this, so it must stay a memo.
   getLocale: activeLocale,
+  // A request that started under an earlier session cannot sign out the current one.
   getSession: () => sessionGeneration,
-  onUnauthorized: () => {
-    clearSession();
-    void transport.disconnectRealtime();
-  },
-});
-
-transport.onConnectionChange((connected) => {
-  realtimeConnectedSig.set(connected);
+  onUnauthorized: clearSession,
 });
 
 // Keep NSH live theme, appearance, and i18n locale synchronized with PreferencesEngine.
@@ -135,7 +128,6 @@ effect(() => {
 effect(() => {
   const locale = activeLocale();
   setI18nLocale(locale);
-  void transport.sendLocaleUpdate(locale);
 });
 
 // ── Public Read-Only Reactive Accessors ──────────────────────────────────────
@@ -146,7 +138,6 @@ export const isAuthenticated = () => sessionUserSig() !== null;
 export const authLoading = () => authLoadingSig();
 export const mainAssistantId = () => mainAssistantIdSig();
 export const botProcessVisible = () => botProcessVisibleSig();
-export const realtimeConnected = () => realtimeConnectedSig();
 export const preferences = () => prefsSig();
 export const preLoginLanguage = () => preLoginLocaleSig();
 export const lookMetrics = computed(() => LOOK_METRICS[activeLook()]);
@@ -202,10 +193,8 @@ export function setServerOrigin(nextOrigin: string): void {
   const normalized = nextOrigin.trim().replace(/\/+$/, "");
   const changed = normalized !== serverOriginSig();
   if (changed) {
-    const hadSession = sessionUserSig() !== null;
     clearSession();
     serverOriginSig.set(normalized);
-    if (hadSession) void transport.disconnectRealtime();
   }
   void Storage.setItem(STORAGE_ORIGIN_KEY, normalized).catch(logFailure("Saving the server address"));
 }
@@ -260,7 +249,6 @@ function setPreferenceAccount(id: string | null) {
       onUnauthorized: () => {
         if (preferenceAccount?.request !== request) return;
         clearSession();
-        void transport.disconnectRealtime();
       },
     });
     preferenceAccount = { id, origin, request, controller: new AbortController(), writes: [] };
@@ -270,6 +258,7 @@ function setPreferenceAccount(id: string | null) {
 
 function clearSession() {
   sessionGeneration += 1;
+  transport.disconnectRealtime();
   setPreferenceAccount(null);
   sessionUserSig.set(null);
   mainAssistantIdSig.set(null);
@@ -382,7 +371,7 @@ export function setServerSpeechSettings(settings: {
   }
 }
 
-/** Hydrates active session from `GET /api/v1/auth/me` and opens `/api/v1/ws`. */
+/** Hydrates the active session from `GET /api/v1/auth/me`. */
 export async function hydrateSession(): Promise<MePayload | null> {
   const generation = ++sessionGeneration;
   const origin = serverOriginSig();
@@ -413,7 +402,6 @@ export async function hydrateSession(): Promise<MePayload | null> {
     }
     prefsSig.set(readPrefsSnapshot());
     sessionUserSig.set(me.user);
-    void transport.connectRealtime();
     return me;
   } catch (reason) {
     logFailure("Restoring the session")(reason);
@@ -446,7 +434,7 @@ export async function loginWithPassword(
   }
 }
 
-/** Signs out of the server, clears stored native credentials, and disconnects realtime WS. */
+/** Signs out, clears stored native credentials and cancels active streams. */
 export async function logout(): Promise<void> {
   const user = sessionUserSig();
   const origin = serverOriginSig();
@@ -463,6 +451,5 @@ export async function logout(): Promise<void> {
   if (!SecureAuth.usesCookies() && origin) {
     SecureAuth.clearToken(origin);
   }
-  await transport.disconnectRealtime();
   if (generation === sessionGeneration) clearSession();
 }

@@ -16,9 +16,9 @@ use ochi_protocol::api::{
     UpdatePreferencesRequest,
 };
 use ochi_protocol::domain::{ArtifactDto, RunStatus, ThreadKind, UserPreferences};
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::i18n::{ApiErrorBody, Locale};
 use ochi_protocol::ids::{MessageId, RunId, ThreadId, UserId};
-use ochi_protocol::ws::ServerFrame;
 use serde::Serialize;
 
 use crate::{from_json, js_u64, now_utc, parse_arg, parse_optional, to_json};
@@ -27,6 +27,15 @@ use crate::{from_json, js_u64, now_utc, parse_arg, parse_optional, to_json};
 struct GuardedOlderRequestJson {
     before_message_id: MessageId,
     guard: RequestGuard,
+}
+
+#[derive(Debug, JsObject)]
+pub struct HeadPlan {
+    pub accepted: bool,
+    pub fetch_messages: bool,
+    pub fetch_queue: bool,
+    pub fetch_run: Option<String>,
+    pub follow_run: Option<String>,
 }
 
 /// Stateful conversation engine wrapping `ConversationController` and `RunStreamReducer`.
@@ -230,16 +239,23 @@ impl ConversationEngine {
         Ok(self.controller.finish_command(guard))
     }
 
-    /// Reconciles a `ThreadHeadDto` JSON response and returns a `HeadReconciliation` JSON plan.
+    /// Reconciles a thread head and selects the reads and stream for this page.
     pub fn reconcile_head(
         &mut self,
         guard_json: String,
         head_json: String,
         force: bool,
-    ) -> Result<String, JsError> {
+    ) -> Result<HeadPlan, JsError> {
         let guard = from_json("request guard", &guard_json)?;
         let head: ThreadHeadDto = from_json("thread head", &head_json)?;
-        Ok(to_json(&self.controller.reconcile_head(guard, head, force)))
+        let plan = self.controller.reconcile_head(guard, head, force);
+        Ok(HeadPlan {
+            accepted: plan.accepted,
+            fetch_messages: plan.fetch_messages,
+            fetch_queue: plan.fetch_queue,
+            fetch_run: plan.fetch_run.map(|id| id.to_string()),
+            follow_run: plan.follow_run.map(|id| id.to_string()),
+        })
     }
 
     /// Applies a page of recent `MessageDto[]` JSON.
@@ -305,11 +321,10 @@ impl ConversationEngine {
         Ok(self.controller.fail_read(guard, error))
     }
 
-    /// Applies one raw JSON `ServerFrame` from `/api/v1/ws`, performing sequence
-    /// gap detection in Rust and returning a serialized `StreamAction`.
-    pub fn apply_ws_frame(&mut self, frame_json: String) -> Result<String, JsError> {
+    #[doc = "Applies an event from the currently subscribed run stream."]
+    pub fn apply_stream_frame(&mut self, frame_json: String) -> Result<String, JsError> {
         let frame: ServerFrame = from_json("server frame", &frame_json)?;
-        let action = self.controller.apply_ws_frame(&frame);
+        let action = self.controller.apply_stream_frame(frame);
         Ok(to_json(&action))
     }
 
@@ -318,10 +333,9 @@ impl ConversationEngine {
         self.controller.mark_stream_connected();
     }
 
-    /// Marks the realtime stream as disconnected and returns the next reconnect backoff in ms.
-    pub fn mark_stream_disconnected(&mut self) -> u32 {
-        let ms = self.controller.mark_stream_disconnected();
-        u32::try_from(ms).unwrap_or(u32::MAX)
+    #[doc = "Marks the active run as reconnecting until the transport reconnects."]
+    pub fn mark_stream_disconnected(&mut self) {
+        self.controller.mark_stream_disconnected();
     }
 
     /// Validates an outgoing mid-run instruction before POSTing it.

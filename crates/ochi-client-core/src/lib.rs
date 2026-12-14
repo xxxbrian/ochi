@@ -6,9 +6,9 @@
 //!
 //! Modules:
 //! - [`controller`]: strict `OwnerKey` isolation, generation/revision guards,
-//!   reconciliation of HTTP snapshots / `ThreadHeadDto` / queues / WS frames,
+//!   reconciliation of HTTP snapshots / `ThreadHeadDto` / queues / SSE frames,
 //!   in-place new-thread adoption, and mid-run instruction receipt tracking.
-//! - [`stream`]: realtime `/api/v1/ws` `ServerFrame` reducer into `RunViewState`,
+//! - [`stream`]: realtime SSE `ServerFrame` reducer into `RunViewState`,
 //!   sequence gap detection (`StreamAction::NeedsSnapshot`), status predicates,
 //!   and on-demand historical run detail handoff.
 //! - [`presentation`]: chronological transcript projection, `bot_process_visible`

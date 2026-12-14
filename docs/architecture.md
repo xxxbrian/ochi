@@ -20,7 +20,7 @@ and Linux. The Go, Vite and Expo sources below remain the migration reference.
 | `ochi-runtime` | Sequenced run projections and live subscriptions |
 | `ochi-llm` | Provider protocols, model options and streamed response decoding |
 | `ochi-workspace` | Docker provisioning and private workspace transport |
-| `ochi-server` | HTTP authentication and routes, WebSockets, SSE and embedded Web |
+| `ochi-server` | HTTP authentication and routes, chat SSE, VNC WebSocket and embedded Web |
 | `ochi-client-core` | Client reduction, reconciliation and presentation models |
 | `ochi-client-nshm`, `app/` | NSH bindings, platform services and shared client views |
 
@@ -282,14 +282,22 @@ invalidates stale requests. Within one owner, command revisions protect newer
 state from older reads. New-chat creation adopts the persisted thread in the
 same controller.
 
-NSH uses an authenticated WebSocket for sequenced run frames and thread heads.
-If the socket is unavailable, HTTP event streams carry the same run frames and
-`GET /api/v1/threads/{id}/head` reconciles the open conversation until reconnect.
-Reconnecting also reads the head once so a run that settled during the outage
-can appear immediately if the subscription frames are delayed.
+NSH sends commands over authenticated HTTP. For the open conversation,
+`GET /api/v1/threads/{id}/events` subscribes to changes before reading the
+initial head. The single service sends an in-process notification after a
+Store commit. Notifications can coalesce because each read returns the current
+head. An idle subscription sends keepalive comments without querying PostgreSQL.
+Reconnecting obtains a new head even when no run is active.
 The head carries thread metadata, the latest run identity, sequence and status,
 and history and queue revisions. The clients read changed history, queue and
-run snapshots as those revisions require. Settled messages carry a compact
+run snapshots as those revisions require. During writes the client keeps the
+newest pending head. A failed read leaves the corresponding resource pending.
+`GET /api/v1/runs/{id}/events` follows the active run. `after_seq` or
+`Last-Event-ID` requests contiguous replay from the last applied event. A gap,
+an expired replay window or a cursor ahead of the server requires a snapshot.
+The stream ends after delivering the terminal event or terminal snapshot.
+Switching conversations cancels both reads and leaves execution running.
+VNC retains its bidirectional WebSocket. Settled messages carry a compact
 process summary. Expanding it fetches the saved run detail on demand.
 
 The Vite and Expo reference clients use `shared/conversation`, with SSE for run
@@ -638,7 +646,8 @@ Web uses HttpOnly session cookies. Expo stores native bearer sessions in
 SecureStore. NSH uses Apple's data protection keychain when available and stores
 fallback credentials in the host's private app data directory, with owner-only
 file permissions on Unix. Both stores key credentials by normalized server
-origin. The stored native bearer authenticates both HTTP and WebSocket requests.
+origin. The stored native bearer authenticates same-origin HTTP requests,
+including SSE. A late 401 from an earlier session cannot sign out a new one.
 HTML previews run in an opaque origin, and external artifacts and images receive
 no Ochi credentials. The API authenticates and proxies Computer access. Docker,
 CDP, VNC and the workspace bridge stay private.

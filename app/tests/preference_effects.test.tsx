@@ -5,7 +5,6 @@
 import { expect, open, test } from "nsh/test";
 
 const ORIGIN = "https://ochi.test";
-const WIRE = "https://ws.ochi.test/frames";
 const PATCH_URL = `${ORIGIN}/api/v1/preferences`;
 const MODEL_B = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 
@@ -24,7 +23,6 @@ async function openModels() {
     platform: "web", width: 1280, height: 800, reducedMotion: true,
     storage: { "ochi.serverOrigin": ORIGIN },
     network: {
-      [`POST ${WIRE}`]: { status: 204 },
       [`GET ${ORIGIN}/api/v1/auth/me`]: { body: {
         user: { id: "99999999-9999-4999-8999-999999999999", username: "tester", role: "user" },
         preferences, main_assistant_id: "00000000-0000-4000-8000-000000000001",
@@ -44,7 +42,6 @@ async function openModels() {
     },
     host: {},
     modules: {
-      websocket: { connect: () => ({}) },
       "ochi/core": { "SecureAuth.usesCookies": true, "SecureAuth.getToken": null },
     },
   });
@@ -53,7 +50,7 @@ async function openModels() {
   await app.press("text:Settings");
   await app.press("role:tab[Models]");
   await app.waitFor("role:button[Set as default]");
-  // Let the launch requests and the socket handshake settle before counting.
+  // Let the launch requests settle before counting.
   await app.wait(300);
   const start = app.requests().length;
   const since = () => app.requests().slice(start).map((request) => `${request.method} ${request.url}`);
@@ -88,30 +85,32 @@ test("a rejected default-model write restores the previous default without claim
   expect(since()).toEqual([`PATCH ${PATCH_URL}`]);
 });
 
-test("only a real language change says hello again, once, including back to the system language", async () => {
+test("only a real language change is written, and the new locale rides the requests after it", async () => {
   const { app } = await openModels();
   const start = app.requests().length;
-  const hellos = () => app.requests().slice(start).filter((request) => request.url === WIRE)
-    .map((request) => JSON.parse(request.body!).locale);
-  const patches = () => app.requests().filter((request) => request.method === "PATCH").length;
+  const languagePatches = () => app.requests().slice(start).filter((request) => request.method === "PATCH")
+    .map((request) => JSON.parse(request.body!).language as string);
+  const localeOf = (index: number) => app.requests().slice(start).filter((request) => request.method === "PATCH")[index]
+    .headers["accept-language"];
 
+  // A device-only preference writes nothing at all.
   await app.press("role:tab[Appearance]");
   await app.press("role:tab[Quiet]");
   await app.wait(100);
-  expect(hellos()).toEqual([]);
+  expect(languagePatches()).toEqual([]);
 
   await app.press("role:tab[General]");
   await app.press("role:combobox[Language]");
   await app.press("text:简体中文");
   await app.waitFor("通用");
   await app.wait(450);
-  expect(patches()).toBe(1);
-  expect(hellos()).toEqual(["zh-CN"]);
+  expect(languagePatches()).toEqual(["zh-CN"]);
+  expect(localeOf(0)).toBe("zh-CN");
 
   await app.press("role:combobox[语言]");
   await app.press("text:跟随系统");
   await app.waitFor("General");
   await app.wait(450);
-  expect(patches()).toBe(2);
-  expect(hellos()).toEqual(["zh-CN", "en"]);
+  expect(languagePatches()).toEqual(["zh-CN", "system"]);
+  expect(localeOf(1)).toBe("en");
 });

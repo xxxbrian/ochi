@@ -1,13 +1,15 @@
 /**
  * End to end through the wired production `app/App.tsx`: real shell, pages, transport and Rust
- * client engines against a stateful stub of `/api/v1/*` and of the realtime socket.
+ * client engines against a stateful stub of `/api/v1/*` and of the server's event streams
+ * (`fakeEvents.ts`).
  *
  * Run with `nsh test app/tests/`.
  */
 import { describe, expect, open, test } from "nsh/test";
 
 const ORIGIN = "https://ochi.test";
-const WIRE = "https://ws.ochi.test/frames";
+/** Where `fakeEvents.ts` records the streams' connections: it must match that file's `SIGNALS`. */
+const SIGNALS = "https://sse.ochi.test/signals";
 const TOKEN = "native-session-token";
 const NOW = "2026-12-07T08:00:00Z";
 
@@ -121,7 +123,7 @@ function backend() {
   const list = (items: unknown[]) => body({ items });
   const parsed = (request: Request) => JSON.parse(request.body ?? "{}");
 
-  const routes: Record<string, unknown> = { [`POST ${WIRE}`]: { status: 204 } };
+  const routes: Record<string, unknown> = { [`POST ${SIGNALS}`]: { status: 204 } };
   const on = (method: string, path: string, reply: unknown) => {
     routes[`${method} ${ORIGIN}${path}`] = reply;
   };
@@ -171,17 +173,16 @@ function backend() {
     state.threads = [created];
     return { status: 201, body: created };
   });
-  on("GET", `/api/v1/threads/${THREAD}/head`, () =>
-    body({
-      thread: state.threads[0] ?? thread("", true),
-      latest_run: state.run
-        ? { run_id: state.run.run_id, seq: state.run.seq, status: state.run.phase === COMPLETED ? "completed" : "running", updated_at: NOW }
-        : undefined,
-      history_revision: `h${state.revision}`,
-      queue_revision: "q1",
-      bot_runs: [],
-    }),
-  );
+  // The thread's head travels down its stream, not as a read of its own.
+  const head = () => ({
+    thread: state.threads[0] ?? thread("", true),
+    latest_run: state.run
+      ? { run_id: state.run.run_id, seq: state.run.seq, status: state.run.phase === COMPLETED ? "completed" : "running", updated_at: NOW }
+      : undefined,
+    history_revision: `h${state.revision}`,
+    queue_revision: "q1",
+    bot_runs: [],
+  });
   on("GET", `/api/v1/threads/${THREAD}/messages?limit=200`, () => list(state.messages));
   on("GET", `/api/v1/threads/${THREAD}/queue`, list([]));
   on("POST", `/api/v1/threads/${THREAD}/runs`, (request: Request) => {
@@ -265,7 +266,7 @@ function backend() {
   }));
   on("GET", "/api/v1/admin/client-releases", body({ android: null, ios: null }));
 
-  return { state, routes };
+  return { state, routes, head };
 }
 
 type Server = ReturnType<typeof backend>;
@@ -289,7 +290,6 @@ interface Launch {
   /** Native bearer auth instead of the web build's cookies. */
   bearer?: boolean;
   nativeToken?: string;
-  socketBlocked?: boolean;
   storage?: Record<string, string>;
   clock?: boolean;
   /** The device language (BCP 47). */
@@ -297,7 +297,6 @@ interface Launch {
 }
 
 async function launch(server: Server, options: Launch = {}) {
-  const sockets: { url: string; headers?: Record<string, string> }[] = [];
   const savedTokens: string[][] = [];
   const app = await open("App.tsx", {
     network: server.routes as Record<string, { status?: number; body?: unknown }>,
@@ -309,13 +308,6 @@ async function launch(server: Server, options: Launch = {}) {
     locale: options.locale,
     host: {},
     modules: {
-      websocket: {
-        connect: (url: string, init?: { headers?: Record<string, string> }) => {
-          sockets.push({ url, headers: init?.headers });
-          if (options.socketBlocked) throw new Error("WebSocket unavailable");
-          return {};
-        },
-      },
       "ochi/core": {
         "SecureAuth.usesCookies": !options.bearer,
         "SecureAuth.getToken": options.nativeToken ?? null,
@@ -326,7 +318,9 @@ async function launch(server: Server, options: Launch = {}) {
       },
     },
   });
-  return { app, sockets, savedTokens };
+  // The server pushes the head down the thread's stream, so it is there when a chat opens it.
+  await app.host.send("sse-head", { thread_id: THREAD, head: server.head() });
+  return { app, savedTokens };
 }
 
 const screen = (app: App) => app.texts().join("|");
@@ -344,10 +338,44 @@ const sidebarLoads = (app: App) =>
 const bodiesAt = (app: App, method: string, prefix: string) =>
   app.requests().filter((r) => r.method === method && r.url.startsWith(`${ORIGIN}${prefix}`)).map((r) => JSON.parse(r.body ?? "{}"));
 
-const sentFrames = (app: App): { type: string; run_id?: string; thread_id?: string; locale?: string }[] =>
-  app.requests().filter((r) => r.url === WIRE).map((r) => JSON.parse(r.body ?? "{}"));
+/** One connection or end of an event stream, as `fakeEvents.ts` recorded it. */
+interface StreamSignal {
+  event: "open" | "end" | "failed";
+  kind: "thread" | "run";
+  id: string;
+  after_seq: number | null;
+  reason?: string;
+  status?: number;
+  headers: Record<string, string>;
+}
 
-const push = (app: App, frame: object) => app.host.send("ws-frame", frame);
+const streamSignals = (app: App): StreamSignal[] =>
+  app.requests().filter((r) => r.url === SIGNALS).map((r) => JSON.parse(r.body ?? "{}") as StreamSignal);
+
+const streamOpens = (app: App, kind?: "thread" | "run", id?: string) =>
+  streamSignals(app).filter((s) => s.event === "open" && (!kind || s.kind === kind) && (!id || s.id === id));
+
+/** The server pushes a thread's head: its stream's first frame, and again after every change. */
+const serveHead = (app: App, server: Server, head: Record<string, unknown> = server.head()) =>
+  app.host.send("sse-head", { thread_id: (head.thread as { id: string }).id, head });
+
+/** The run's state: what its stream carries first, and again after every change. */
+const serveRun = (app: App, run: { seq: number; run_id: string }) =>
+  app.host.send("sse-run-state", { run_id: run.run_id, snapshot: run });
+
+/** One `ServerFrame` of a run's stream, written with its sequence as the stream's `id`. */
+const push = (
+  app: App,
+  frame: { seq?: number; run_id?: string; snapshot?: { seq?: number; run_id?: string } } & Record<string, unknown>,
+) =>
+  app.host.send("sse-run", {
+    run_id: frame.run_id ?? frame.snapshot?.run_id ?? RUN,
+    seq: frame.seq ?? frame.snapshot?.seq,
+    frame,
+  });
+
+/** The server hangs up a stream: the app reconnects (a run stream at `after_seq`). */
+const drop = (app: App, kind: "thread" | "run", id: string) => app.host.send("sse-drop", { kind, id });
 
 /** `waitUntil` whose timeout names what was awaited. */
 const until = (app: App, what: string, condition: () => boolean) =>
@@ -367,17 +395,17 @@ const unknownRequests = (app: App, server: Server) =>
 describe("sign-in", () => {
   test("native session restoration requires a stored bearer even if HTTP has a cookie", async () => {
     const server = backend();
-    const { app, sockets } = await launch(server, { platform: "ios", bearer: true });
+    const { app } = await launch(server, { platform: "ios", bearer: true });
 
     await app.waitFor("Sign in");
     expect(requestsTo(app, "GET", "/api/v1/auth/me")).toHaveLength(0);
-    expect(sockets).toHaveLength(0);
+    expect(streamSignals(app)).toHaveLength(0);
   });
 
   test("renders the login page, sends the credentials and signs into the shell", async () => {
     const server = backend();
     server.state.signedIn = false;
-    const { app, sockets, savedTokens } = await launch(server, { platform: "ios", bearer: true, nativeToken: TOKEN, storage: {} });
+    const { app, savedTokens } = await launch(server, { platform: "ios", bearer: true, nativeToken: TOKEN, storage: {} });
 
     // Language choices are plain system-language radios, not a download dialog entry.
     await app.waitFor("Sign in");
@@ -396,7 +424,7 @@ describe("sign-in", () => {
     await app.press("Sign in");
     await app.waitUntil(() => requestsTo(app, "POST", "/api/v1/auth/login").length === 1);
     await app.waitFor("Sign in");
-    expect(sockets).toHaveLength(0);
+    expect(streamSignals(app)).toHaveLength(0);
     expect(savedTokens).toEqual([]);
     // The compact login stays on the credentials: downloads live in the signed-in account menu.
     expect(app.shows("text:Download clients")).toBe(false);
@@ -419,12 +447,18 @@ describe("sign-in", () => {
     expect(savedTokens).toEqual([[ORIGIN, TOKEN]]);
     expect(app.storage()["ochi.serverOrigin"]).toBe(ORIGIN);
 
-    // The bearer token travels in headers only, for REST and for the socket handshake.
+    // The bearer token travels in headers only, for REST and for the event streams.
     expect(requestsTo(app, "GET", "/api/v1/auth/me").at(-1)?.headers.authorization).toBe(`Bearer ${TOKEN}`);
     expect(app.requests().filter((r) => r.url.includes(TOKEN))).toHaveLength(0);
-    await app.waitUntil(() => sentFrames(app).some((f) => f.type === "hello"));
-    expect(sockets[0].url).toBe("wss://ochi.test/api/v1/ws");
-    expect(sockets[0].headers?.Authorization).toBe(`Bearer ${TOKEN}`);
+    // This iOS build inserts a line break for Return, so the send button posts the turn.
+    await app.type("label:Message", "First message");
+    await app.press("label:Send");
+    await serveHead(app, server);
+    await until(app, "the chat's stream", () => streamOpens(app, "thread", THREAD).length > 0);
+    await until(app, "the run's stream", () => streamOpens(app, "run", RUN).length > 0);
+    for (const opened of [...streamOpens(app, "thread", THREAD), ...streamOpens(app, "run", RUN)]) {
+      expect(opened.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    }
     expect(unknownRequests(app, server)).toEqual([]);
   });
 
@@ -665,18 +699,19 @@ describe("chat", () => {
       { id: "d0000000-0000-4000-8000-000000000009", thread_id: THREAD, role: "user", content: "Earlier question", step_count: 0, has_reasoning: false, has_process: false, created_at: NOW },
       { id: "d0000000-0000-4000-8000-00000000000a", thread_id: THREAD, run_id: "77777777-7777-4777-8777-77777777777a", role: "assistant", content: "Earlier answer", run_status: "completed", step_count: 0, has_reasoning: false, has_process: false, created_at: NOW },
     ];
-    const { app, sockets } = await launch(server);
+    const { app } = await launch(server);
     await app.waitFor("text:Launch planning >> nth=0");
     await app.press("text:Launch planning >> nth=0");
     await until(app, "the chat history", () => screen(app).includes("Earlier answer"));
-    expect(sentFrames(app).some((f) => f.type === "subscribe_thread" && f.thread_id === THREAD)).toBe(true);
-    expect(sockets[0].url).toBe("wss://ochi.test/api/v1/ws");
+    expect(streamOpens(app, "thread", THREAD)).toHaveLength(1);
 
     await app.type("label:Message", "Plan the launch");
     await app.submit("label:Message");
     await until(app, "the run POST", () => requestsTo(app, "POST", `/api/v1/threads/${THREAD}/runs`).length === 1);
     expect(bodies(app, "POST", `/api/v1/threads/${THREAD}/runs`)[0].message).toBe("Plan the launch");
-    await until(app, "the run subscription", () => sentFrames(app).some((f) => f.type === "subscribe_run" && f.run_id === RUN));
+    // The run started: the server pushes the head that makes the chat follow its stream.
+    await serveHead(app, server);
+    await until(app, "the run stream", () => streamOpens(app, "run", RUN).length === 1);
 
     // Live frames, in the server's order and sequence.
     let seq = 2;
@@ -707,6 +742,8 @@ describe("chat", () => {
     server.state.run = snapshot(COMPLETED, seq + 1);
     server.state.revision += 1;
     await push(app, { type: "run_phase_changed", run_id: RUN, thread_id: THREAD, seq: ++seq, phase: COMPLETED, updated_at: NOW });
+    // The run's end changed the history: the server pushes the thread's new head.
+    await serveHead(app, server);
     await until(app, "the sidebar refresh", () => sidebarLoads(app).length > listLoads);
     await until(app, "the history reload", () => requestsTo(app, "GET", `/api/v1/threads/${THREAD}/messages?limit=200`).length >= 2);
 
@@ -741,7 +778,8 @@ describe("chat", () => {
     await until(app, "the run POST", () => requestsTo(app, "POST", `/api/v1/threads/${THREAD}/runs`).length === 1);
     await until(app, "the first user message", () => app.texts().includes(prompt));
     expect(app.shows("What shall we work on today?")).toBe(false);
-    await until(app, "the run subscription", () => sentFrames(app).some((frame) => frame.type === "subscribe_run" && frame.run_id === RUN));
+    await serveHead(app, server);
+    await until(app, "the run stream", () => streamOpens(app, "run", RUN).length === 1);
 
     server.state.messages.push({
       id: "d0000000-0000-4000-8000-000000000002",
@@ -760,6 +798,7 @@ describe("chat", () => {
     server.state.runsById.set(RUN, done);
     server.state.revision += 1;
     await push(app, { type: "run_phase_changed", run_id: RUN, thread_id: THREAD, seq: 2, phase: COMPLETED, updated_at: NOW });
+    await serveHead(app, server);
     await until(app, "the first settled reply", () => screen(app).includes(reply));
     expect(app.texts().filter((text) => text === prompt)).toHaveLength(1);
 
@@ -790,15 +829,15 @@ describe("chat", () => {
     await until(app, "the restored draft", () => app.value("label:Message") === "Plan the launch");
     await app.submit("label:Message");
     await until(app, "the retried run", () => requestsTo(app, "POST", runs).length === 2);
-    await until(app, "the run subscription", () => sentFrames(app).some((f) => f.type === "subscribe_run" && f.run_id === RUN));
+    // The thread's head names the queued run, so the full chat follows it instead of clearing it.
+    await serveHead(app, server);
+    await until(app, "the run stream", () => streamOpens(app, "run", RUN).length === 1);
     // Let the Project composer unmount and flush whatever its cleanup sends.
     await app.wait(500);
 
-    const handoffFrames = () =>
-      sentFrames(app)
-        .filter((f) => f.thread_id === THREAD || f.run_id === RUN)
-        .map((f) => f.type);
-    expect(handoffFrames()).toEqual(["subscribe_thread", "subscribe_run"]);
+    const handoffStreams = () =>
+      streamOpens(app).filter((s) => s.id === THREAD || s.id === RUN).map((s) => s.kind);
+    expect(handoffStreams()).toEqual(["thread", "run"]);
     expect(requestsTo(app, "POST", "/api/v1/threads")).toHaveLength(1);
     expect(bodies(app, "POST", "/api/v1/threads")[0].project_id).toBe(PROJECT);
 
@@ -814,8 +853,9 @@ describe("chat", () => {
     server.state.runsById.set(RUN, server.state.run);
     server.state.revision += 1;
     await push(app, { type: "run_phase_changed", run_id: RUN, thread_id: THREAD, seq: 4, phase: COMPLETED, updated_at: NOW });
+    await serveHead(app, server);
     await until(app, "the completed reply", () => screen(app).includes("Here is the launch plan.") && !app.shows("label:Stop current task"));
-    expect(handoffFrames()).toEqual(["subscribe_thread", "subscribe_run"]);
+    expect(handoffStreams()).toEqual(["thread", "run"]);
     expect(unknownRequests(app, server)).toEqual([]);
   });
 
@@ -852,7 +892,7 @@ describe("chat", () => {
         expect(app.shows("What shall we work on today?")).toBe(true);
         expect(app.storage()[draftKey]).toBe(rejected ? "Plan the launch" : undefined);
         expect(app.storage()[`ochi.draft.v1.thread.${THREAD}`]).toBeUndefined();
-        expect(sentFrames(app).filter((f) => f.thread_id === THREAD || f.run_id === RUN)).toEqual([]);
+        expect(streamOpens(app).filter((s) => s.id === THREAD || s.id === RUN)).toEqual([]);
         expect(unknownRequests(app, server)).toEqual([]);
       }
     }
@@ -1014,7 +1054,7 @@ describe("chat", () => {
     expect(app.enabled("label:Send")).toBe(true);
   });
 
-  test("a Project run that finishes before the full chat attaches settles from the head read", async () => {
+  test("a Project run that finishes before the full chat attaches settles from the head frame", async () => {
     const server = backend();
     const runs = `/api/v1/threads/${THREAD}/runs`;
     intercept(server, `POST ${runs}`, (request, accept) => {
@@ -1026,6 +1066,7 @@ describe("chat", () => {
         ...server.state.messages,
         { id: "d0000000-0000-4000-8000-000000000002", thread_id: THREAD, run_id: RUN, role: "assistant", content: "Done during the handoff.", run_status: "completed", step_count: 0, has_reasoning: false, has_process: false, created_at: NOW },
       ];
+      server.state.revision += 1;
       return accepted;
     });
     const { app } = await launch(server);
@@ -1036,58 +1077,58 @@ describe("chat", () => {
     await app.waitFor("Project instructions");
     await app.type("label:Message", "Plan the launch");
     await app.submit("label:Message");
+    // The run ended before the chat attached its stream: the head frame is what settles it.
+    await serveHead(app, server);
     await until(app, "the settled reply", () => screen(app).includes("Done during the handoff.") && !app.shows("label:Stop current task"));
   });
 
-  test("a blocked WebSocket follows the same run frames over HTTP streaming", async () => {
+  test("a run stream that cannot connect is retried and carries the run's frames", async () => {
     const server = backend();
-    const prompt = "Verify the fallback";
-    const reply = "The HTTP stream finished.";
+    const prompt = "Verify the retry";
+    const reply = "The retried stream finished.";
     const completed = snapshot(COMPLETED, 2, [{
       id: ITEM_TEXT, seq: 2, source_id: ITEM_TEXT, round_id: ROUND,
       state: "completed", kind: "text", phase: "final", text: reply,
     }]);
-    const events = `/api/v1/runs/${RUN}/events`;
-    server.routes[`GET ${ORIGIN}${events}`] = () => {
-      server.state.run = completed;
-      server.state.runsById.set(RUN, completed);
-      server.state.revision += 1;
-      return {
-        headers: { "Content-Type": "text/event-stream" },
-        body: `: keepalive\r\n\r\nid: 2\r\ndata: ${JSON.stringify({ type: "run_snapshot", snapshot: completed })}\r\n\r\n`,
-      };
-    };
-    const { app } = await launch(server, { socketBlocked: true });
+    const { app } = await launch(server);
     await app.waitFor("What shall we work on today?");
+    // The server is unreachable for the first attempt, as an outage is.
+    await app.host.send("sse-fail", { kind: "run", id: RUN, status: 503 });
     await app.type("label:Message", prompt);
     await app.submit("label:Message");
-    await until(app, "the reply from the SSE snapshot", () => screen(app).includes(reply));
+    await serveHead(app, server);
+    await until(app, "the failed connection", () => streamSignals(app).some((s) => s.event === "failed" && s.kind === "run" && s.status === 503));
+    await until(app, "the retried stream", () => streamOpens(app, "run", RUN).length === 1);
 
-    expect(requestsTo(app, "GET", events)).toHaveLength(1);
+    server.state.run = completed;
+    server.state.runsById.set(RUN, completed);
+    server.state.revision += 1;
+    await push(app, { type: "run_snapshot", snapshot: completed });
+    await until(app, "the reply from the streamed snapshot", () => screen(app).includes(reply));
+    await serveHead(app, server);
+
     expect(app.texts().filter((text) => text === prompt)).toHaveLength(1);
     expect(app.shows("label:Stop current task")).toBe(false);
     expect(unknownRequests(app, server)).toEqual([]);
   });
 
-  test("a run that completes while the socket is down settles after a silent reconnect", async () => {
+  test("a run that completes while its stream is down settles after reconnecting", async () => {
     const server = backend();
     server.state.threads = [thread("Launch planning", true)];
-    server.routes[`GET ${ORIGIN}/api/v1/runs/${RUN}/events`] = { status: 503, body: {} };
-    const { app, sockets } = await launch(server);
+    const { app } = await launch(server);
     await app.waitFor("text:Launch planning >> nth=0");
     await app.press("text:Launch planning >> nth=0");
     await app.waitFor("Memory · On");
     await app.type("label:Message", "Plan the launch");
     await app.submit("label:Message");
-    await until(app, "the run subscription", () => sentFrames(app).some((f) => f.type === "subscribe_run" && f.run_id === RUN));
+    await serveHead(app, server);
+    await until(app, "the run stream", () => streamOpens(app, "run", RUN).length === 1);
     server.state.run = snapshot({ phase: "running" }, 2);
     server.state.runsById.set(RUN, server.state.run);
     await push(app, { type: "run_snapshot", snapshot: server.state.run });
     await until(app, "the live run", () => app.shows("label:Stop current task"));
 
-    const headPath = `/api/v1/threads/${THREAD}/head`;
-    const headRequestsBeforeDrop = requestsTo(app, "GET", headPath).length;
-    await app.host.send("ws-drop", {});
+    await drop(app, "run", RUN);
     server.state.messages = [
       ...server.state.messages,
       { id: "d0000000-0000-4000-8000-000000000002", thread_id: THREAD, run_id: RUN, role: "assistant", content: "Done while offline.", run_status: "completed", step_count: 0, has_reasoning: false, has_process: false, created_at: NOW },
@@ -1095,17 +1136,18 @@ describe("chat", () => {
     server.state.run = snapshot(COMPLETED, 3);
     server.state.runsById.set(RUN, server.state.run);
     server.state.revision += 1;
-    // The socket opens again, but no subscription frames arrive from the server.
-    const resubscribed = () => sentFrames(app).filter((f) => f.type === "subscribe_run" && f.run_id === RUN).length;
-    await until(app, "the run re-subscription", () => resubscribed() >= 2);
-    expect(sockets).toHaveLength(2);
+    // The app reconnects where it left off, and the run's end arrives as its own state and the
+    // thread's new head.
+    await serveRun(app, server.state.run!);
+    await until(app, "the run reconnection", () => streamOpens(app, "run", RUN).length === 2);
+    expect(streamOpens(app, "run", RUN)[1].after_seq).toBe(2);
+    await serveHead(app, server);
     await until(app, "the settled run", () => screen(app).includes("Done while offline.") && !app.shows("label:Stop current task"));
-    expect(requestsTo(app, "GET", headPath)).toHaveLength(headRequestsBeforeDrop + 1);
   });
 
-  test("a Bot run completed through the HTTP fallback refreshes sidebar activity", async () => {
+  test("a Bot run completed while its stream is silent refreshes sidebar activity", async () => {
     const server = backend();
-    const reply = "The Bot finished while realtime was unavailable.";
+    const reply = "The Bot finished while realtime was silent.";
     const botDetail = { ...bot, direct_thread_id: THREAD };
     const activeThread = { ...thread("Atlas", true), kind: "bot_direct", assistant_id: BOT };
     const savedReply = (content: string, status: string) => ({
@@ -1120,22 +1162,24 @@ describe("chat", () => {
       ...(server.state.run?.phase === COMPLETED ? { last_message_preview: "Completed Bot reply" } : { run_status: "running" }),
     }] } });
     server.routes[`GET ${ORIGIN}/api/v1/bots/${BOT}`] = { body: botDetail };
-    server.routes[`GET ${ORIGIN}/api/v1/threads/${THREAD}/head`] = () => ({ body: {
+    const activeHead = () => ({
       thread: activeThread,
       latest_run: { run_id: RUN, seq: server.state.run?.seq, status: server.state.run?.phase === COMPLETED ? "completed" : "running", updated_at: NOW },
       history_revision: `h${server.state.revision}`,
       queue_revision: "q1",
       bot_runs: [],
-    } });
-    server.routes[`GET ${ORIGIN}/api/v1/runs/${RUN}/events`] = { status: 503, body: {} };
-    const { app } = await launch(server, { socketBlocked: true });
+    });
+    const { app } = await launch(server);
+    await serveHead(app, server, activeHead());
+    await serveRun(app, server.state.run!);
     await app.press("label:Atlas");
     await app.waitFor("label:Manage Atlas");
-    await until(app, "the active run snapshot", () => requestsTo(app, "GET", `/api/v1/runs/${RUN}`).length > 0 && app.shows("label:Stop current task"));
+    await until(app, "the active run snapshot", () => app.shows("label:Stop current task"));
 
     server.state.run = snapshot(COMPLETED, 2);
     server.state.messages = [savedReply(reply, "completed")];
     server.state.revision += 1;
+    await serveHead(app, server, activeHead());
     await app.waitFor(reply);
     await app.waitFor("Completed Bot reply");
     expect(unknownRequests(app, server)).toEqual([]);
@@ -1148,13 +1192,13 @@ describe("chat", () => {
     const olderRunId = "c0000000-0000-4000-8000-000000000099";
     server.routes[`GET ${ORIGIN}/api/v1/bots`] = { body: { items: [botDetail] } };
     server.routes[`GET ${ORIGIN}/api/v1/bots/${BOT}`] = { body: botDetail };
-    server.routes[`GET ${ORIGIN}/api/v1/threads/${THREAD}/head`] = { body: {
+    const populatedHead = {
       thread: activeThread,
       latest_run: { run_id: RUN, seq: 3, status: "completed", updated_at: NOW },
       history_revision: "h1",
       queue_revision: "q1",
       bot_runs: [],
-    } };
+    };
     server.state.messages = [
       {
         id: "d0000000-0000-4000-8000-000000000001",
@@ -1180,6 +1224,7 @@ describe("chat", () => {
     });
 
     const { app } = await launch(server);
+    await serveHead(app, server, populatedHead);
     await app.press("label:Atlas");
     await app.waitFor("Current Bot reply");
     await app.waitFor("Older Bot reply");
@@ -1197,7 +1242,8 @@ describe("chat", () => {
     await app.waitFor("What shall we work on today?");
     await app.type("label:Message", "Wait for the fixture workspace");
     await app.submit("label:Message");
-    await until(app, "the run subscription", () => sentFrames(app).some((frame) => frame.type === "subscribe_run" && frame.run_id === RUN));
+    await serveHead(app, server);
+    await until(app, "the run stream", () => streamOpens(app, "run", RUN).length === 1);
 
     const sample = (ahead: number, activeWaitMs: number) => ({
       id: ITEM_TOOL, seq: 2, source_id: "fixture-workspace", round_id: ROUND,
@@ -1241,7 +1287,8 @@ describe("chat", () => {
       await until(app, `turn ${i + 1} POST`, () => requestsTo(app, "POST", `/api/v1/threads/${THREAD}/runs`).length === i + 1);
 
       const runId = server.state.run!.run_id;
-      await until(app, `turn ${i + 1} run subscription`, () => sentFrames(app).some((f) => f.type === "subscribe_run" && f.run_id === runId));
+      await serveHead(app, server);
+      await until(app, `turn ${i + 1} run stream`, () => streamOpens(app, "run", runId).length === 1);
       const textItemId = `b0000000-0000-4000-8000-${String(i + 10).padStart(12, "0")}`;
       const completedItem = { id: textItemId, seq: 3, source_id: textItemId, round_id: ROUND, state: "completed", kind: "text", phase: "final", text: reply };
       const doneSnap = snapshot(COMPLETED, 4, [completedItem], runId);
@@ -1257,6 +1304,8 @@ describe("chat", () => {
       await push(app, { type: "run_snapshot", snapshot: snapshot({ phase: "running" }, 2, [], runId) });
       await push(app, { type: "item_started", run_id: runId, seq: 3, item: { ...completedItem, state: "streaming" } });
       await push(app, { type: "run_phase_changed", run_id: runId, thread_id: THREAD, seq: 4, phase: COMPLETED, updated_at: NOW });
+      // The run's end changed the history: the server pushes the thread's new head.
+      await serveHead(app, server);
       await until(app, `turn ${i + 1} history refresh`, () => requestsTo(app, "GET", `/api/v1/threads/${THREAD}/messages?limit=200`).length > msgFetchesBefore);
       await until(app, `turn ${i + 1} reply`, () => screen(app).includes(reply));
 
@@ -1279,6 +1328,27 @@ describe("chat", () => {
     await app.press("text:Off");
     await app.wait(300);
     expect(screen(app)).toContain("Memory · Off");
+  });
+
+  test("signing out ends the chat's event stream and does not reopen it", async () => {
+    const server = backend();
+    server.state.threads = [thread("Launch planning", true)];
+    server.routes[`POST ${ORIGIN}/api/v1/auth/logout`] = { status: 204 };
+    const { app } = await launch(server);
+    await app.waitFor("text:Launch planning >> nth=0");
+    await app.press("text:Launch planning >> nth=0");
+    await until(app, "the chat's stream", () => streamOpens(app, "thread", THREAD).length === 1);
+
+    await app.press("label:Account menu");
+    await app.press("text:Sign out");
+    await app.waitFor("label:Username");
+    await until(app, "the stream's end", () =>
+      streamSignals(app).some((s) => s.event === "end" && s.kind === "thread" && s.id === THREAD));
+    const opened = streamOpens(app).length;
+    // Nothing reconnects for the account that left.
+    await app.wait(1000);
+    expect(streamOpens(app)).toHaveLength(opened);
+    expect(unknownRequests(app, server)).toEqual([]);
   });
 });
 
@@ -1492,9 +1562,11 @@ describe("navigation", () => {
     await app.press("text:简体中文");
     await app.waitUntil(() => requestsTo(app, "PATCH", "/api/v1/preferences").length === 1);
     expect(bodies(app, "PATCH", "/api/v1/preferences")[0]).toEqual({ language: "zh-CN" });
+    // The change reaches the server as the language of the requests that follow it.
+    expect(requestsTo(app, "PATCH", "/api/v1/preferences")[0].headers["accept-language"]).toBe("zh-CN");
     await app.waitFor("通用");
     expect(screen(app)).not.toContain("General");
-    await app.waitUntil(() => sentFrames(app).some((f) => f.type === "hello" && f.locale === "zh-CN"));
+    // The locale travels on every request that follows: the server hears it without a frame of its own.
     await app.press("role:combobox[语言]");
     await app.press("text:English");
     await app.waitFor("General");

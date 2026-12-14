@@ -1,6 +1,5 @@
 import { UrlScheme, platform } from "nsh";
-import { connect as wsConnect, type WebSocketConnection } from "websocket";
-import { ConversationEngine, OchiInfo, SecureAuth } from "ochi/core";
+import { OchiInfo, SecureAuth } from "ochi/core";
 import { logFailure } from "./log";
 
 export interface ApiErrorShape {
@@ -25,7 +24,7 @@ export class OchiApiError extends Error {
 }
 
 export interface StreamActionResult {
-  action: "ignored" | "updated" | "head_updated" | "needs_snapshot" | "terminal" | "stream_error";
+  action: "ignored" | "updated" | "needs_snapshot" | "terminal";
   run_id?: string;
   expected_seq?: number;
   received_seq?: number;
@@ -103,20 +102,8 @@ function resolveWebPageOrigin(): string {
   return "";
 }
 
-function toWebSocketUrl(origin: string, path: string): string {
-  const base = normalizeOrigin(origin);
-  if (base.startsWith("https://")) {
-    return `wss://${base.slice("https://".length)}${path}`;
-  }
-  if (base.startsWith("http://")) {
-    return `ws://${base.slice("http://".length)}${path}`;
-  }
-  return path;
-}
-
 /**
- * Thin transport client for Ochi's Rust HTTP API (`/api/v1/*`), multiplexed
- * WebSocket (`/api/v1/ws`), SSE run-stream fallback, and attachment uploads/downloads.
+ * HTTP client for Ochi's REST resources, file transfers and event streams.
  *
  * Security invariants:
  * - On web (`SecureAuth.usesCookies() === true`), uses `credentials: "include"`
@@ -126,17 +113,7 @@ function toWebSocketUrl(origin: string, path: string): string {
  */
 export class OchiTransport {
   private readonly cfg: TransportConfig;
-  private ws: WebSocketConnection | null = null;
-  private wsAttempt: object | null = null;
-  private wsClosing = true;
-  private wsFallback = false;
-  private wsReconnectTimer: number | undefined;
-  private wsRetryCount = 0;
-  private readonly subscribedThreads = new Set<string>();
-  private readonly subscribedRuns = new Map<string, number | undefined>();
-  private readonly fallbackRuns = new Map<string, AbortController>();
-  private readonly frameListeners = new Set<(rawFrame: string) => void>();
-  private readonly statusListeners = new Set<(connected: boolean, reconnected: boolean) => void>();
+  private readonly streams = new Set<() => void>();
 
   constructor(cfg: TransportConfig) {
     this.cfg = cfg;
@@ -147,7 +124,7 @@ export class OchiTransport {
   }
 
   /**
-   * Effective HTTP(S) origin for API/WebSocket resolution.
+   * Effective HTTP(S) origin for API resolution.
    * On Web when `origin` is `""` (same-origin relative mode), resolves the hosting
    * page's origin from `UrlScheme.url()` / `globalThis.location`.
    */
@@ -340,335 +317,90 @@ export class OchiTransport {
     };
   }
 
-  // ── Multiplexed WebSocket (`/api/v1/ws`) ───────────────────────────────────
-
-  onFrame(listener: (rawFrame: string) => void): () => void {
-    this.frameListeners.add(listener);
-    return () => {
-      this.frameListeners.delete(listener);
-    };
+  disconnectRealtime(): void {
+    for (const stop of this.streams) stop();
   }
 
-  onConnectionChange(listener: (connected: boolean, reconnected: boolean) => void): () => void {
-    this.statusListeners.add(listener);
-    return () => {
-      this.statusListeners.delete(listener);
-    };
-  }
-
-  /** Connects the multiplexed `/api/v1/ws` socket with automatic bounded backoff. */
-  async connectRealtime(): Promise<void> {
-    if (this.ws || this.wsAttempt) return;
-    const effective = this.effectiveOrigin;
-    if (!effective) return;
-    const headers = SecureAuth.usesCookies() ? undefined : this.authHeaders();
-    if (headers && !headers.Authorization) return;
-    const attempt = {};
-    this.wsAttempt = attempt;
-    this.wsClosing = false;
-    const wsUrl = toWebSocketUrl(effective, "/api/v1/ws");
-
-    try {
-      const conn = await wsConnect(wsUrl, headers ? { headers } : undefined);
-      if (this.wsAttempt !== attempt) {
-        await conn.close(1000, "session_changed");
-        return;
-      }
-      this.ws = conn;
-      this.wsRetryCount = 0;
-      const reconnected = this.wsFallback;
-      this.stopRunFallbacks();
-      this.notifyConnected(true, reconnected);
-      void this.readLoop(conn);
-
-      await this.sendFrame({
-        type: "hello",
-        protocol_version: OchiInfo.wsProtocolVersion(),
-        locale: this.cfg.getLocale() || "en",
-      }, conn);
-
-      for (const tid of this.subscribedThreads) {
-        await this.sendFrame({ type: "subscribe_thread", thread_id: tid }, conn);
-      }
-      for (const [rid, afterSeq] of this.subscribedRuns.entries()) {
-        await this.sendFrame({
-          type: "subscribe_run",
-          run_id: rid,
-          ...(afterSeq !== undefined ? { after_seq: afterSeq } : {}),
-        }, conn);
-      }
-    } catch (reason) {
-      logFailure("Connecting realtime")(reason);
-      if (this.wsAttempt === attempt) this.recoverRealtime();
-    } finally {
-      if (this.wsAttempt === attempt) this.wsAttempt = null;
-    }
-  }
-
-  async disconnectRealtime(): Promise<void> {
-    this.wsClosing = true;
-    this.wsAttempt = null;
-    this.wsRetryCount = 0;
-    this.stopRunFallbacks();
-    if (this.wsReconnectTimer !== undefined) {
-      clearTimeout(this.wsReconnectTimer);
-      this.wsReconnectTimer = undefined;
-    }
-    const conn = this.ws;
-    this.ws = null;
-    this.notifyConnected(false);
-    if (conn) {
-      // The socket is already abandoned; a failed close handshake changes nothing.
-      await conn.close(1000, "client_disconnect").catch(logFailure("Closing realtime"));
-    }
-  }
-
-  async subscribeThread(threadId: string): Promise<void> {
-    this.subscribedThreads.add(threadId);
-    if (this.ws) {
-      await this.sendFrame({ type: "subscribe_thread", thread_id: threadId });
-    }
-  }
-
-  async unsubscribeThread(threadId: string): Promise<void> {
-    this.subscribedThreads.delete(threadId);
-    if (this.ws) {
-      await this.sendFrame({ type: "unsubscribe_thread", thread_id: threadId });
-    }
-  }
-
-  async subscribeRun(runId: string, afterSeq?: number): Promise<void> {
-    this.subscribedRuns.set(runId, afterSeq);
-    if (this.ws) {
-      await this.sendFrame({
-        type: "subscribe_run",
-        run_id: runId,
-        ...(afterSeq !== undefined ? { after_seq: afterSeq } : {}),
-      });
-    } else if (this.wsFallback) {
-      this.startRunFallback(runId);
-    }
-  }
-
-  async unsubscribeRun(runId: string): Promise<void> {
-    this.subscribedRuns.delete(runId);
-    this.fallbackRuns.get(runId)?.abort();
-    this.fallbackRuns.delete(runId);
-    if (this.ws) {
-      await this.sendFrame({ type: "unsubscribe_run", run_id: runId });
-    }
-  }
-
-  async sendLocaleUpdate(locale: string): Promise<void> {
-    if (this.ws) {
-      await this.sendFrame({
-        type: "hello",
-        protocol_version: OchiInfo.wsProtocolVersion(),
-        locale,
-      });
-    }
-  }
-
-  /**
-   * Feeds a realtime WebSocket stream directly into a Rust `ConversationEngine`,
-   * automatically recovering from sequence gaps (`needs_snapshot`) via `GET /api/v1/runs/:id`.
-   */
-  bindConversationEngine(
-    engine: ConversationEngine,
-    onUpdate: () => void,
-    onTerminal?: (runId: string, status?: string) => void,
-    onThreadHead?: (force: boolean) => Promise<void> | undefined,
+  watchEvents(
+    path: string,
+    onEvent: (data: string) => "stop" | "snapshot" | void,
+    onStatus: (connected: boolean, error?: unknown) => void,
   ): () => void {
-    const pendingReads = new AbortController();
-    const recoveringRuns = new Set<string>();
-    let headPoll: ReturnType<typeof setTimeout> | undefined;
-
-    const pollHead = () => {
-      if (headPoll !== undefined || this.ws || this.wsClosing || pendingReads.signal.aborted) return;
-      headPoll = setTimeout(async () => {
-        headPoll = undefined;
-        if (this.ws || this.wsClosing || pendingReads.signal.aborted) return;
-        try {
-          await onThreadHead?.(false);
-        } finally {
-          pollHead();
-        }
-      }, 2500);
+    const session = this.authSnapshot();
+    let request: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cursor: string | undefined;
+    let failures = 0;
+    const stop = () => {
+      this.streams.delete(stop);
+      clearTimeout(timer);
+      request?.abort();
     };
-
-    const unsubConn = this.onConnectionChange((connected, reconnected) => {
-      if (connected) {
-        clearTimeout(headPoll);
-        headPoll = undefined;
-        engine.markStreamConnected();
-      } else {
-        engine.markStreamDisconnected();
-        pollHead();
-      }
-      onUpdate();
-      // A socket can reopen before any of its subscription frames arrive.
-      if (reconnected) void onThreadHead?.(false);
-    });
-    if (onThreadHead) pollHead();
-
-    const applyAction = (action: StreamActionResult) => {
-      if (action.action === "ignored") return;
-      onUpdate();
-      if (action.action === "terminal" && action.run_id) {
-        onTerminal?.(action.run_id, action.terminal_status);
-        return;
-      }
-      if (action.action !== "needs_snapshot" || !action.run_id || recoveringRuns.has(action.run_id)) return;
-      const runId = action.run_id;
-      recoveringRuns.add(runId);
-      const guard = engine.currentGuard();
-      void this.requestRaw("GET", `/api/v1/runs/${runId}`, { signal: pendingReads.signal })
-        .then(({ text }) => {
-          if (pendingReads.signal.aborted) return;
-          applyAction(JSON.parse(engine.applyRunSnapshot(guard, text)) as StreamActionResult);
-        })
-        // The next frame past the gap asks for the snapshot again.
-        .catch(logFailure("Recovering a run snapshot"))
-        .finally(() => recoveringRuns.delete(runId));
-    };
-
-    const unsubFrames = this.onFrame((rawFrame) => {
-      let action: StreamActionResult;
+    const connect = async () => {
+      if (!this.streams.has(stop) || this.sessionEnded(session)) return stop();
+      const controller = new AbortController();
+      request = controller;
+      const { signal } = controller;
+      let failure: unknown;
       try {
-        action = JSON.parse(engine.applyWsFrame(rawFrame)) as StreamActionResult;
-      } catch (reason) {
-        // One unreadable frame must not end the read loop; the next one shows any gap.
-        logFailure("Applying a realtime frame")(reason);
-        return;
-      }
-      applyAction(action);
-      if (action.action === "head_updated") void onThreadHead?.(true);
-    });
-
-    return () => {
-      unsubFrames();
-      unsubConn();
-      clearTimeout(headPoll);
-      pendingReads.abort();
-    };
-  }
-
-  private recoverRealtime(): void {
-    if (this.wsClosing) return;
-    this.wsFallback = true;
-    for (const runId of this.subscribedRuns.keys()) this.startRunFallback(runId);
-    this.scheduleReconnect();
-  }
-
-  private startRunFallback(runId: string): void {
-    if (this.fallbackRuns.has(runId)) return;
-    const controller = new AbortController();
-    this.fallbackRuns.set(runId, controller);
-    // Keep one attempt per outage and run. Head reconciliation covers a rejected
-    // or closed stream until the socket reconnects.
-    void this.readRunEvents(runId, controller.signal).catch((reason) => {
-      if (!controller.signal.aborted) logFailure("Streaming run events")(reason);
-    });
-  }
-
-  private stopRunFallbacks(): void {
-    this.wsFallback = false;
-    for (const controller of this.fallbackRuns.values()) controller.abort();
-    this.fallbackRuns.clear();
-  }
-
-  /**
-   * The SSE endpoint carries the same sequenced ServerFrames as the socket.
-   * Feed both transports through the same reducer, including terminal recovery.
-   */
-  private async readRunEvents(runId: string, signal: AbortSignal): Promise<void> {
-    const res = await fetch(this.url(`/api/v1/runs/${runId}/events`), {
-      method: "GET",
-      headers: this.authHeaders({ Accept: "text/event-stream" }),
-      credentials: SecureAuth.usesCookies() ? "include" : "omit",
-      signal,
-    });
-    if (!res.ok || !res.body) {
-      throw new OchiApiError({
-        status: res.status,
-        code: "sse_failed",
-        message: `SSE stream failed (${res.status})`,
-      });
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done || signal.aborted) break;
-        buffer += decoder.decode(value, { stream: true });
-        for (let boundary = /\r?\n\r?\n/.exec(buffer); boundary; boundary = /\r?\n\r?\n/.exec(buffer)) {
-          if (signal.aborted) break;
-          const chunk = buffer.slice(0, boundary.index);
-          buffer = buffer.slice(boundary.index + boundary[0].length);
-          const dataLines = chunk
-            .split(/\r?\n/)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).replace(/^ /, ""));
-          if (dataLines.length > 0) {
-            this.deliverFrame(dataLines.join("\n"));
+        const response = await this.authedFetch("GET", path + query({ after_seq: cursor }), {
+          accept: "text/event-stream", signal,
+        });
+        if (signal.aborted || this.sessionEnded(session)) return stop();
+        if (!response.body) throw new Error("Missing event stream");
+        onStatus(true);
+        await readEvents(response.body, signal, (data, id) => {
+          if (this.sessionEnded(session)) return stop();
+          const result = onEvent(data);
+          if (result === "stop") return stop();
+          if (result === "snapshot") {
+            cursor = undefined;
+            throw new Error("Event gap");
           }
-        }
+          failures = 0;
+          cursor = id;
+        });
+      } catch (error) {
+        failure = error;
       }
-    } finally {
-      reader.releaseLock();
-    }
+      if (signal.aborted || this.sessionEnded(session)) return stop();
+      controller.abort();
+      onStatus(false, failure);
+      if (failure instanceof OchiApiError && [401, 403, 404].includes(failure.status)) return stop();
+      if (failure) logFailure("Reading event stream")(failure);
+      timer = setTimeout(connect, Math.min(5000, 500 * 2 ** failures++));
+    };
+    this.streams.add(stop);
+    void connect();
+    return stop;
   }
+}
 
-  private async sendFrame(frame: Record<string, unknown>, conn = this.ws): Promise<void> {
-    if (!conn || this.ws !== conn) return;
-    try {
-      await conn.write(JSON.stringify(frame));
-    } catch (reason) {
-      // The read loop handles disconnect and reconnect.
-      logFailure("Sending a realtime frame")(reason);
-    }
-  }
-
-  private async readLoop(conn: WebSocketConnection): Promise<void> {
-    try {
-      while (this.ws === conn) {
-        const msg = await conn.read();
-        if (msg === null || this.ws !== conn) break;
-        if (typeof msg === "string") this.deliverFrame(msg);
+async function readEvents(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  deliver: (data: string, id?: string) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done || signal.aborted) break;
+      buffer += decoder.decode(value, { stream: true });
+      for (let boundary = /\r?\n\r?\n/.exec(buffer); boundary; boundary = /\r?\n\r?\n/.exec(buffer)) {
+        if (signal.aborted) break;
+        const chunk = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        const data = chunk
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).replace(/^ /, ""));
+        if (data.length) deliver(data.join("\n"), /^id: *(\d+)$/m.exec(chunk)?.[1]);
       }
-    } catch (reason) {
-      // Reconnected below.
-      logFailure("Reading realtime")(reason);
-    } finally {
-      if (this.ws === conn) {
-        this.ws = null;
-        this.notifyConnected(false);
-        this.recoverRealtime();
-      }
     }
-  }
-
-  private deliverFrame(frame: string): void {
-    for (const listener of this.frameListeners) listener(frame);
-  }
-
-  private scheduleReconnect(): void {
-    if (this.wsClosing || this.wsReconnectTimer !== undefined) return;
-    const delayMs = Math.min(5000, 500 * Math.pow(2, Math.min(this.wsRetryCount, 5)));
-    this.wsRetryCount += 1;
-    this.wsReconnectTimer = setTimeout(() => {
-      this.wsReconnectTimer = undefined;
-      void this.connectRealtime();
-    }, delayMs);
-  }
-
-  private notifyConnected(connected: boolean, reconnected = false): void {
-    for (const listener of this.statusListeners) {
-      listener(connected, reconnected);
-    }
+  } finally {
+    reader.releaseLock();
   }
 }

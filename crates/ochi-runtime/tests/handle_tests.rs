@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use chrono::Utc;
 use common::{
     TestResult, artifact, background_on, drain_events, frames_of, prompt, round, running, snapshot,
     text_of, wait_for_status,
@@ -19,16 +18,16 @@ use ochi_protocol::domain::{
     CancelActor, ComputerPermissionAnswer, DecisionOutcome, ItemBody, ItemState, RunPhase,
     RunStatus, TerminalOutcome, TextPhase, TokenUsage, ToolStepStatus, WaitKind,
 };
+use ochi_protocol::events::ServerFrame;
 use ochi_protocol::i18n::ErrorCode;
 use ochi_protocol::ids::RunId;
-use ochi_protocol::ws::ServerFrame;
 use ochi_runtime::{
     EncodedEvent, RunHandle, RunHub, RunHubConfig, RuntimeError, ToolStepUpdate, WaitResolution,
     computer_permission_decision, frame_seq, validate_computer_permission_answer,
 };
 use parking_lot::Mutex;
 use serde_json::json;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::Notify;
 
 type Persisted = Arc<Mutex<Vec<RunSnapshotDto>>>;
 type Persist = Ready<Result<(), String>>;
@@ -229,17 +228,7 @@ async fn every_subscriber_shares_one_encoded_event_without_copying() -> TestResu
             "subscribers must share the same Arc, not clones"
         );
         assert!(Arc::ptr_eq(second_a, second));
-        assert!(
-            std::ptr::eq(first_a.as_json().as_ptr(), first.as_json().as_ptr()),
-            "JSON bytes are shared too"
-        );
     }
-    // The serialized form is computed once and handed out by reference count.
-    let shared_json = second_a.json_arc();
-    assert!(std::ptr::eq(
-        shared_json.as_ptr(),
-        received[2].1.as_json().as_ptr()
-    ));
 
     // Dropping a subscription detaches it immediately.
     drop(subs.pop());
@@ -265,7 +254,7 @@ async fn replayed_events_are_the_same_allocations_as_live_ones() -> TestResult {
 }
 
 #[test]
-fn encoded_events_carry_wire_json_and_sse_ids_only_for_sequenced_frames() -> TestResult {
+fn encoded_events_carry_wire_json_and_sequence_numbers() -> TestResult {
     let frames = {
         let mut p = ochi_runtime::RunProjection::new(running());
         p.append_text(&round("r"), "t", "x", TextPhase::Final)?
@@ -277,23 +266,6 @@ fn encoded_events_carry_wire_json_and_sse_ids_only_for_sequenced_frames() -> Tes
         serde_json::from_str::<ServerFrame>(sequenced.as_json())?,
         *sequenced.frame()
     );
-    assert!(sequenced.to_sse_frame().starts_with("id: 2\ndata: {"));
-    assert!(sequenced.to_sse_frame().ends_with("}\n\n"));
-
-    for unsequenced in [
-        ServerFrame::Pong { nonce: 9 },
-        ServerFrame::Ready {
-            protocol_version: 1,
-            server_time: Utc::now(),
-        },
-    ] {
-        let event = EncodedEvent::encode(unsequenced)?;
-        assert_eq!(event.seq(), None);
-        assert!(
-            event.to_sse_frame().starts_with("data: {"),
-            "no `id:` line without a seq"
-        );
-    }
 
     let snapshot_frame = EncodedEvent::encode(ServerFrame::RunSnapshot {
         snapshot: snapshot(RunPhase::Running),
@@ -309,6 +281,7 @@ async fn a_lagged_subscriber_recovers_from_a_fresh_snapshot() -> TestResult {
     let hub = tiny_hub(8);
     let handle = restored(&hub);
     let mut sub = handle.subscribe(None)?;
+    sub.next().await?.ok_or("missing initial snapshot")?;
 
     // Far more frames than the 16-slot channel while the subscriber is not reading.
     for _ in 0..100 {
@@ -316,27 +289,15 @@ async fn a_lagged_subscriber_recovers_from_a_fresh_snapshot() -> TestResult {
     }
     let current = handle.snapshot().seq;
 
-    let lagged = match sub.receiver.recv().await {
-        Err(broadcast::error::RecvError::Lagged(missed)) => missed,
-        other => return Err(format!("expected a lag, got {other:?}").into()),
-    };
-    assert!(lagged > 0);
-
-    // The transport answers a lag with a fresh authoritative snapshot.
-    let recovery = sub.recover_snapshot()?;
+    let recovery = sub.next().await?.ok_or("missing recovery snapshot")?;
     let ServerFrame::RunSnapshot { snapshot } = recovery.frame() else {
         return Err("recovery must be a RunSnapshot".into());
     };
     assert_eq!(snapshot.seq, current);
     assert_eq!(text_of(&snapshot.items[0]), "x".repeat(100));
 
-    // Anything still buffered is at or before the snapshot, so a client that
-    // skips `seq <= snapshot.seq` ends up exactly consistent.
-    for event in drain_events(&mut sub.receiver) {
-        assert!(event.seq().is_some_and(|s| s <= current));
-    }
     say(&handle, "!")?;
-    let next = sub.receiver.recv().await?;
+    let next = sub.next().await?.ok_or("missing next delta")?;
     assert!(
         next.seq().is_some_and(|s| s > current),
         "live frames continue after recovery"
@@ -811,6 +772,37 @@ async fn a_cancelled_run_always_finalises_as_cancelled_by_the_original_actor() -
 }
 
 #[tokio::test]
+async fn slow_subscriber_drains_the_terminal_event_and_can_reconnect_at_its_id() -> TestResult {
+    let hub = Arc::new(RunHub::default());
+    let handle = restored(&hub);
+    let mut stream = handle.subscribe(Some(0))?;
+    assert!(matches!(
+        stream
+            .next()
+            .await?
+            .ok_or("missing initial snapshot")?
+            .frame(),
+        ServerFrame::RunSnapshot { .. }
+    ));
+    say(&handle, "last words")?;
+    let saved = handle
+        .finalize(TerminalOutcome::Completed, |_| ready(Ok::<(), String>(())))
+        .await?;
+    let mut delivered = Vec::new();
+    while let Some(event) = stream.next().await? {
+        delivered.push(event.seq().ok_or("missing sequence")?);
+    }
+    assert_eq!(delivered, (1..=saved.seq).collect::<Vec<_>>());
+    let mut resumed = handle.subscribe(Some(saved.seq))?;
+    let event = resumed.next().await?.ok_or("missing terminal snapshot")?;
+    assert!(
+        matches!(event.frame(), ServerFrame::RunSnapshot { snapshot } if snapshot.phase.is_terminal())
+    );
+    assert!(resumed.next().await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn finalize_persists_the_terminal_snapshot_before_publishing_it() -> TestResult {
     let hub = Arc::new(RunHub::default());
     let mut start = running();
@@ -1058,7 +1050,7 @@ async fn usage_artifacts_and_grants_are_published_to_subscribers() -> TestResult
     let frames = frames_of(&drain_events(&mut sub));
     assert_eq!(frames.len(), 4);
     assert!(
-        matches!(&frames[2], ServerFrame::RunArtifactPublished { artifact_id, .. } if *artifact_id == report.id)
+        matches!(&frames[2], ServerFrame::RunArtifactPublished { artifact, .. } if artifact.id == report.id)
     );
     assert!(matches!(
         &frames[3],

@@ -20,7 +20,7 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ochi_protocol::domain::{ItemBody, ToolStepStatus};
-use ochi_protocol::ws::ServerFrame;
+use ochi_protocol::events::ServerFrame;
 use ochi_runtime::handle::RunSubscription;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;

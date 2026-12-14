@@ -1,4 +1,4 @@
-//! Realtime stream reducer for `/api/v1/ws` [`ServerFrame`] events.
+//! Realtime stream reducer for sequenced SSE events.
 //!
 //! Reduces `RunSnapshot`, `ItemStarted`, `ItemDelta`, `ItemUpdated`,
 //! `ItemStateChanged`, `RunPhaseChanged`, and `RunArtifactPublished` into an
@@ -14,9 +14,8 @@ use ochi_protocol::domain::{
     ArtifactDto, ItemBody, RunDecision, RunItem, RunOrigin, RunPhase, RunStatus, TokenUsage,
     WaitingPrompt,
 };
-use ochi_protocol::i18n::ApiErrorBody;
-use ochi_protocol::ids::{ArtifactId, AssistantId, ModelId, OccurrenceId, RunId, ThreadId};
-use ochi_protocol::ws::ServerFrame;
+use ochi_protocol::events::ServerFrame;
+use ochi_protocol::ids::{AssistantId, ModelId, OccurrenceId, RunId, ThreadId};
 use serde::{Deserialize, Serialize};
 
 /// Statuses with an active server run stream (excludes queued turns waiting to start).
@@ -43,10 +42,9 @@ pub const fn can_supplement_run(status: RunStatus) -> bool {
     )
 }
 
-/// Live client-side representation of a single run reduced from a snapshot + WS frames.
+/// Live client-side representation of a single run reduced from a snapshot and events.
 ///
-/// Mirrors [`RunSnapshotDto`] while tracking `reconnecting` and artifact IDs
-/// announced via `RunArtifactPublished` before their full metadata arrives.
+/// Mirrors [`RunSnapshotDto`] while tracking the live run `reconnecting` flag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunViewState {
     pub run_id: RunId,
@@ -68,9 +66,6 @@ pub struct RunViewState {
     pub usage: TokenUsage,
     pub computer_granted: bool,
     pub artifacts: Vec<ArtifactDto>,
-    /// Artifact IDs announced via `RunArtifactPublished` that are not yet present in `artifacts`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_artifact_ids: Vec<ArtifactId>,
     pub decisions: Vec<RunDecision>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -96,7 +91,6 @@ impl From<RunSnapshotDto> for RunViewState {
             usage: snapshot.usage,
             computer_granted: snapshot.computer_granted,
             artifacts: snapshot.artifacts,
-            pending_artifact_ids: Vec::new(),
             decisions: snapshot.decisions,
             created_at: snapshot.created_at,
             updated_at: snapshot.updated_at,
@@ -136,30 +130,6 @@ impl RunViewState {
             _ => None,
         }
     }
-
-    /// Converts back into a wire [`RunSnapshotDto`].
-    pub fn to_snapshot_dto(&self) -> RunSnapshotDto {
-        RunSnapshotDto {
-            run_id: self.run_id,
-            thread_id: self.thread_id,
-            assistant_id: self.assistant_id,
-            phase: self.phase.clone(),
-            seq: self.seq,
-            origin: self.origin.clone(),
-            background: self.background,
-            holds_thread: self.holds_thread,
-            items: self.items.clone(),
-            model_id: self.model_id,
-            model_name: self.model_name.clone(),
-            effort: self.effort.clone(),
-            usage: self.usage.clone(),
-            computer_granted: self.computer_granted,
-            artifacts: self.artifacts.clone(),
-            decisions: self.decisions.clone(),
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-        }
-    }
 }
 
 /// Directive returned by [`RunStreamReducer`] after applying a frame or lifecycle event.
@@ -170,23 +140,18 @@ pub enum StreamAction {
     Ignored,
     /// State was updated and the run remains in its current stream lifecycle.
     Updated,
-    /// A realtime thread head was reconciled; the caller should refresh what it names.
-    HeadUpdated,
     /// State transitioned to a terminal phase; caller should close stream and refresh history.
     Terminal {
         run_id: RunId,
         #[serde(rename = "terminal_status")]
         status: RunStatus,
     },
-    /// Non-contiguous `seq` detected (or artifact metadata needs hydration); transport must fetch
-    /// a fresh snapshot (`GET /api/v1/runs/{run_id}` or `SubscribeRun { after_seq: None }`).
+    /// Non-contiguous `seq` detected. Reopen the run stream without a cursor.
     NeedsSnapshot {
         run_id: RunId,
         expected_seq: i64,
         received_seq: i64,
     },
-    /// Server reported a non-fatal error frame scoped to this run.
-    StreamError { run_id: RunId, error: ApiErrorBody },
 }
 
 /// Deterministic, transport-free reducer for one followed run stream.
@@ -197,16 +162,12 @@ pub enum StreamAction {
 #[derive(Debug, Clone, Default)]
 pub struct RunStreamReducer {
     live: Option<RunViewState>,
-    failures: u32,
 }
 
 impl RunStreamReducer {
     /// Creates an empty reducer following no run.
     pub const fn new() -> Self {
-        Self {
-            live: None,
-            failures: 0,
-        }
+        Self { live: None }
     }
 
     /// Returns the currently followed run state, if any.
@@ -214,22 +175,7 @@ impl RunStreamReducer {
         self.live.as_ref()
     }
 
-    /// Returns the current consecutive reconnect failure count.
-    pub const fn failure_count(&self) -> u32 {
-        self.failures
-    }
-
-    /// Computes the bounded exponential backoff delay in milliseconds (500ms ..= 5000ms)
-    /// for the next reconnect attempt, matching `shared/conversation/runStream.ts`.
-    pub fn next_backoff_ms(&mut self) -> u64 {
-        let exp = self.failures.min(10);
-        self.failures = self.failures.saturating_add(1);
-        500_u64.saturating_mul(1_u64 << exp).min(5_000)
-    }
-
-    /// Marks the stream transport open (resets backoff failures and clears `reconnecting`).
     pub fn mark_connected(&mut self) {
-        self.failures = 0;
         if let Some(run) = &mut self.live {
             run.reconnecting = false;
         }
@@ -245,7 +191,6 @@ impl RunStreamReducer {
     /// Clears the followed run completely.
     pub fn clear(&mut self) {
         self.live = None;
-        self.failures = 0;
     }
 
     /// Adopts an authoritative [`RunSnapshotDto`] (from initial fetch, send response,
@@ -259,11 +204,6 @@ impl RunStreamReducer {
             if same_run && snapshot.seq < existing.seq {
                 return StreamAction::Ignored;
             }
-            if !same_run {
-                self.failures = 0;
-            }
-        } else {
-            self.failures = 0;
         }
 
         let was_live = self.live.as_ref().is_some_and(|run| {
@@ -356,50 +296,16 @@ impl RunStreamReducer {
             ServerFrame::RunArtifactPublished {
                 run_id,
                 seq,
-                artifact_id,
+                artifact,
             } => self.apply_sequenced(*run_id, *seq, None, |run| {
-                let known = run.artifacts.iter().any(|a| a.id == *artifact_id)
-                    || run.pending_artifact_ids.contains(artifact_id);
-                if !known {
-                    run.pending_artifact_ids.push(*artifact_id);
+                if let Some(existing) = run.artifacts.iter_mut().find(|a| a.id == artifact.id) {
+                    *existing = artifact.clone();
+                } else {
+                    run.artifacts.push(artifact.clone());
                 }
             }),
-            ServerFrame::Error { run_id, error, .. } => {
-                if let (Some(target), Some(current)) = (run_id, self.live.as_ref())
-                    && *target == current.run_id
-                {
-                    return StreamAction::StreamError {
-                        run_id: *target,
-                        error: error.clone(),
-                    };
-                }
-                StreamAction::Ignored
-            }
-            ServerFrame::Ready { .. }
-            | ServerFrame::Pong { .. }
-            | ServerFrame::ThreadHead { .. } => StreamAction::Ignored,
+            ServerFrame::ThreadHead { .. } => StreamAction::Ignored,
         }
-    }
-
-    /// Hydrates full artifact metadata without advancing `seq` (for example after
-    /// fetching artifacts announced by `ServerFrame::RunArtifactPublished`).
-    pub fn hydrate_artifacts(&mut self, run_id: RunId, artifacts: Vec<ArtifactDto>) -> bool {
-        let Some(run) = &mut self.live else {
-            return false;
-        };
-        if run.run_id != run_id {
-            return false;
-        }
-        for artifact in artifacts {
-            if let Some(existing) = run.artifacts.iter_mut().find(|a| a.id == artifact.id) {
-                *existing = artifact;
-            } else {
-                run.artifacts.push(artifact);
-            }
-        }
-        run.pending_artifact_ids
-            .retain(|id| !run.artifacts.iter().any(|a| a.id == *id));
-        true
     }
 
     fn apply_snapshot_frame(&mut self, snapshot: &RunSnapshotDto) -> StreamAction {
@@ -412,16 +318,16 @@ impl RunStreamReducer {
         if snapshot.seq < existing.seq {
             return StreamAction::Ignored;
         }
-        let was_live = existing.is_live();
-        let status = snapshot.phase.status();
-        self.live = Some(RunViewState::from(snapshot.clone()));
-        self.failures = 0;
+        self.replace_snapshot(snapshot.clone())
+    }
 
-        if status.is_terminal() && was_live {
-            StreamAction::Terminal {
-                run_id: snapshot.run_id,
-                status,
-            }
+    pub(crate) fn replace_snapshot(&mut self, snapshot: RunSnapshotDto) -> StreamAction {
+        let run_id = snapshot.run_id;
+        let status = snapshot.phase.status();
+        self.live = Some(RunViewState::from(snapshot));
+
+        if status.is_terminal() {
+            StreamAction::Terminal { run_id, status }
         } else {
             StreamAction::Updated
         }

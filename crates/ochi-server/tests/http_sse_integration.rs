@@ -3,16 +3,20 @@
 //! OpenAI-compatible provider for the calls that still reach a model in demo mode (model list,
 //! connection test, automatic titles).
 //!
-//! * Opt-in via `OCHI_PROCESS_TEST_DATABASE_URL`; the shared store harness refuses any database
-//!   other than `ochi_process_qa`, uses one `qa_test_<uuid>` schema per test and drops it with
-//!   `CASCADE` (also when a test panics).
+//! Realtime is REST + SSE only: `GET /api/v1/threads/{id}/events` streams authoritative thread
+//! heads, `GET /api/v1/runs/{id}/events` streams sequenced run frames until the run is terminal.
+//!
+//! * Database tests carry `#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]`; the shared store
+//!   harness refuses any database other than `ochi_process_qa`, uses one `qa_test_<uuid>` schema
+//!   per test and drops it with `CASCADE` (also when a test panics). Running one without the
+//!   variable fails loudly.
 //! * The real Docker socket is never touched. The Computer wait test supplies an isolated
 //!   socket path and cancels before the workspace is needed.
 //! * Nothing leaves the loopback interface. Waiting is polling for a condition, never a fixed
 //!   sleep that an assertion depends on.
 //!
-//! Tests named `bug_*` are `#[ignore]`d regression pins for defects in `src/`; they state the
-//! intended behaviour and currently fail.
+//! Tests named `bug_*` are regression pins for reported defects; they state the intended
+//! behaviour.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -26,24 +30,21 @@ use std::time::Duration;
 use axum::extract::Query;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::{SinkExt, StreamExt};
 use ochi_engine::agent_loop::RunnerMode;
 use ochi_engine::{EngineConfig, OchiEngine};
+use ochi_protocol::api::ThreadHeadDto;
 use ochi_protocol::domain::{ItemBody, RunStatus, UserRole};
-use ochi_protocol::ws::{ClientFrame, ServerFrame, WS_PROTOCOL_VERSION};
+use ochi_protocol::events::ServerFrame;
 use ochi_server::routes::build_router;
 use ochi_server::selfupdate::{BuildIdentity, SelfUpdateConfig, SelfUpdateManager};
 use ochi_server::state::{AppState, ArtifactDiskStore};
 use ochi_store::users::NewUser;
 use pg::{TestDb, TestResult};
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -124,6 +125,7 @@ struct Server {
     engine: OchiEngine,
     addr: String,
     http: reqwest::Client,
+    stream_http: reqwest::Client,
     mock: MockProvider,
     serve: JoinHandle<()>,
     admin: Account,
@@ -131,7 +133,6 @@ struct Server {
 }
 
 impl Server {
-    /// `None` when the database suite is not opted in.
     async fn start() -> TestResult<Self> {
         Self::start_with_workspace(None).await
     }
@@ -188,6 +189,9 @@ impl Server {
             engine,
             addr,
             http: reqwest::Client::builder().timeout(PATIENCE).build()?,
+            stream_http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .build()?,
             mock: MockProvider::start().await?,
             serve,
             admin: Account {
@@ -287,6 +291,24 @@ impl Server {
         self.send(request).await
     }
 
+    /// A GET carrying extra request headers (e.g. a resume cursor or a session cookie).
+    async fn call_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        headers: &[(&'static str, &str)],
+    ) -> TestResult<Reply> {
+        let mut request = self.http.request(method, self.url(path));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.send(request).await
+    }
+
     async fn get_ok(&self, who: &Account, path: &str) -> TestResult<Value> {
         self.call(Method::GET, path, Some(&who.token), None)
             .await?
@@ -309,7 +331,7 @@ impl Server {
         let boundary = format!("qa-boundary-{}", Uuid::new_v4().simple());
         let mut body = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
-             filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
         )
         .into_bytes();
         body.extend_from_slice(content);
@@ -337,10 +359,10 @@ impl Server {
                 &self.admin,
                 "/api/v1/admin/providers",
                 json!({
-                    "name": "Loopback",
-                    "base_url": self.mock.base_url,
-                    "api_key": "sk-qa-fixture",
-                    "discover_models": false,
+                "name": "Loopback",
+                "base_url": self.mock.base_url,
+                "api_key": "sk-qa-fixture",
+                "discover_models": false,
                 }),
             )
             .await?
@@ -351,10 +373,10 @@ impl Server {
                 &self.admin,
                 "/api/v1/admin/models",
                 json!({
-                    "provider_id": provider_id,
-                    "name": "Mock chat",
-                    "remote_model": "mock-chat",
-                    "is_default": true,
+                "provider_id": provider_id,
+                "name": "Mock chat",
+                "remote_model": "mock-chat",
+                "is_default": true,
                 }),
             )
             .await?
@@ -400,16 +422,27 @@ impl Server {
         .await
     }
 
-    async fn websocket(&self, headers: &[(&'static str, String)]) -> Result<Socket, WsError> {
-        let mut request = format!("ws://{}/api/v1/ws", self.addr).into_client_request()?;
-        for (name, value) in headers {
-            let value = HeaderValue::from_str(value).map_err(|e| WsError::HttpFormat(e.into()))?;
-            request
-                .headers_mut()
-                .insert(HeaderName::from_static(name), value);
+    /// Opens an SSE stream with a bearer token. Unlike [`Self::call`] this client has no total
+    /// timeout, because a live stream stays open until the test drops it or the run terminates.
+    async fn events(&self, token: Option<&str>, path: &str) -> TestResult<EventStream> {
+        let mut request = self.stream_http.get(self.url(path));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
         }
-        let (stream, _) = tokio_tungstenite::connect_async(request).await?;
-        Ok(Socket(stream))
+        self.open_events(request).await
+    }
+
+    /// Sends a prepared GET (e.g. cookie-authenticated) and returns the open stream.
+    async fn open_events(&self, request: reqwest::RequestBuilder) -> TestResult<EventStream> {
+        let response = request.send().await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        Ok(EventStream {
+            status,
+            headers,
+            response,
+            buffer: String::new(),
+        })
     }
 }
 
@@ -573,34 +606,63 @@ impl Reply {
     }
 }
 
-struct Socket(WebSocketStream<MaybeTlsStream<TcpStream>>);
+/// One open `text/event-stream` connection, read incrementally.
+///
+/// A live stream never ends on its own, so every read has its own deadline; dropping the value
+/// closes the connection exactly like a client disconnect.
+struct EventStream {
+    status: StatusCode,
+    headers: HeaderMap,
+    response: reqwest::Response,
+    buffer: String,
+}
 
-impl Socket {
-    async fn send(&mut self, frame: &ClientFrame) -> TestResult {
-        let raw = serde_json::to_string(frame)?;
-        self.0.send(Message::Text(raw.into())).await?;
-        Ok(())
+impl EventStream {
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
     }
 
-    async fn next(&mut self) -> TestResult<ServerFrame> {
+    /// Asserts the response opened as a live SSE stream with intermediate buffering disabled.
+    fn expect_stream(&self) {
+        assert_eq!(self.status, StatusCode::OK);
+        assert!(
+            self.header("content-type").starts_with("text/event-stream"),
+            "unexpected content type: {}",
+            self.header("content-type")
+        );
+        assert_eq!(self.header("cache-control"), "no-cache");
+        assert_eq!(self.header("x-accel-buffering"), "no");
+    }
+
+    /// Reads the next event, skipping keep-alive comments and blank separators.
+    async fn next(&mut self) -> TestResult<(Option<i64>, ServerFrame)> {
         loop {
-            let message = tokio::time::timeout(PATIENCE, self.0.next())
-                .await
-                .map_err(|_| "timed out waiting for a websocket frame")?
-                .ok_or("websocket closed")??;
-            if let Message::Text(raw) = message {
-                return Ok(serde_json::from_str(&raw)?);
+            if let Some(end) = self.buffer.find("\n\n") {
+                let block = self.buffer[..end].to_owned();
+                self.buffer.drain(..end + 2);
+                if let Some(event) = parse_sse_block(&block)? {
+                    return Ok(event);
+                }
+                continue;
             }
+            let chunk = tokio::time::timeout(PATIENCE, self.response.chunk())
+                .await
+                .map_err(|_| "timed out waiting for an SSE event")??
+                .ok_or("SSE stream closed")?;
+            self.buffer.push_str(&String::from_utf8(chunk.to_vec())?);
         }
     }
 
-    /// Skips frames until `matches` accepts one.
-    async fn until(&mut self, matches: impl Fn(&ServerFrame) -> bool) -> TestResult<ServerFrame> {
-        loop {
-            let frame = self.next().await?;
-            if matches(&frame) {
-                return Ok(frame);
-            }
+    /// Reads the next frame and requires it to be a thread head (that stream carries heads only).
+    async fn next_head(&mut self) -> TestResult<ThreadHeadDto> {
+        let (id, frame) = self.next().await?;
+        assert!(id.is_none(), "thread heads carry no SSE id: {frame:?}");
+        match frame {
+            ServerFrame::ThreadHead { head } => Ok(head),
+            other => Err(format!("expected a thread head, got {other:?}").into()),
         }
     }
 }
@@ -654,6 +716,20 @@ fn terminal_status(frame: &ServerFrame) -> Option<RunStatus> {
         _ => return None,
     };
     status.is_terminal().then_some(status)
+}
+
+/// The `seq` an SSE `id:` line must carry for a sequenced run frame.
+fn sse_seq(frame: &ServerFrame) -> Option<i64> {
+    match frame {
+        ServerFrame::RunSnapshot { snapshot } => Some(snapshot.seq),
+        ServerFrame::ItemStarted { seq, .. }
+        | ServerFrame::ItemDelta { seq, .. }
+        | ServerFrame::ItemUpdated { seq, .. }
+        | ServerFrame::ItemStateChanged { seq, .. }
+        | ServerFrame::RunPhaseChanged { seq, .. }
+        | ServerFrame::RunArtifactPublished { seq, .. } => Some(*seq),
+        ServerFrame::ThreadHead { .. } => None,
+    }
 }
 
 // ── Auth & preferences ──────────────────────────────────────────────────────
@@ -735,29 +811,27 @@ async fn auth_sessions_admin_gate_and_localized_errors() -> TestResult {
         .await?
         .expect_error(StatusCode::UNAUTHORIZED, "unauthenticated")?;
 
-    // WebSocket upgrades accept the cookie only from the same origin.
-    let mut socket = server
-        .websocket(&[
-            ("cookie", cookie.clone()),
-            ("origin", format!("http://{}", server.addr)),
-        ])
+    // SSE streams require the same session as the REST API and are never anonymous.
+    let thread = server.new_thread(&server.admin).await?;
+    for path in [
+        format!("/api/v1/threads/{thread}/events"),
+        format!("/api/v1/runs/{}/events", Uuid::new_v4()),
+    ] {
+        server
+            .call(Method::GET, &path, None, None)
+            .await?
+            .expect_error(StatusCode::UNAUTHORIZED, "unauthenticated")?;
+    }
+    let mut heads = server
+        .open_events(
+            server
+                .stream_http
+                .get(server.url(&format!("/api/v1/threads/{thread}/events")))
+                .header("cookie", &cookie),
+        )
         .await?;
-    assert!(matches!(socket.next().await?, ServerFrame::Ready { .. }));
-    let foreign = server
-        .websocket(&[
-            ("cookie", cookie.clone()),
-            ("origin", "http://evil.example".to_owned()),
-        ])
-        .await;
-    assert!(
-        matches!(&foreign, Err(WsError::Http(r)) if r.status() == 403),
-        "cross-origin upgrade must be refused"
-    );
-    let anonymous = server.websocket(&[]).await;
-    assert!(
-        matches!(&anonymous, Err(WsError::Http(r)) if r.status() == 401),
-        "anonymous upgrade must be refused"
-    );
+    heads.expect_stream();
+    heads.next_head().await?;
 
     // Non-admins are rejected on every admin surface.
     let member = server.account("member", UserRole::User).await?;
@@ -1032,70 +1106,67 @@ async fn auth_bootstrap_provisions_missing_defaults_across_concurrent_clients() 
     server.teardown().await
 }
 
-// ── Threads, runs, WebSocket & SSE ──────────────────────────────────────────
+// ── Threads, runs & SSE ─────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
-async fn run_streams_over_websocket_and_history_paginates() -> TestResult {
+async fn thread_heads_and_runs_stream_over_sse_and_history_paginates() -> TestResult {
     let server = Server::start().await?;
     server.seed_chat_model().await?;
     let who = server.account("chatter", UserRole::User).await?;
     let outsider = server.account("outsider", UserRole::User).await?;
     let thread = server.new_thread(&who).await?;
 
-    let mut socket = server
-        .websocket(&[("authorization", format!("Bearer {}", who.token))])
+    // A thread subscription sends the current head immediately, before any run exists.
+    let mut heads = server
+        .events(
+            Some(&who.token),
+            &format!("/api/v1/threads/{thread}/events"),
+        )
         .await?;
-    assert!(matches!(
-        socket.next().await?,
-        ServerFrame::Ready { protocol_version, .. } if protocol_version == WS_PROTOCOL_VERSION
-    ));
-    socket
-        .send(&serde_json::from_value(json!({
-            "type": "hello", "protocol_version": WS_PROTOCOL_VERSION, "locale": "zh-CN"
-        }))?)
-        .await?;
-    assert!(matches!(socket.next().await?, ServerFrame::Ready { .. }));
-    socket.send(&ClientFrame::Ping { nonce: 42 }).await?;
-    assert!(matches!(
-        socket.next().await?,
-        ServerFrame::Pong { nonce: 42 }
-    ));
-    socket
-        .send(&ClientFrame::SubscribeThread {
-            thread_id: thread.parse()?,
-        })
-        .await?;
-    let head = socket
-        .until(|f| matches!(f, ServerFrame::ThreadHead { .. }))
-        .await?;
-    assert!(matches!(&head, ServerFrame::ThreadHead { head } if head.latest_run.is_none()));
-    socket
-        .send(&ClientFrame::UnsubscribeThread {
-            thread_id: thread.parse()?,
-        })
-        .await?;
+    heads.expect_stream();
+    let initial = heads.next_head().await?;
+    assert_eq!(initial.thread.id.to_string(), thread);
+    assert!(initial.latest_run.is_none(), "{initial:?}");
+    let empty_queue = initial.queue_revision.clone();
 
-    // The first run holds the thread, so the second is still queued when we subscribe and
-    // every one of its live frames reaches this socket.
+    // The first run holds the thread, so the second stays queued; the head stream must report
+    // the change once and must never resend an unchanged head in between.
     let first = server.submit(&who, &thread, &slow_prompt(4_000)).await?;
     let second = server.submit(&who, &thread, "second turn").await?;
     let first_id = text(&first, "run_id")?;
     let second_id = text(&second, "run_id")?;
-    let run_id = second_id.parse()?;
-    socket
-        .send(&ClientFrame::SubscribeRun {
-            run_id,
-            after_seq: None,
-        })
-        .await?;
+    let mut previous = initial;
+    loop {
+        let head = heads.next_head().await?;
+        assert_ne!(head, previous, "an unchanged head was re-sent: {head:?}");
+        let changed = head.queue_revision != empty_queue
+            || head
+                .latest_run
+                .as_ref()
+                .is_some_and(|run| run.run_id.to_string() == second_id);
+        previous = head;
+        if changed {
+            break;
+        }
+    }
 
+    // The second run is opened while queued and streams live until its terminal frame.
+    let mut live = server
+        .events(
+            Some(&who.token),
+            &format!("/api/v1/runs/{second_id}/events"),
+        )
+        .await?;
+    live.expect_stream();
     let mut frames = Vec::new();
     loop {
-        let frame = socket.next().await?;
-        if matches!(frame, ServerFrame::ThreadHead { .. }) {
-            continue;
-        }
+        let (id, frame) = live.next().await?;
+        assert_eq!(
+            id,
+            sse_seq(&frame),
+            "the SSE id must carry the frame seq: {frame:?}"
+        );
         let done = terminal_status(&frame);
         frames.push(frame);
         if let Some(status) = done {
@@ -1107,12 +1178,12 @@ async fn run_streams_over_websocket_and_history_paginates() -> TestResult {
     let Some(ServerFrame::RunSnapshot { snapshot }) = frames.first() else {
         return Err(format!("expected a snapshot first, got {:?}", frames.first()).into());
     };
-    assert_eq!(snapshot.run_id, run_id);
+    assert_eq!(snapshot.run_id.to_string(), second_id);
     assert_eq!(snapshot.phase.status(), RunStatus::Queued);
     assert!(
         frames.iter().any(|f| matches!(
-            f,
-            ServerFrame::RunPhaseChanged { phase, .. } if phase.status() == RunStatus::Running
+        f,
+        ServerFrame::RunPhaseChanged { phase, .. } if phase.status() == RunStatus::Running
         )),
         "no running phase frame: {frames:?}"
     );
@@ -1204,10 +1275,11 @@ async fn run_streams_over_websocket_and_history_paginates() -> TestResult {
     .await?;
     assert!(server.mock.completion_count() > 0);
 
-    // Another account sees nothing: REST, SSE and WebSocket subscriptions alike.
+    // Another account sees nothing: REST reads and both SSE streams stay isolated.
     for foreign in [
         path.clone(),
         format!("/api/v1/threads/{thread}/head"),
+        format!("/api/v1/threads/{thread}/events"),
         format!("/api/v1/runs/{second_id}"),
         format!("/api/v1/runs/{second_id}/events"),
     ] {
@@ -1216,22 +1288,6 @@ async fn run_streams_over_websocket_and_history_paginates() -> TestResult {
             .await?
             .expect_error(StatusCode::NOT_FOUND, "not_found")?;
     }
-    let mut foreign_socket = server
-        .websocket(&[("authorization", format!("Bearer {}", outsider.token))])
-        .await?;
-    foreign_socket
-        .send(&ClientFrame::SubscribeRun {
-            run_id,
-            after_seq: None,
-        })
-        .await?;
-    let refused = foreign_socket
-        .until(|f| !matches!(f, ServerFrame::Ready { .. }))
-        .await?;
-    assert!(
-        matches!(&refused, ServerFrame::Error { run_id: Some(id), .. } if *id == run_id),
-        "{refused:?}"
-    );
 
     server.teardown().await
 }
@@ -1280,15 +1336,7 @@ async fn run_events_are_valid_server_sent_events() -> TestResult {
         Some(RunStatus::Completed)
     );
     for (id, frame) in &events {
-        let seq = match frame {
-            ServerFrame::RunSnapshot { snapshot } => snapshot.seq,
-            ServerFrame::ItemStarted { seq, .. }
-            | ServerFrame::ItemDelta { seq, .. }
-            | ServerFrame::ItemUpdated { seq, .. }
-            | ServerFrame::ItemStateChanged { seq, .. }
-            | ServerFrame::RunPhaseChanged { seq, .. } => *seq,
-            other => return Err(format!("unexpected SSE frame {other:?}").into()),
-        };
+        let seq = sse_seq(frame).ok_or_else(|| format!("unexpected SSE frame {frame:?}"))?;
         assert_eq!(*id, Some(seq), "SSE id must carry the frame seq: {frame:?}");
     }
 
@@ -1305,6 +1353,105 @@ async fn run_events_are_valid_server_sent_events() -> TestResult {
     assert_eq!(replayed.len(), 1, "{replayed:?}");
     assert_eq!(terminal_status(&replayed[0].1), Some(RunStatus::Completed));
 
+    // `after_seq` resumes a paginated stream instead of resetting it: replaying the finished
+    // run from zero yields every sequenced frame in order, ending on its terminal frame.
+    let resumed = server
+        .call(
+            Method::GET,
+            &format!("/api/v1/runs/{run_id}/events?after_seq=0"),
+            Some(&who.token),
+            None,
+        )
+        .await?;
+    let resumed = parse_sse(&String::from_utf8(resumed.bytes)?)?;
+    assert!(
+        resumed.len() > 1,
+        "after_seq must replay frames, not a snapshot: {resumed:?}"
+    );
+    let mut last = 0;
+    for (id, frame) in &resumed {
+        let seq = sse_seq(frame).ok_or_else(|| format!("unsequenced replay frame {frame:?}"))?;
+        assert_eq!(*id, Some(seq), "replayed SSE ids must stay monotonic");
+        assert!(seq > last, "replay out of order: {resumed:?}");
+        last = seq;
+    }
+    assert_eq!(
+        terminal_status(&resumed.last().expect("a replay frame").1),
+        Some(RunStatus::Completed)
+    );
+
+    // `Last-Event-ID` is the header equivalent and resumes from the same cursor.
+    let with_header = server
+        .call_with_headers(
+            Method::GET,
+            &format!("/api/v1/runs/{run_id}/events"),
+            Some(&who.token),
+            &[("last-event-id", "0")],
+        )
+        .await?;
+    let with_header = parse_sse(&String::from_utf8(with_header.bytes)?)?;
+    assert_eq!(with_header, resumed, "Last-Event-ID must match after_seq");
+
+    server.teardown().await
+}
+
+/// A dropped SSE connection is only a transport disconnect: the run keeps going and a later
+/// subscription resumes from the last seen sequence number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires OCHI_PROCESS_TEST_DATABASE_URL"]
+async fn dropped_sse_connection_does_not_cancel_the_run() -> TestResult {
+    let server = Server::start().await?;
+    server.seed_chat_model().await?;
+    let who = server.account("dropper", UserRole::User).await?;
+    let thread = server.new_thread(&who).await?;
+    let submitted = server.submit(&who, &thread, &slow_prompt(2_000)).await?;
+    let run_id = text(&submitted, "run_id")?;
+
+    // Read a live prefix, then drop the connection while the demo runner is still streaming.
+    let mut live = server
+        .events(Some(&who.token), &format!("/api/v1/runs/{run_id}/events"))
+        .await?;
+    live.expect_stream();
+    let (_, first) = live.next().await?;
+    let ServerFrame::RunSnapshot { snapshot } = first else {
+        return Err(format!("expected a snapshot first, got {first:?}").into());
+    };
+    assert!(
+        !snapshot.phase.status().is_terminal(),
+        "the run finished before the disconnect"
+    );
+    let (last_id, last_frame) = live.next().await?;
+    let last_seq = last_id.ok_or("a live run frame must carry its seq")?;
+    assert_eq!(Some(last_seq), sse_seq(&last_frame));
+    drop(live);
+
+    // The run outlives the HTTP connection.
+    server.wait_completed(&who, &run_id).await?;
+
+    // Resuming from the last seen seq replays only the later frames and ends on the terminal one.
+    let mut resumed = server
+        .events(
+            Some(&who.token),
+            &format!("/api/v1/runs/{run_id}/events?after_seq={last_seq}"),
+        )
+        .await?;
+    resumed.expect_stream();
+    let mut last = last_seq;
+    let mut count = 0;
+    loop {
+        let (id, frame) = resumed.next().await?;
+        let seq = sse_seq(&frame).ok_or_else(|| format!("unsequenced resume frame {frame:?}"))?;
+        assert!(seq > last, "the resume replayed seq {seq} after {last}");
+        assert_eq!(id, Some(seq));
+        last = seq;
+        count += 1;
+        if let Some(status) = terminal_status(&frame) {
+            assert_eq!(status, RunStatus::Completed);
+            break;
+        }
+    }
+    assert!(count > 1, "the resume must cover the remaining frames");
+
     server.teardown().await
 }
 
@@ -1312,25 +1459,33 @@ async fn run_events_are_valid_server_sent_events() -> TestResult {
 fn parse_sse(body: &str) -> TestResult<Vec<(Option<i64>, ServerFrame)>> {
     let mut events = Vec::new();
     for block in body.split("\n\n") {
-        let mut id = None;
-        let mut data = Vec::new();
-        for line in block.lines() {
-            if let Some(rest) = line.strip_prefix("data:") {
-                data.push(rest.trim_start());
-            } else if let Some(rest) = line.strip_prefix("id:") {
-                id = Some(rest.trim().parse::<i64>()?);
-            } else {
-                assert!(
-                    line.is_empty() || line.starts_with(':'),
-                    "unexpected SSE line: {line}"
-                );
-            }
-        }
-        if !data.is_empty() {
-            events.push((id, serde_json::from_str(&data.join("\n"))?));
+        if let Some(event) = parse_sse_block(block)? {
+            events.push(event);
         }
     }
     Ok(events)
+}
+
+/// Parses one SSE block into `(id, frame)`, or `None` for a keep-alive comment or empty block.
+fn parse_sse_block(block: &str) -> TestResult<Option<(Option<i64>, ServerFrame)>> {
+    let mut id = None;
+    let mut data = Vec::new();
+    for line in block.lines() {
+        if let Some(rest) = line.strip_prefix("data:") {
+            data.push(rest.trim_start());
+        } else if let Some(rest) = line.strip_prefix("id:") {
+            id = Some(rest.trim().parse::<i64>()?);
+        } else {
+            assert!(
+                line.is_empty() || line.starts_with(':'),
+                "unexpected SSE line: {line}"
+            );
+        }
+    }
+    if data.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((id, serde_json::from_str(&data.join("\n"))?)))
 }
 
 // ── Files ───────────────────────────────────────────────────────────────────
