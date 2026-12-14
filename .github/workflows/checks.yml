@@ -6,6 +6,15 @@ on:
     branches: [main]
     paths:
       - mobile/**
+      - app/**
+      - crates/**
+      - locales/**
+      - Cargo.toml
+      - Cargo.lock
+      - nsh.json
+      - Dockerfile.rust
+      - Dockerfile.rust.dockerignore
+      - compose.rust.yaml
       - .github/workflows/checks.yml
   workflow_dispatch:
   workflow_call:
@@ -26,7 +35,7 @@ jobs:
       built_at: ${{ steps.metadata.outputs.built_at }}
       attempt: ${{ steps.metadata.outputs.attempt }}
     env:
-      OCHI_PROCESS_TEST_DATABASE_URL: postgres://ochi:fixture-only@127.0.0.1:5432/ochi_process_qa?sslmode=disable
+      OCHI_PROCESS_TEST_DATABASE_URL: &qa-url postgres://ochi:fixture-only@127.0.0.1:5432/ochi_process_qa?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -38,7 +47,8 @@ jobs:
         run: |
           python3 scripts/release.py metadata >> "$GITHUB_OUTPUT"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - name: Start disposable database from the production Dockerfile
+      - &start-database
+        name: Start disposable database from the production Dockerfile
         run: |
           docker build -t ochi-postgres:check ./db
           docker run --detach --name ochi-process-qa \
@@ -68,9 +78,42 @@ jobs:
         run: |
           go test ./...
           go vet ./...
-      - name: Remove disposable database
+      - &remove-database
+        name: Remove disposable database
         if: always()
         run: docker rm --force --volumes ochi-process-qa 2>/dev/null || true
+
+  rust-nsh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OCHI_PROCESS_TEST_DATABASE_URL: *qa-url
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust and NSH tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libasound2-dev libgtk-4-1 llvm pkg-config
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.9.0 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check Rust formatting and lints
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+      - *start-database
+      - name: Test Rust with PostgreSQL integration enabled
+        run: cargo test --locked --workspace -- --include-ignored --test-threads=5
+      - *remove-database
+      - name: Check NSH and run the full headless suite
+        run: |
+          nsh --version
+          nsh check
+          nsh test app/
 
   clients:
     runs-on: ubuntu-24.04

@@ -18,16 +18,18 @@ The Web package uses NSH 0.9.0 and `wasm-bindgen-cli` 0.2.129, as pinned in
 server. These commands produce local packages.
 
 ```sh
-cargo check --locked --workspace
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 nsh check
-nsh test app/tests/
+nsh test app/
 ```
 
 The default Rust test run reports PostgreSQL tests as ignored. Set
 `OCHI_PROCESS_TEST_DATABASE_URL` to the disposable database described under
 Checks and run `cargo test --locked --workspace -- --include-ignored --test-threads=5`.
 An explicitly selected integration test fails if the database is unavailable.
+The Rust and NSH CI job runs these checks with its own PostgreSQL container.
 To validate client migration,
 compare the built clients against the Vite and Expo reference on the same
 fixture and follow the visual and interaction checks in [Design](design.md).
